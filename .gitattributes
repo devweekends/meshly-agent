@@ -1,0 +1,6 @@
+# Scripts and Go sources keep LF line endings, so they run unchanged inside WSL.
+* text=auto
+*.sh text eol=lf
+*.go text eol=lf
+*.html text eol=lf
+*.txt text eol=crlf

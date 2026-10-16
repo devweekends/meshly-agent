@@ -1,0 +1,12 @@
+# Built output. dist/ also holds Meshly.zip and Meshly.exe, which carry a member
+# token and an enrollment key: never commit them.
+dist/
+bin/
+*.exe
+*.zip
+
+# Local state
+*.db
+*.db-shm
+*.db-wal
+*.log

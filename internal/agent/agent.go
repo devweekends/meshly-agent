@@ -1,0 +1,262 @@
+// Package agent runs on every machine. It asks the control plane what to run
+// (long-polled sync), makes the machine match, reports back, and keeps one Piko
+// tunnel per running service. It only ever dials out.
+//
+// Files map to the parts in the design doc:
+//
+//	enroller.go    enroller and identity file
+//	hostreport.go  host reporter (CPU and memory of the whole machine)
+//	ownerguard.go  owner guard (Meshly only): owner priority and eviction
+//	syncclient.go  sync client (long-poll)
+//	state.go       local state cache
+//	reconciler.go  reconciler
+//	runtime.go     runtime driver (Podman)
+//	tunnel.go      tunnel client (Piko)
+//	localapi.go    local API for the desktop app
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"math/rand/v2"
+	"net/http"
+	"os"
+	"sort"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"fyp/internal/proto"
+)
+
+type Config struct {
+	CP           string // control plane URL
+	Key          string // enrollment key, used once
+	Name         string
+	CPUMilli     int // what the owner offers
+	MemMB        int
+	ReserveMemMB int // kept free for the owner (Meshly); 0 = automatic
+	StateDir     string
+	RuntimeBin   string
+	PikoBin      string
+	PikoURL      string
+	LocalAddr    string // local API for the desktop app
+}
+
+type Agent struct {
+	cfg  Config
+	id   identity
+	rt   Driver
+	host *HostReporter
+	tun  *Tunnels
+	http *http.Client
+
+	mu           sync.Mutex
+	desired      proto.SyncResponse
+	starting     map[string]bool
+	startErr     map[string]string
+	evicted      map[string]string
+	lastSent     string
+	lastSentHost proto.HostReport
+	lastSyncOK   int64
+	lastErr      string
+	lastEvict    time.Time
+
+	paused    atomic.Bool
+	resume    chan struct{}
+	kick      chan struct{} // ends the held sync early to report a change
+	reconcile chan struct{}
+}
+
+func New(cfg Config) *Agent {
+	os.MkdirAll(cfg.StateDir, 0o700)
+	return &Agent{
+		cfg:       cfg,
+		http:      &http.Client{},
+		host:      &HostReporter{ReserveMemMB: cfg.ReserveMemMB},
+		starting:  map[string]bool{},
+		startErr:  map[string]string{},
+		evicted:   map[string]string{},
+		resume:    make(chan struct{}, 1),
+		kick:      make(chan struct{}, 1),
+		reconcile: make(chan struct{}, 1),
+		tun:       &Tunnels{Bin: cfg.PikoBin, URL: cfg.PikoURL, LogDir: cfg.StateDir},
+	}
+}
+
+func signal(ch chan struct{}) {
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+func (a *Agent) Run(ctx context.Context) error {
+	if err := a.loadOrEnroll(ctx); err != nil {
+		return err
+	}
+	a.rt = &Podman{Bin: a.cfg.RuntimeBin, Machine: a.id.MachineID}
+	a.loadState()
+	a.host.Read()
+	time.Sleep(time.Second)
+	a.host.Read() // two readings give a first CPU figure
+	log.Printf("agent for %s (%s mode) starting; desired version %d", a.id.MachineID, a.id.Mode, a.desired.Version)
+
+	go a.reconcileLoop(ctx)
+	go a.watchLoop(ctx)
+	if a.cfg.LocalAddr != "" {
+		go a.serveLocal()
+	}
+	signal(a.reconcile)
+
+	backoff := time.Second
+	for ctx.Err() == nil {
+		if a.paused.Load() {
+			select {
+			case <-a.resume:
+			case <-ctx.Done():
+			}
+			continue
+		}
+		resp, kicked, err := a.syncOnce(ctx, false)
+		if kicked || a.paused.Load() {
+			continue
+		}
+		if err != nil {
+			if ctx.Err() != nil {
+				break
+			}
+			a.mu.Lock()
+			a.lastErr = err.Error()
+			a.mu.Unlock()
+			wait := backoff + time.Duration(rand.Int64N(int64(backoff)))
+			log.Printf("sync failed: %v; keeping current work, retrying in %s", err, wait.Round(time.Second))
+			select {
+			case <-time.After(wait):
+			case <-ctx.Done():
+			}
+			backoff = min(backoff*2, 60*time.Second)
+			continue
+		}
+		backoff = time.Second
+		a.apply(resp)
+	}
+	if !a.paused.Load() {
+		a.leave("agent stopped")
+	}
+	return nil
+}
+
+func (a *Agent) apply(resp proto.SyncResponse) {
+	a.mu.Lock()
+	changed := resp.Version != a.desired.Version
+	a.desired = resp
+	a.lastSyncOK, a.lastErr = time.Now().UnixMilli(), ""
+	if changed {
+		a.saveState()
+	}
+	a.mu.Unlock()
+	if changed {
+		log.Printf("desired state version %d: %d instance(s)", resp.Version, len(resp.Instances))
+	}
+	signal(a.reconcile)
+}
+
+// report describes every desired instance as the machine sees it right now.
+func (a *Agent) report() []proto.InstanceReport {
+	var cs []Container
+	if a.rt != nil {
+		var err error
+		if cs, err = a.rt.List(); err != nil {
+			log.Printf("runtime: %v", err)
+		}
+	}
+	byID := map[string]Container{}
+	for _, c := range cs {
+		byID[c.Instance] = c
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := []proto.InstanceReport{}
+	for _, s := range a.desired.Instances {
+		r := proto.InstanceReport{ID: s.ID}
+		c, ok := byID[s.ID]
+		switch {
+		case a.evicted[s.ID] != "":
+			r.State, r.Error = proto.StateEvicted, a.evicted[s.ID]
+		case a.startErr[s.ID] != "":
+			r.State, r.Error = proto.StateFailed, a.startErr[s.ID]
+		case ok && c.State == "running":
+			r.State = proto.StateRunning
+		case ok && c.State == "exited" && s.Kind == proto.KindJob:
+			code := c.ExitCode
+			r.State, r.ExitCode, r.Output = proto.StateExited, &code, a.rt.Logs(c.Name)
+		case ok && c.State == "exited":
+			r.State, r.Error, r.Output = proto.StateFailed, fmt.Sprintf("service exited with code %d after restarts", c.ExitCode), a.rt.Logs(c.Name)
+		case a.starting[s.ID] || ok:
+			r.State = proto.StateStarting
+		default:
+			continue
+		}
+		out = append(out, r)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// watchLoop runs every 2 s: it measures the host, lets the owner guard act, and
+// ends the held sync early when something worth reporting changed.
+func (a *Agent) watchLoop(ctx context.Context) {
+	t := time.NewTicker(2 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		h := a.host.Read()
+		if a.paused.Load() {
+			continue
+		}
+		a.guardOwner(h)
+		key, _ := json.Marshal(a.report())
+		a.mu.Lock()
+		changed := string(key) != a.lastSent ||
+			abs(h.FreeMemMB-a.lastSentHost.FreeMemMB) >= 256 || abs(h.FreeCPUMilli-a.lastSentHost.FreeCPUMilli) >= 500
+		a.mu.Unlock()
+		if changed {
+			signal(a.kick)
+		}
+	}
+}
+
+func abs(x int) int {
+	if x < 0 {
+		return -x
+	}
+	return x
+}
+
+// leave is a planned departure (owner paused, or the agent is stopping): tell the
+// control plane first so work moves at once, then stop tunnels and containers.
+func (a *Agent) leave(why string) {
+	log.Printf("leaving (%s): telling the control plane, stopping tunnels and containers", why)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, _, err := a.syncOnce(ctx, true); err != nil {
+		log.Printf("could not say goodbye: %v", err)
+	}
+	a.tun.StopAll()
+	if cs, err := a.rt.List(); err == nil {
+		for _, c := range cs {
+			a.rt.Remove(c.Name)
+		}
+	}
+	a.mu.Lock()
+	a.desired = proto.SyncResponse{Version: a.desired.Version, Mode: a.desired.Mode}
+	a.saveState()
+	a.mu.Unlock()
+}

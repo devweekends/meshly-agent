@@ -1,0 +1,56 @@
+package agent
+
+import (
+	"sync"
+	"testing"
+
+	"fyp/internal/proto"
+)
+
+// fakeRuntime stands in for Podman: Start records the call and adds a running container.
+type fakeRuntime struct {
+	mu      sync.Mutex
+	cs      []Container
+	started []string
+}
+
+func (f *fakeRuntime) List() ([]Container, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]Container(nil), f.cs...), nil
+}
+
+func (f *fakeRuntime) Start(s proto.InstanceSpec, hostPort int, lowPriority bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.started = append(f.started, s.ID)
+	f.cs = append(f.cs, Container{Name: ContainerName(s.ID), Instance: s.ID, Kind: s.Kind, State: "running"})
+	return nil
+}
+
+func (f *fakeRuntime) Logs(string) string { return "" }
+func (f *fakeRuntime) Remove(string)      {}
+
+// A start that finished while the reconciler held an old container list used to
+// be repeated: the second `podman run` failed on the name, and the service was
+// reported failed although its first copy ran. The repeat must now be a no-op.
+func TestStartDoesNotRepeatAFinishedStart(t *testing.T) {
+	rt := &fakeRuntime{}
+	a := New(Config{StateDir: t.TempDir()})
+	a.rt = rt
+	spec := proto.InstanceSpec{ID: "i-1", Workload: "api", Kind: proto.KindJob, Image: "img"}
+
+	for range 2 { // the original start, then the repeat from a stale list
+		a.mu.Lock()
+		a.starting[spec.ID] = true
+		a.mu.Unlock()
+		a.start(spec)
+	}
+
+	if len(rt.started) != 1 {
+		t.Fatalf("container started %d times, want 1", len(rt.started))
+	}
+	if a.starting[spec.ID] || a.startErr[spec.ID] != "" {
+		t.Fatalf("after the repeat: starting=%v startErr=%q, want neither", a.starting[spec.ID], a.startErr[spec.ID])
+	}
+}

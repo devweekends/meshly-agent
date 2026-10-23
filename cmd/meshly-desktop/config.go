@@ -42,11 +42,7 @@ func exeDir() string {
 }
 
 func userConfigPath() string {
-	base := os.Getenv("LOCALAPPDATA")
-	if base == "" {
-		base, _ = os.UserConfigDir()
-	}
-	return filepath.Join(base, "Meshly", "meshly.json")
+	return filepath.Join(localAppData(), "Meshly", "meshly.json")
 }
 
 func loadConfig() {

@@ -8,7 +8,7 @@ import (
 	"fyp/internal/proto"
 )
 
-// Owner guard (Meshly only): the owner of a laptop can start anything at any time.
+// Owner guard: the owner of a laptop can start anything at any time.
 // Three layers protect them:
 //
 //  1. CPU: our containers run with the smallest CPU weight (--cpu-shares 2), so
@@ -24,7 +24,7 @@ import (
 const evictCooldown = 10 * time.Second
 
 func (a *Agent) guardOwner(h proto.HostReport) {
-	if a.id.Mode != proto.ModeMeshly || h.MemTotalMB == 0 {
+	if h.MemTotalMB == 0 {
 		return
 	}
 	reserve := a.host.Reserve(h.MemTotalMB)

@@ -1,19 +1,23 @@
-// meshly-desktop is the Meshly desktop app. It shows a native window (WebView2 on
-// Windows) with three sides:
+// meshly-desktop is Meshly's provider app: people who share a laptop use it. It
+// shows a native window (WebView2 on Windows) with three views:
 //
-//   - This laptop: the owner sets this laptop up once (agent inside WSL), shares
-//     it, sets limits and pauses. It talks to the local agent's API.
-//   - Run code / Pool: a member submits jobs, reads results, and sees the pool.
-//     It talks to the coordinator (control plane).
-//   - Settings: where the coordinator is, and the member token.
+//   - This laptop: set it up once (the agent runs inside WSL), share it, set
+//     limits, pause, and watch live graphs of the whole laptop and Meshly's part.
+//   - Earnings: credits earned, time in the pool, how much apps ran here.
+//   - Settings: the account, and Meshly's server addresses.
 //
 // The app is only a front end: the agent enforces every limit, so closing the
-// app changes nothing about what the laptop shares.
+// app changes nothing about what the laptop shares. Consumers use the web app.
 package main
 
 import (
+	"bytes"
+	"crypto/rand"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"net"
@@ -21,69 +25,200 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strings"
+	"time"
 )
 
 //go:embed ui
 var uiFiles embed.FS
 
+// appKey proves a request comes from the app's own window: the page gets it as
+// a same-site cookie, which other websites in the person's browser never send.
+var appKey = func() string {
+	b := make([]byte, 16)
+	rand.Read(b)
+	return hex.EncodeToString(b)
+}()
+
+const appCookie = "meshly_app"
+
 func main() {
 	loadConfig()
-	mux := http.NewServeMux()
-	ui, _ := fs.Sub(uiFiles, "ui")
-	mux.Handle("/", http.FileServer(http.FS(ui)))
-	mux.Handle("/api/cp/", proxy(func(c Config) (string, string, string) { return c.Coordinator, "", c.Token }, "/api/cp"))
-	mux.Handle("/api/local/", proxy(func(c Config) (string, string, string) { return c.AgentAPI, "/local", "" }, "/api/local"))
-	mux.HandleFunc("GET /api/config", func(w http.ResponseWriter, r *http.Request) {
-		c := currentConfig()
-		c.Token = mask(c.Token)
-		c.EnrollKey = mask(c.EnrollKey)
-		writeJSON(w, 200, c)
-	})
-	mux.HandleFunc("POST /api/config", func(w http.ResponseWriter, r *http.Request) {
-		var in Config
-		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-			writeJSON(w, 400, map[string]string{"error": "bad settings"})
-			return
-		}
-		c := currentConfig()
-		if in.Coordinator != "" {
-			c.Coordinator = strings.TrimRight(in.Coordinator, "/")
-		}
-		if in.PikoUpstream != "" {
-			c.PikoUpstream = strings.TrimRight(in.PikoUpstream, "/")
-		}
-		if in.Token != "" && !strings.Contains(in.Token, "•") {
-			c.Token = in.Token
-		}
-		if in.EnrollKey != "" && !strings.Contains(in.EnrollKey, "•") {
-			c.EnrollKey = in.EnrollKey
-		}
-		old := currentConfig()
-		if err := saveConfig(c); err != nil {
-			writeJSON(w, 500, map[string]string{"error": err.Error()})
-			return
-		}
-		note := ""
-		if c.Coordinator != old.Coordinator || c.PikoUpstream != old.PikoUpstream {
-			note = afterAddressChange(c) // the installed agent follows the new addresses
-		}
-		writeJSON(w, 200, map[string]string{"saved": "ok", "note": note})
-	})
-	setupRoutes(mux) // This-laptop setup: install and start the agent (Windows + WSL)
+	go deviceLoop()
 
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		log.Fatal(err)
 	}
+	host := l.Addr().String()
+	mux := http.NewServeMux()
+	ui, _ := fs.Sub(uiFiles, "ui")
+	files := http.FileServer(http.FS(ui))
+	mux.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.SetCookie(w, &http.Cookie{Name: appCookie, Value: appKey, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
+		files.ServeHTTP(w, r)
+	}))
+	api := http.NewServeMux()
+	api.HandleFunc("GET /api/account", handleAccount)
+	api.HandleFunc("POST /api/login", handleSignIn("/api/login"))
+	api.HandleFunc("POST /api/signup", handleSignIn("/api/signup"))
+	api.HandleFunc("POST /api/logout", handleLogout)
+	api.Handle("/api/cp/", proxy(func(c Config) (string, string) { return c.Coordinator, "" }, "/api/cp", true))
+	api.Handle("/api/local/", proxy(func(c Config) (string, string) { return c.AgentAPI, "/local" }, "/api/local", false))
+	api.HandleFunc("GET /api/device", handleDeviceHistory)
+	api.HandleFunc("GET /api/config", handleGetConfig)
+	api.HandleFunc("POST /api/config", handleSaveConfig)
+	setupRoutes(api) // This-laptop setup: install and start the agent (Windows + WSL)
+	mux.Handle("/api/", ownWindowOnly(host, api))
+
 	go http.Serve(l, mux)
-	openWindow("http://" + l.Addr().String() + "/")
+	openWindow("http://" + host + "/")
 }
 
-// proxy forwards /api/<x>/rest to the configured target, adding the token if
-// any, so the page never sees the token or needs cross-origin requests.
-func proxy(target func(Config) (base, prefix, token string), strip string) http.Handler {
+// ownWindowOnly answers only the app's own page: the right host (no DNS
+// rebinding) and the cookie it handed out (no other website).
+func ownWindowOnly(host string, h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		base, prefix, token := target(currentConfig())
+		c, err := r.Cookie(appCookie)
+		if r.Host != host || err != nil || c.Value != appKey {
+			writeJSON(w, 403, map[string]string{"error": "only the Meshly window may use this"})
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
+// --- account: the app signs in on the provider's behalf and keeps the session.
+
+func handleAccount(w http.ResponseWriter, r *http.Request) {
+	c := currentConfig()
+	writeJSON(w, 200, map[string]any{"signed_in": c.Session != "", "email": c.Email, "name": c.Name, "coordinator": c.Coordinator})
+}
+
+func handleSignIn(path string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(io.LimitReader(r.Body, 64<<10))
+		var reply struct {
+			User struct {
+				Email string `json:"email"`
+				Name  string `json:"name"`
+			} `json:"user"`
+			Token string `json:"token"`
+			Error string `json:"error"`
+		}
+		code, err := cpCall("POST", path, "", body, &reply)
+		if err != nil {
+			writeJSON(w, 502, map[string]string{"error": "Meshly's server is unreachable: " + err.Error()})
+			return
+		}
+		if code != 200 || reply.Token == "" {
+			writeJSON(w, code, map[string]string{"error": reply.Error})
+			return
+		}
+		c := currentConfig()
+		c.Session, c.Email, c.Name = reply.Token, reply.User.Email, reply.User.Name
+		if err := saveConfig(c); err != nil {
+			writeJSON(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"email": c.Email, "name": c.Name})
+	}
+}
+
+func handleLogout(w http.ResponseWriter, r *http.Request) {
+	c := currentConfig()
+	if c.Session != "" {
+		cpCall("POST", "/api/logout", c.Session, []byte("{}"), nil)
+	}
+	c.Session, c.Email, c.Name = "", "", ""
+	saveConfig(c)
+	writeJSON(w, 200, map[string]string{"logged_out": "ok"})
+}
+
+// cpCall sends one request to Meshly's server as the desktop app.
+func cpCall(method, path, session string, body []byte, out any) (int, error) {
+	req, err := http.NewRequest(method, strings.TrimRight(currentConfig().Coordinator, "/")+path, bytes.NewReader(body))
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Meshly-Client", "desktop")
+	if session != "" {
+		req.Header.Set("Authorization", "Bearer "+session)
+	}
+	resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if out != nil {
+		json.NewDecoder(resp.Body).Decode(out)
+	}
+	return resp.StatusCode, nil
+}
+
+// providerKey asks Meshly's server for a one-time key that makes this laptop
+// the signed-in provider's.
+func providerKey() (string, error) {
+	c := currentConfig()
+	if c.Session == "" {
+		return "", fmt.Errorf("log in first")
+	}
+	var k struct {
+		Key   string `json:"key"`
+		Error string `json:"error"`
+	}
+	code, err := cpCall("POST", "/api/provider/key", c.Session, []byte("{}"), &k)
+	switch {
+	case err != nil:
+		return "", fmt.Errorf("Meshly's server is unreachable: %v", err)
+	case code == 401:
+		return "", fmt.Errorf("your session ended: log in again")
+	case code != 200 || k.Key == "":
+		return "", fmt.Errorf("the server would not give a key: %s", k.Error)
+	}
+	return k.Key, nil
+}
+
+// --- settings: only the server addresses can be changed here.
+
+func handleGetConfig(w http.ResponseWriter, r *http.Request) {
+	c := currentConfig()
+	writeJSON(w, 200, map[string]string{"coordinator": c.Coordinator, "piko_upstream": c.PikoUpstream})
+}
+
+func handleSaveConfig(w http.ResponseWriter, r *http.Request) {
+	var in Config
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeJSON(w, 400, map[string]string{"error": "bad settings"})
+		return
+	}
+	c, old := currentConfig(), currentConfig()
+	if in.Coordinator != "" {
+		c.Coordinator = strings.TrimRight(in.Coordinator, "/")
+	}
+	if in.PikoUpstream != "" {
+		c.PikoUpstream = strings.TrimRight(in.PikoUpstream, "/")
+	}
+	if c.Coordinator != old.Coordinator {
+		c.Session, c.Email, c.Name = "", "", "" // an account belongs to one server
+	}
+	if err := saveConfig(c); err != nil {
+		writeJSON(w, 500, map[string]string{"error": err.Error()})
+		return
+	}
+	note := ""
+	if c.Coordinator != old.Coordinator || c.PikoUpstream != old.PikoUpstream {
+		note = afterAddressChange(c) // the installed agent follows the new addresses
+	}
+	writeJSON(w, 200, map[string]string{"saved": "ok", "note": note})
+}
+
+// proxy forwards /api/<x>/rest to the server or the agent; for the server it
+// adds the session, so the page never holds it or makes cross-origin requests.
+func proxy(target func(Config) (base, prefix string), strip string, withSession bool) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c := currentConfig()
+		base, prefix := target(c)
 		u, err := url.Parse(base)
 		if err != nil || u.Host == "" {
 			writeJSON(w, 502, map[string]string{"error": "not configured"})
@@ -96,8 +231,12 @@ func proxy(target func(Config) (base, prefix, token string), strip string) http.
 			req.URL.Path = strings.TrimRight(u.Path, "/") + prefix + strings.TrimPrefix(r.URL.Path, strip)
 			req.Host = u.Host
 			req.Header.Del("Authorization")
-			if token != "" {
-				req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Del("Cookie")
+			if withSession {
+				req.Header.Set("X-Meshly-Client", "desktop")
+				if c.Session != "" {
+					req.Header.Set("Authorization", "Bearer "+c.Session)
+				}
 			}
 		}
 		rp.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
@@ -111,11 +250,4 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	json.NewEncoder(w).Encode(v)
-}
-
-func mask(s string) string {
-	if len(s) <= 6 {
-		return strings.Repeat("•", len(s))
-	}
-	return s[:4] + strings.Repeat("•", 8)
 }

@@ -5,7 +5,6 @@ package main
 import (
 	"os"
 	"os/exec"
-	"path/filepath"
 
 	webview2 "github.com/jchv/go-webview2"
 )
@@ -13,11 +12,11 @@ import (
 // openWindow shows the app in a native window using Microsoft Edge WebView2
 // (built into Windows 11). If WebView2 is missing, it opens the default browser.
 func openWindow(url string) {
-	dataDir := filepath.Join(localAppData(), "Meshly")
-	os.MkdirAll(dataDir, 0o755)
+	dir := dataDir()
+	os.MkdirAll(dir, 0o755)
 	w := webview2.NewWithOptions(webview2.WebViewOptions{
 		AutoFocus: true,
-		DataPath:  dataDir,
+		DataPath:  dir,
 		WindowOptions: webview2.WindowOptions{
 			Title:  "Meshly",
 			Width:  1180,

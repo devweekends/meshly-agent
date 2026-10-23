@@ -1,6 +1,8 @@
 #!/bin/bash
 # Installs the Meshly agent inside WSL Ubuntu (run as root). The Meshly app runs
-# this for you from "This laptop" -> "Set up this laptop".
+# this for you from "This laptop" -> "Share this laptop", with a one-time key
+# from Meshly's server. Running it again joins afresh (after the laptop was
+# removed, or the server was reset).
 # Usage: install-agent.sh COORDINATOR_URL PIKO_UPSTREAM_URL ENROLLMENT_KEY
 set -euo pipefail
 CP=$1
@@ -23,7 +25,17 @@ if [ ! -f /etc/containers/containers.conf ]; then
 fi
 
 echo "[3/4] Installing the Meshly agent..."
-mkdir -p /opt/meshly /var/lib/meshly-agent
+STATE=/var/lib/meshly-agent
+PIDFILE=$STATE/agent.pid
+if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+  kill -TERM -- "-$(cat "$PIDFILE")" 2>/dev/null || kill -TERM "$(cat "$PIDFILE")" || true
+  sleep 3
+fi
+# Join afresh with the new key: forget the old identity and what it ran.
+OLD=$(sed -n 's/.*"machine_id":"\([^"]*\)".*/\1/p' "$STATE/identity.json" 2>/dev/null || true)
+[ -n "$OLD" ] && podman ps -aq --filter "label=fyp.machine=$OLD" | xargs -r podman rm -f >/dev/null || true
+rm -f "$STATE/identity.json" "$STATE/state.json"
+mkdir -p /opt/meshly "$STATE"
 install -m 0755 "$HERE/meshly-agent" /opt/meshly/agent
 install -m 0755 "$HERE/piko" /opt/meshly/piko
 install -m 0755 "$HERE/start-agent.sh" /opt/meshly/start-agent.sh

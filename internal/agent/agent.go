@@ -1,12 +1,13 @@
-// Package agent runs on every machine. It asks the control plane what to run
-// (long-polled sync), makes the machine match, reports back, and keeps one Piko
-// tunnel per running service. It only ever dials out.
+// Package agent runs on every laptop. It asks the control plane what to run
+// (long-polled sync), makes the laptop match, reports back with metrics, and
+// keeps one Piko tunnel per running service. It only ever dials out.
 //
 // Files map to the parts in the design doc:
 //
 //	enroller.go    enroller and identity file
-//	hostreport.go  host reporter (CPU and memory of the whole machine)
-//	ownerguard.go  owner guard (Meshly only): owner priority and eviction
+//	hostreport.go  host reporter (CPU and memory of the machine and the device)
+//	metrics.go     metrics collector (device, Meshly, each container)
+//	ownerguard.go  owner guard: owner priority and eviction
 //	syncclient.go  sync client (long-poll)
 //	state.go       local state cache
 //	reconciler.go  reconciler
@@ -23,6 +24,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"os"
+	"runtime"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -63,6 +65,12 @@ type Agent struct {
 	lastSyncOK   int64
 	lastErr      string
 	lastEvict    time.Time
+	lastLogs     time.Time
+	lastHostKick time.Time
+	runtimeErr   string // set while the container runtime keeps failing
+	listFails    int
+	samples      []proto.Sample           // metrics readings not yet delivered
+	usage        map[string]ContainerStat // latest reading per instance
 
 	paused    atomic.Bool
 	resume    chan struct{}
@@ -102,10 +110,11 @@ func (a *Agent) Run(ctx context.Context) error {
 	a.host.Read()
 	time.Sleep(time.Second)
 	a.host.Read() // two readings give a first CPU figure
-	log.Printf("agent for %s (%s mode) starting; desired version %d", a.id.MachineID, a.id.Mode, a.desired.Version)
+	log.Printf("agent for %s starting; desired version %d", a.id.MachineID, a.desired.Version)
 
 	go a.reconcileLoop(ctx)
 	go a.watchLoop(ctx)
+	go a.metricsLoop(ctx)
 	if a.cfg.LocalAddr != "" {
 		go a.serveLocal()
 	}
@@ -222,15 +231,39 @@ func (a *Agent) watchLoop(ctx context.Context) {
 			continue
 		}
 		a.guardOwner(h)
-		key, _ := json.Marshal(a.report())
+		key := a.reportKey(a.report())
 		a.mu.Lock()
-		changed := string(key) != a.lastSent ||
-			abs(h.FreeMemMB-a.lastSentHost.FreeMemMB) >= 256 || abs(h.FreeCPUMilli-a.lastSentHost.FreeCPUMilli) >= 500
+		// What runs here changed: report at once. Free capacity moved a lot: report
+		// too, but at most every hostKickEvery, since a busy laptop's numbers move
+		// all the time and every early report restarts the held sync.
+		hostMoved := abs(h.FreeMemMB-a.lastSentHost.FreeMemMB) >= 256 ||
+			abs(h.FreeCPUMilli-a.lastSentHost.FreeCPUMilli) >= max(500, runtime.NumCPU()*1000/8)
+		hostKick := hostMoved && time.Since(a.lastHostKick) >= hostKickEvery
+		if hostKick {
+			a.lastHostKick = time.Now()
+		}
+		changed := key != a.lastSent || hostKick
 		a.mu.Unlock()
 		if changed {
 			signal(a.kick)
 		}
 	}
+}
+
+// hostKickEvery limits early reports caused only by the host's numbers moving.
+const hostKickEvery = 10 * time.Second
+
+// reportKey is what the watch loop compares with the last sync, to end the
+// held sync early when something worth reporting changed.
+func (a *Agent) reportKey(insts []proto.InstanceReport) string {
+	a.mu.Lock()
+	runtimeErr := a.runtimeErr
+	a.mu.Unlock()
+	b, _ := json.Marshal(struct {
+		I []proto.InstanceReport
+		R string
+	}{insts, runtimeErr})
+	return string(b)
 }
 
 func abs(x int) int {

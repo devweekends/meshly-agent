@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"runtime"
 	"time"
 
 	"fyp/internal/proto"
@@ -13,15 +14,25 @@ import (
 // listens on loopback only. The agent, not the app, enforces every limit: if the
 // app is closed or misbehaves, the agent's rules still hold.
 //
-//	GET  /local/status   machine, mode, offer, host measurements, what runs here
+//	GET  /local/status   machine, offer, measurements, what runs here and its usage
 //	POST /local/pause    stop sharing: tell the control plane, stop everything
 //	POST /local/resume   share again
 //	POST /local/limits   change the offer {cpu_milli, mem_mb}
+//	POST /local/device   the whole computer's numbers, from the desktop app (Windows)
 
 func (a *Agent) serveLocal() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /local/status", func(w http.ResponseWriter, r *http.Request) {
 		writeLocal(w, a.localStatus())
+	})
+	mux.HandleFunc("POST /local/device", func(w http.ResponseWriter, r *http.Request) {
+		var d proto.DeviceReport
+		if err := json.NewDecoder(r.Body).Decode(&d); err != nil || d.MemTotalMB <= 0 || d.CPUBusyPct < 0 || d.CPUBusyPct > 100 {
+			http.Error(w, `{"error":"cpu_busy_pct (0 to 100) and mem_total_mb are required"}`, http.StatusBadRequest)
+			return
+		}
+		a.host.SetDevice(d)
+		writeLocal(w, map[string]string{"ok": "device noted"})
 	})
 	mux.HandleFunc("POST /local/pause", func(w http.ResponseWriter, r *http.Request) {
 		if !a.paused.Swap(true) {
@@ -71,22 +82,27 @@ func (a *Agent) localStatus() proto.LocalStatus {
 		reports[r.ID] = r.State
 	}
 	host := a.host.Last()
+	cores := float64(runtime.NumCPU())
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	st := proto.LocalStatus{
-		MachineID: a.id.MachineID, Name: a.cfg.Name, Mode: a.id.Mode, Paused: a.paused.Load(),
-		LastSyncOK: a.lastSyncOK, LastError: a.lastErr,
+		MachineID: a.id.MachineID, Name: a.cfg.Name, Paused: a.paused.Load(),
+		LastSyncOK: a.lastSyncOK, LastError: a.lastErr, RuntimeError: a.runtimeErr,
 		OfferCPUMilli: a.cfg.CPUMilli, OfferMemMB: a.cfg.MemMB,
 		ReserveMemMB: a.host.Reserve(host.MemTotalMB), Host: host,
 		Instances: []proto.LocalInstance{},
 	}
+	// The owner sees sizes and usage, not whose apps run here.
 	for _, s := range a.desired.Instances {
 		state := reports[s.ID]
 		if state == "" {
 			state = proto.StateAssigned
 		}
-		st.Instances = append(st.Instances, proto.LocalInstance{ID: s.ID, Workload: s.Workload, Kind: s.Kind,
-			State: state, CPUMilli: s.CPUMilli, MemMB: s.MemMB})
+		u := a.usage[s.ID]
+		st.Instances = append(st.Instances, proto.LocalInstance{ID: s.ID, Kind: s.Kind, State: state,
+			CPUMilli: s.CPUMilli, MemMB: s.MemMB, CPUPct: u.CPUPct / cores, MemUsed: u.MemMB})
+		st.MeshlyCPUPct += u.CPUPct / cores
+		st.MeshlyMemMB += u.MemMB
 	}
 	return st
 }

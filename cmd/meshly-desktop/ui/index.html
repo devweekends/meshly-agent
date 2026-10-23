@@ -5,10 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Meshly</title>
 <style>
-/* Layout: sidebar with the three views, one working pane on the right. */
 :root{
   --bg:#f3f5f4; --panel:#ffffff; --sunk:#eef1f0; --ink:#17201d; --muted:#5d6b66; --line:#d5dcd9;
-  --accent:#0f7a63; --accent-ink:#ffffff; --accent-tint:#dcf0ea; --warn:#a15c00; --warn-tint:#fbeedb;
+  --accent:#0f7a63; --accent-ink:#ffffff; --accent-tint:#dcf0ea; --you:#5a6fb0; --warn:#a15c00; --warn-tint:#fbeedb;
   --bad:#b4342a; --bad-tint:#fbe3e0; --ok:#1f7a3b; --ok-tint:#e1f2e5;
   --ui:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
   --display:"Segoe UI Variable Display","Segoe UI",system-ui,sans-serif;
@@ -16,378 +15,479 @@
 }
 @media (prefers-color-scheme: dark){:root{
   --bg:#101614; --panel:#18201d; --sunk:#131a17; --ink:#e3ebe8; --muted:#94a59f; --line:#2b3632;
-  --accent:#3fc1a0; --accent-ink:#06231b; --accent-tint:#123129; --warn:#e2a54f; --warn-tint:#33260f;
+  --accent:#3fc1a0; --accent-ink:#06231b; --accent-tint:#123129; --you:#8ea2e6; --warn:#e2a54f; --warn-tint:#33260f;
   --bad:#ff8577; --bad-tint:#3a1b17; --ok:#6fd38c; --ok-tint:#14301d; color-scheme:dark;
 }}
 *{box-sizing:border-box}
 html,body{height:100%}
-body{margin:0;background:var(--bg);color:var(--ink);font:400 14px/1.5 var(--ui);display:grid;grid-template-columns:216px minmax(0,1fr)}
+body{margin:0;background:var(--bg);color:var(--ink);font:400 14px/1.5 var(--ui)}
+[hidden]{display:none!important}
+button,input,select{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.shell{display:grid;grid-template-columns:216px minmax(0,1fr);height:100%}
 aside{border-right:1px solid var(--line);background:var(--panel);padding:20px 14px;display:flex;flex-direction:column;gap:20px}
-.brand{font:700 22px/1 var(--display);letter-spacing:-.01em;padding:0 8px}
-.brand small{display:block;font:400 12px var(--ui);color:var(--muted);margin-top:6px;letter-spacing:0}
+.brand{font:700 22px/1 var(--display);letter-spacing:-.01em;padding:0 8px;display:flex;align-items:center;gap:9px}
+.brand svg{width:26px;height:26px;flex:none}
+.brand small{display:block;font:400 12px var(--ui);color:var(--muted);margin-top:4px;letter-spacing:0}
 nav{display:flex;flex-direction:column;gap:4px}
 nav button{all:unset;cursor:pointer;padding:9px 10px;border-radius:8px;font-weight:600;color:var(--muted)}
 nav button[aria-current="true"]{background:var(--accent-tint);color:var(--ink)}
-nav button:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+nav button:focus-visible{outline:2px solid var(--accent)}
 .conn{margin-top:auto;font-size:12px;color:var(--muted);padding:0 8px;display:flex;flex-direction:column;gap:6px}
 .dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--muted);margin-right:6px;vertical-align:middle}
 .dot.ok{background:var(--ok)} .dot.bad{background:var(--bad)}
-main{padding:26px 30px;overflow:auto;min-width:0}
-h1{font:600 24px/1.2 var(--display);margin:0 0 4px;text-wrap:balance}
-.sub{color:var(--muted);margin:0 0 20px;max-width:70ch}
+main{padding:26px 30px 40px;overflow:auto;min-width:0}
+h1{font:600 24px/1.2 var(--display);margin:0 0 4px}
+.sub{color:var(--muted);margin:0 0 20px;max-width:72ch}
 h2{font:600 15px/1.3 var(--ui);margin:0 0 12px}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px}
+.stack{display:grid;gap:16px}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px;min-width:0}
 .hero{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
-.state{font:600 20px var(--display)}
+.state{font:600 22px var(--display)}
 .state small{display:block;font:400 13px var(--ui);color:var(--muted)}
 .pill{display:inline-block;font:600 11.5px var(--ui);padding:2px 9px;border-radius:999px;background:var(--sunk);color:var(--muted);white-space:nowrap}
 .pill.ok{background:var(--ok-tint);color:var(--ok)} .pill.warn{background:var(--warn-tint);color:var(--warn)}
 .pill.bad{background:var(--bad-tint);color:var(--bad)} .pill.run{background:var(--accent-tint);color:var(--accent)}
-button.primary,button.ghost{font:600 14px var(--ui);border-radius:8px;padding:9px 16px;cursor:pointer;border:1px solid var(--accent)}
-button.primary{background:var(--accent);color:var(--accent-ink)}
-button.ghost{background:transparent;color:var(--ink);border-color:var(--line)}
-button.small{padding:4px 10px;font-size:12.5px}
-button:disabled{opacity:.5;cursor:default}
+.btn{font:600 14px var(--ui);border-radius:8px;padding:9px 16px;cursor:pointer;border:1px solid var(--accent);background:var(--accent);color:var(--accent-ink)}
+.btn.ghost{background:transparent;color:var(--ink);border-color:var(--line)}
+.btn:disabled{opacity:.5;cursor:default}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.stat{background:var(--sunk);border-radius:10px;padding:12px 14px}
+.stat b{display:block;font:600 22px var(--display);font-variant-numeric:tabular-nums}
+.stat span{font-size:12.5px;color:var(--muted)}
 .meter{display:flex;flex-direction:column;gap:6px;margin-bottom:14px}
 .meter .row{display:flex;justify-content:space-between;font-size:13px}
 .meter .row span:last-child{font-variant-numeric:tabular-nums;color:var(--muted)}
 .bar{height:10px;border-radius:5px;background:var(--sunk);position:relative;overflow:hidden}
 .bar i{position:absolute;inset:0 auto 0 0;background:var(--accent);border-radius:5px}
 .bar b{position:absolute;top:0;bottom:0;width:2px;background:var(--warn)}
-.note{font-size:12.5px;color:var(--muted);margin:10px 0 0;max-width:70ch}
+.note{font-size:12.5px;color:var(--muted);margin:10px 0 0;max-width:72ch}
 form{display:grid;gap:12px}
 .fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
 label{display:flex;flex-direction:column;gap:5px;font-size:12.5px;font-weight:600;color:var(--muted)}
-input,select,textarea{font:400 14px var(--ui);color:var(--ink);background:var(--sunk);border:1px solid var(--line);border-radius:8px;padding:8px 10px;min-width:0}
-textarea{font-family:var(--mono);font-size:13px;min-height:84px;resize:vertical}
+input{font:400 14px var(--ui);color:var(--ink);background:var(--sunk);border:1px solid var(--line);border-radius:8px;padding:8px 10px;min-width:0}
 .err{color:var(--bad);font-size:12.5px;min-height:1em}
 table{width:100%;border-collapse:collapse;font-size:13.5px}
 th{text-align:left;font:600 11.5px var(--ui);letter-spacing:.04em;text-transform:uppercase;color:var(--muted);padding:6px 8px;border-bottom:1px solid var(--line)}
 td{padding:9px 8px;border-bottom:1px solid var(--line);vertical-align:top}
 td.num{font-variant-numeric:tabular-nums;white-space:nowrap}
-.tw{overflow-x:auto}
 .empty{color:var(--muted);padding:12px 0}
-.attempts{font-size:12.5px;color:var(--muted)}
-pre{font:400 12.5px/1.5 var(--mono);background:var(--sunk);border:1px solid var(--line);border-radius:8px;padding:12px;max-height:340px;overflow:auto;white-space:pre-wrap;margin:8px 0 0}
-[hidden]{display:none!important}
-@media (max-width:760px){body{grid-template-columns:1fr} aside{flex-direction:row;flex-wrap:wrap;align-items:center} .conn{margin:0}}
+pre{font:400 12.5px/1.5 var(--mono);background:var(--sunk);border:1px solid var(--line);border-radius:8px;padding:12px;max-height:300px;overflow:auto;white-space:pre-wrap;margin:8px 0 0}
+.chart canvas{width:100%;height:180px;display:block}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12.5px;color:var(--muted);margin-top:6px}
+.legend i{display:inline-block;width:10px;height:3px;border-radius:2px;margin-right:6px;vertical-align:middle}
+.auth{min-height:100%;display:grid;place-items:center;padding:20px}
+.auth .card{width:min(400px,100%);padding:26px}
+.tabs{display:flex;gap:6px;margin:16px 0 18px;background:var(--sunk);padding:4px;border-radius:10px}
+.tabs button{flex:1;border:0;background:transparent;padding:8px;border-radius:8px;font-weight:600;color:var(--muted);cursor:pointer}
+.tabs button[aria-selected="true"]{background:var(--panel);color:var(--ink);box-shadow:0 1px 2px rgba(0,0,0,.08)}
+.link{background:none;border:0;padding:0;color:var(--accent);cursor:pointer;font-size:12.5px;text-decoration:underline}
+@media (max-width:760px){.shell{grid-template-columns:1fr} aside{flex-direction:row;flex-wrap:wrap;align-items:center} .conn{margin:0}}
 </style>
 </head>
 <body>
+
+<!-- Log in / sign up -->
+<div class="auth" id="auth" hidden>
+  <div class="card">
+    <div class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="var(--accent)"/><g stroke="#fff" stroke-width="2.2" fill="none"><path d="M8 22 16 9l8 13M8 22h16M12 15.5h8"/></g></svg>Meshly</div>
+    <p class="sub" style="margin:10px 0 0">Share your laptop's spare CPU and memory with the community and earn credits. Your own programs always come first.</p>
+    <div class="tabs" role="tablist">
+      <button type="button" role="tab" id="tab-login" aria-selected="true">Log in</button>
+      <button type="button" role="tab" id="tab-signup" aria-selected="false">Sign up</button>
+    </div>
+    <form id="auth-form" novalidate>
+      <label id="name-row" hidden>Your name<input id="a-name" autocomplete="name"></label>
+      <label>Email<input id="a-email" type="email" autocomplete="email"></label>
+      <label>Password<input id="a-pass" type="password" autocomplete="current-password"></label>
+      <button class="btn" type="submit" id="auth-btn">Log in</button>
+      <div class="err" id="auth-err" role="alert"></div>
+    </form>
+    <p class="note">Server: <span id="auth-server"></span> · <button class="link" type="button" id="auth-change">change</button></p>
+    <form id="auth-server-form" novalidate hidden style="margin-top:10px">
+      <label>Meshly server<input id="as-cp" spellcheck="false"></label>
+      <label>Tunnel address<input id="as-piko" spellcheck="false"></label>
+      <div><button class="btn ghost" type="submit">Save</button> <span class="err" id="as-err"></span></div>
+    </form>
+  </div>
+</div>
+
+<div class="shell" id="shell" hidden>
 <aside>
-  <div class="brand">Meshly<small>Community compute</small></div>
+  <div class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="var(--accent)"/><g stroke="#fff" stroke-width="2.2" fill="none"><path d="M8 22 16 9l8 13M8 22h16M12 15.5h8"/></g></svg><div>Meshly<small>Provider</small></div></div>
   <nav aria-label="Views">
     <button type="button" data-view="laptop" aria-current="true">This laptop</button>
-    <button type="button" data-view="run" aria-current="false">Run code</button>
-    <button type="button" data-view="pool" aria-current="false">Pool</button>
+    <button type="button" data-view="earnings" aria-current="false">Earnings</button>
     <button type="button" data-view="settings" aria-current="false">Settings</button>
   </nav>
   <div class="conn">
-    <div><span class="dot" id="dot-cp"></span>Coordinator <span id="cp-state">checking…</span></div>
+    <div><span class="dot" id="dot-cp"></span>Server <span id="cp-state">checking…</span></div>
     <div><span class="dot" id="dot-agent"></span>Agent <span id="agent-state">checking…</span></div>
   </div>
 </aside>
 
 <main>
-  <!-- This laptop: the owner's side, served by the local agent -->
-  <section id="view-laptop">
-    <h1>This laptop</h1>
-    <p class="sub">Share your spare CPU and memory with the community. Your own programs always come first: shared work runs at the lowest CPU priority and is stopped the moment you need the memory.</p>
-    <div class="card" id="setup-card" hidden style="margin-bottom:16px">
-      <h2 id="setup-title">Set up this laptop</h2>
+  <!-- This laptop -->
+  <section id="view-laptop" class="stack">
+    <div>
+      <h1>This laptop</h1>
+      <p class="sub">Share spare CPU and memory with the community. Your own programs always come first: shared apps run at the lowest CPU priority and are stopped the moment you need the memory.</p>
+    </div>
+    <div class="card" id="setup-card" hidden>
+      <h2 id="setup-title">Share this laptop</h2>
       <div id="setup-body"></div>
-      <div style="margin-top:12px"><button type="button" class="primary" id="setup-btn" hidden></button> <span class="err" id="setup-err"></span></div>
+      <div style="margin-top:12px"><button type="button" class="btn" id="setup-btn" hidden></button> <span class="err" id="setup-err"></span></div>
       <pre id="setup-log" hidden></pre>
     </div>
-    <div class="grid" id="laptop-grid">
-      <div class="card">
-        <div class="hero">
-          <div class="state" id="share-state">—<small id="share-detail"></small></div>
-          <button type="button" class="primary" id="pause-btn" disabled>Pause sharing</button>
-        </div>
-        <p class="note" id="share-note"></p>
+    <div class="card" id="share-card" hidden>
+      <div class="hero">
+        <div class="state" id="share-state">—<small id="share-detail"></small></div>
+        <button type="button" class="btn" id="pause-btn">Pause sharing</button>
       </div>
+      <p class="note" id="share-note"></p>
+    </div>
+    <div class="grid" id="live" hidden>
+      <div class="card"><h2>CPU · last 10 minutes</h2><div class="chart"><canvas id="c-cpu"></canvas></div><div class="legend" id="l-cpu"></div></div>
+      <div class="card"><h2>Memory · last 10 minutes</h2><div class="chart"><canvas id="c-mem"></canvas></div><div class="legend" id="l-mem"></div></div>
+    </div>
+    <div class="grid" id="controls" hidden>
       <div class="card">
         <h2>What you share</h2>
-        <form id="limits-form">
+        <form id="limits-form" novalidate>
           <div class="fields">
             <label for="lim-cpu">CPU cores<input id="lim-cpu" type="number" min="0.25" step="0.25"></label>
             <label for="lim-mem">Memory (GB)<input id="lim-mem" type="number" min="0.25" step="0.25"></label>
           </div>
-          <div><button type="submit" class="ghost">Save limits</button> <span class="err" id="lim-err"></span></div>
+          <div><button type="submit" class="btn ghost">Save limits</button> <span class="err" id="lim-err"></span></div>
         </form>
+        <p class="note">Meshly never uses more than this, and less whenever you are busy.</p>
       </div>
       <div class="card">
-        <h2>Right now on this laptop</h2>
-        <div class="meter"><div class="row"><span>CPU busy (yours and shared)</span><span id="cpu-val">—</span></div><div class="bar"><i id="cpu-bar" style="width:0"></i></div></div>
+        <h2>Right now</h2>
+        <div class="meter"><div class="row"><span>CPU busy (everything on this laptop)</span><span id="cpu-val">—</span></div><div class="bar"><i id="cpu-bar" style="width:0"></i></div></div>
         <div class="meter"><div class="row"><span>Memory available</span><span id="mem-val">—</span></div><div class="bar"><i id="mem-bar" style="width:0"></i><b id="mem-reserve" style="left:0"></b></div></div>
         <p class="note" id="reserve-note"></p>
       </div>
     </div>
-    <div class="card" style="margin-top:16px">
-      <h2>Shared work running here</h2>
-      <div class="tw"><table><thead><tr><th>Workload</th><th>Kind</th><th>State</th><th>Size</th></tr></thead><tbody id="here-rows"></tbody></table></div>
+    <div class="card" id="running-card" hidden>
+      <h2>Apps running here now</h2>
+      <table><thead><tr><th>App</th><th>State</th><th>Size</th><th>CPU used</th><th>Memory used</th></tr></thead><tbody id="here-rows"></tbody></table>
+      <p class="note">You see sizes and usage only, not whose apps they are or what they contain. Each runs in its own isolated container.</p>
     </div>
   </section>
 
-  <!-- Run code: the member's side, served by the coordinator -->
-  <section id="view-run" hidden>
-    <h1>Run code</h1>
-    <p class="sub">Your command runs in an isolated container on a community laptop with spare capacity. If that laptop goes offline, Meshly runs it again on another one.</p>
-    <div class="card">
-      <form id="job-form" novalidate>
-        <div class="fields">
-          <label for="job-name">Job name<input id="job-name" placeholder="primes-1" autocomplete="off"></label>
-          <label for="job-image">Environment<select id="job-image">
-            <option value="docker.io/library/python:3.12-alpine">Python 3.12</option>
-            <option value="docker.io/library/node:22-alpine">Node.js 22</option>
-            <option value="docker.io/library/alpine:3.20">Alpine Linux shell</option>
-          </select></label>
-          <label for="job-cpu">CPU cores<select id="job-cpu"><option value="250">0.25</option><option value="500" selected>0.5</option><option value="1000">1</option><option value="2000">2</option></select></label>
-          <label for="job-mem">Memory<select id="job-mem"><option value="64">64 MB</option><option value="128">128 MB</option><option value="256" selected>256 MB</option><option value="512">512 MB</option><option value="1024">1 GB</option></select></label>
-          <label for="job-retries">Retries if a laptop leaves<select id="job-retries"><option>0</option><option>1</option><option selected>2</option><option>3</option></select></label>
-        </div>
-        <label for="job-cmd">Command<textarea id="job-cmd" spellcheck="false">python -c "print(sum(i*i for i in range(2_000_000)))"</textarea></label>
-        <div><button type="submit" class="primary">Run</button> <span class="err" id="job-err"></span></div>
-      </form>
+  <!-- Earnings -->
+  <section id="view-earnings" class="stack" hidden>
+    <div>
+      <h1>Earnings</h1>
+      <p class="sub">You earn one credit for every CPU core that community apps use on your laptops for an hour.</p>
     </div>
-    <div class="card" style="margin-top:16px">
-      <h2>Your jobs</h2>
-      <div class="tw"><table><thead><tr><th>Job</th><th>State</th><th>Attempts</th><th></th></tr></thead><tbody id="job-rows"></tbody></table></div>
-      <div id="result" hidden></div>
-    </div>
+    <div class="stats" id="earn-stats"></div>
+    <div id="earn-laptops" class="stack"></div>
   </section>
 
-  <!-- Pool: every machine in the community -->
-  <section id="view-pool" hidden>
-    <h1>Pool</h1>
-    <p class="sub">Every laptop in the community, as the coordinator sees it. Free capacity is the smaller of what the owner offers and what is actually free on the laptop right now.</p>
-    <div class="card"><div class="tw"><table><thead><tr><th>Laptop</th><th>Status</th><th>CPU free / offered</th><th>Memory free / offered</th><th>Laptop CPU busy</th><th>Last check-in</th></tr></thead><tbody id="pool-rows"></tbody></table></div></div>
-  </section>
-
-  <!-- Settings: where the coordinator is, and who you are -->
-  <section id="view-settings" hidden>
+  <!-- Settings -->
+  <section id="view-settings" class="stack" hidden>
     <h1>Settings</h1>
-    <p class="sub">These come filled in when someone sends you Meshly. Change them only if the coordinator's address changes.</p>
     <div class="card">
+      <h2>Account</h2>
+      <p style="margin:0 0 12px"><strong id="acc-name"></strong> <span class="pill" id="acc-email"></span></p>
+      <button class="btn ghost" type="button" id="logout">Log out</button>
+      <p class="note">Logging out does not stop sharing: the agent keeps running until you pause it.</p>
+    </div>
+    <div class="card">
+      <h2>Meshly server</h2>
       <form id="settings-form" novalidate>
-        <label for="set-cp">Coordinator address<input id="set-cp" placeholder="https://…" autocomplete="off"></label>
-        <label for="set-piko">Tunnel address (Piko)<input id="set-piko" placeholder="https://…" autocomplete="off"></label>
-        <div class="fields">
-          <label for="set-token">Member token<input id="set-token" autocomplete="off"></label>
-          <label for="set-key">Enrollment key (to share this laptop)<input id="set-key" autocomplete="off"></label>
-        </div>
-        <div><button type="submit" class="primary">Save</button> <span class="err" id="set-err"></span></div>
+        <label for="set-cp">Server address<input id="set-cp" placeholder="https://…" autocomplete="off" spellcheck="false"></label>
+        <label for="set-piko">Tunnel address<input id="set-piko" placeholder="https://…" autocomplete="off" spellcheck="false"></label>
+        <div><button type="submit" class="btn">Save</button> <span class="err" id="set-err"></span></div>
       </form>
+      <p class="note">These come built in. Change them only if the Meshly team tells you to; changing the server logs you out.</p>
     </div>
   </section>
 </main>
+</div>
 
 <script>
+"use strict";
 const $ = id => document.getElementById(id);
-const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const gb = mb => (mb/1024).toFixed(mb >= 10240 ? 0 : 1) + " GB";
-const cores = m => (m/1000).toFixed(m % 1000 ? 2 : 0).replace(/\.?0+$/,"") || "0";
-const ago = ms => { if(!ms) return "never"; const s = Math.max(0, Math.round((Date.now()-ms)/1000)); return s < 60 ? s+" s ago" : Math.round(s/60)+" min ago"; };
-const pillFor = st => ({running:"run",starting:"warn",assigned:"warn",queued:"warn",done:"ok",exited:"ok",online:"ok",active:"run",failed:"bad",lost:"bad",evicted:"bad",offline:"bad",stopped:""}[st] ?? "");
+const mem = mb => mb >= 1024 ? gb(mb) : Math.round(mb) + " MB";
+const cores = m => (Math.round(m/10)/100).toString();
+const credits = c => c > 0 && c < 0.01 ? "< 0.01" : (Math.round(c*100)/100).toFixed(2);
+const dur = ms => { const m = Math.floor(ms/60000); if (m < 1) return Math.max(0, Math.round(ms/1000)) + " s"; if (m < 60) return m + " min"; const h = Math.floor(m/60); return h + " h " + (m%60) + " min"; };
+const ago = ms => ms ? dur(Date.now()-ms) + " ago" : "never";
+const pillFor = st => ({running:"run",starting:"warn",assigned:"warn",online:"ok",offline:"",unhealthy:"bad",failed:"bad",evicted:"bad",lost:"bad"}[st] ?? "");
 const pill = st => `<span class="pill ${pillFor(st)}">${esc(st)}</span>`;
+// Assigning el.html redraws only when the markup changed, so buttons survive the refresh.
+Object.defineProperty(HTMLElement.prototype, "html", {set(h) { if (this._html !== h) { this._html = h; this.innerHTML = h; } }});
 
-async function api(path, opts={}){
-  const r = await fetch(path, {headers:{"Content-Type":"application/json"}, ...opts});
+async function api(path, opts = {}) {
+  const r = await fetch(path, {headers: {"Content-Type": "application/json"}, ...opts});
   const body = await r.json().catch(() => ({}));
-  if(!r.ok) throw new Error(body.error || ("HTTP " + r.status));
+  if (!r.ok) { const e = new Error(body.error || ("HTTP " + r.status)); e.status = r.status; throw e; }
   return body;
 }
+function setConn(which, ok, text) { $("dot-" + which).className = "dot " + (ok ? "ok" : "bad"); $(which + "-state").textContent = text; }
 
-let view = "laptop";
-document.querySelectorAll("nav button").forEach(b => b.addEventListener("click", () => {
-  view = b.dataset.view;
-  document.querySelectorAll("nav button").forEach(x => x.setAttribute("aria-current", x === b));
-  ["laptop","run","pool","settings"].forEach(v => $("view-"+v).hidden = v !== view);
-  if(view === "settings") loadSettings();
-  refresh();
-}));
-
-function setConn(which, ok, text){
-  $("dot-"+which).className = "dot " + (ok ? "ok" : "bad");
-  $(which+"-state").textContent = text;
+// ---------- account
+let account = null, signup = false;
+function setTab(isSignup) {
+  signup = isSignup;
+  $("tab-login").setAttribute("aria-selected", !isSignup); $("tab-signup").setAttribute("aria-selected", isSignup);
+  $("name-row").hidden = !isSignup; $("a-pass").autocomplete = isSignup ? "new-password" : "current-password";
+  $("auth-btn").textContent = isSignup ? "Create account" : "Log in"; $("auth-err").textContent = "";
 }
+$("tab-login").onclick = () => setTab(false);
+$("tab-signup").onclick = () => setTab(true);
+["a-name","a-email","a-pass"].forEach(id => $(id).addEventListener("input", () => $("auth-err").textContent = ""));
+$("auth-form").addEventListener("submit", async e => {
+  e.preventDefault();
+  const email = $("a-email").value.trim(), password = $("a-pass").value, name = $("a-name").value.trim();
+  if (signup && !name) { $("auth-err").textContent = "Enter your name."; return; }
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { $("auth-err").textContent = "Enter a valid email address."; return; }
+  if (signup && password.length < 8) { $("auth-err").textContent = "Use a password of at least 8 characters."; return; }
+  if (!password) { $("auth-err").textContent = "Enter your password."; return; }
+  $("auth-btn").disabled = true;
+  try { await api(signup ? "/api/signup" : "/api/login", {method: "POST", body: JSON.stringify({email, password, name})}); $("a-pass").value = ""; await start(); }
+  catch (err) { $("auth-err").textContent = err.message; }
+  $("auth-btn").disabled = false;
+});
+$("auth-change").onclick = async () => {
+  const f = $("auth-server-form"); f.hidden = !f.hidden;
+  if (!f.hidden) { const c = await api("/api/config"); $("as-cp").value = c.coordinator; $("as-piko").value = c.piko_upstream; }
+};
+$("auth-server-form").addEventListener("submit", async e => {
+  e.preventDefault();
+  try { await saveServer($("as-cp").value.trim(), $("as-piko").value.trim(), $("as-err")); $("auth-server-form").hidden = true; await showAuth(); }
+  catch (err) { $("as-err").textContent = err.message; }
+});
+async function showAuth() {
+  account = null; $("shell").hidden = true; $("auth").hidden = false;
+  try { const a = await api("/api/account"); $("auth-server").textContent = a.coordinator.replace(/^https?:\/\//, ""); } catch (e) {}
+}
+$("logout").onclick = async () => { await api("/api/logout", {method: "POST", body: "{}"}).catch(() => {}); showAuth(); };
 
-// --- This laptop
-let local = null, limitsDirty = false;
+// ---------- This laptop
+let local = null, limitsDirty = false, setupAction = null;
 ["lim-cpu","lim-mem"].forEach(id => $(id).addEventListener("input", () => limitsDirty = true));
-async function refreshLaptop(){
+async function refreshLaptop() {
   try { local = await api("/api/local/status"); setConn("agent", true, local.paused ? "paused" : "running"); }
-  catch(e){ local = null; setConn("agent", false, "not running"); }
-  const btn = $("pause-btn");
-  $("laptop-grid").hidden = !local;
-  if(!local){
-    $("share-state").innerHTML = 'Agent not running<small>Start the Meshly agent on this laptop to share it.</small>';
-    btn.disabled = true; $("share-note").textContent = ""; $("here-rows").innerHTML = "";
-    await refreshSetup();
-    return;
-  }
+  catch (e) { local = null; setConn("agent", false, "not running"); }
+  // A laptop that was removed (or a server that was reset) must join again.
+  const rejected = local && /unknown machine token/.test(local.last_error || "");
+  ["share-card","live","controls","running-card"].forEach(id => $(id).hidden = !local || rejected);
+  if (!local || rejected) { await refreshSetup(rejected); return; }
   $("setup-card").hidden = true;
-  const h = local.host;
-  btn.disabled = false;
-  btn.textContent = local.paused ? "Resume sharing" : "Pause sharing";
-  btn.className = local.paused ? "primary" : "ghost";
-  $("share-state").innerHTML = (local.paused ? "Paused" : "Sharing") +
-    `<small>${esc(local.name)} · ${esc(local.machine_id)} · last check-in ${ago(local.last_sync_ok)}</small>`;
-  $("share-note").textContent = local.paused
-    ? "Nothing from the community runs here while sharing is paused."
-    : `Offering up to ${cores(local.offer_cpu_milli)} cores and ${gb(local.offer_mem_mb)}. ${local.last_error ? "Coordinator unreachable: shared work keeps running and the agent retries." : ""}`;
-  if(!limitsDirty){ $("lim-cpu").value = local.offer_cpu_milli/1000; $("lim-mem").value = +(local.offer_mem_mb/1024).toFixed(2); }
-  const busy = Math.round(h.cpu_busy_pct);
-  $("cpu-val").textContent = busy + "%";
-  $("cpu-bar").style.width = Math.min(100, busy) + "%";
-  const total = h.mem_total_mb || 1;
-  $("mem-val").textContent = `${gb(h.mem_avail_mb)} of ${gb(total)}`;
-  $("mem-bar").style.width = (100*h.mem_avail_mb/total).toFixed(1) + "%";
-  $("mem-reserve").style.left = (100*local.reserve_mem_mb/total).toFixed(1) + "%";
-  $("reserve-note").textContent = `Always kept free for you: ${gb(local.reserve_mem_mb)} (orange mark). If available memory drops below it, Meshly stops the newest shared job here at once and moves it to another laptop.`;
-  $("here-rows").innerHTML = local.instances.length ? local.instances.map(i =>
-    `<tr><td>${esc(i.workload)}</td><td>${esc(i.kind)}</td><td>${pill(i.state)}</td><td class="num">${cores(i.cpu_milli)} cores · ${i.mem_mb} MB</td></tr>`).join("")
-    : `<tr><td colspan="4" class="empty">${local.paused ? "Sharing is paused." : "Nothing is running here right now."}</td></tr>`;
+
+  const h = local.host, dev = h.device;
+  const btn = $("pause-btn");
+  btn.textContent = local.paused ? "Resume sharing" : "Pause sharing"; btn.className = local.paused ? "btn" : "btn ghost";
+  let state = local.paused ? "Paused" : "Sharing", note;
+  if (local.runtime_error) { state = "Not working"; note = "The container runtime on this laptop is not working, so Meshly moved its apps elsewhere: " + local.runtime_error; }
+  else if (local.paused) note = "Nothing from the community runs here while sharing is paused.";
+  else if (local.last_error) note = "Meshly's server is unreachable right now: apps keep running here and the agent keeps retrying.";
+  else note = `Sharing up to ${cores(local.offer_cpu_milli)} cores and ${gb(local.offer_mem_mb)}.`;
+  $("share-state").html = `${state}<small>${esc(local.name)} · last check-in ${ago(local.last_sync_ok)}</small>`;
+  $("share-note").textContent = note;
+  if (!limitsDirty) { $("lim-cpu").value = local.offer_cpu_milli/1000; $("lim-mem").value = +(local.offer_mem_mb/1024).toFixed(2); }
+  const busy = Math.round(dev ? dev.cpu_busy_pct : h.cpu_busy_pct), total = (dev ? dev.mem_total_mb : h.mem_total_mb) || 1, avail = dev ? dev.mem_avail_mb : h.mem_avail_mb;
+  $("cpu-val").textContent = busy + "%"; $("cpu-bar").style.width = Math.min(100, busy) + "%";
+  $("mem-val").textContent = `${gb(avail)} of ${gb(total)}`; $("mem-bar").style.width = (100*avail/total).toFixed(1) + "%";
+  const reserve = dev ? Math.max(1024, total/10) : local.reserve_mem_mb;
+  $("mem-reserve").style.left = (100*reserve/total).toFixed(1) + "%";
+  $("reserve-note").textContent = `Always kept free for you: ${gb(reserve)} (orange mark). If free memory drops below it, Meshly stops the newest app here at once and moves it to another laptop.`;
+  $("here-rows").html = local.instances.length ? local.instances.map((i, n) => `<tr><td>App ${n + 1}</td><td>${pill(i.state)}</td>
+    <td class="num">${cores(i.cpu_milli)} cores · ${mem(i.mem_mb)}</td><td class="num">${(Math.round(i.cpu_pct*10)/10)}% of the laptop</td><td class="num">${mem(i.mem_used_mb)}</td></tr>`).join("")
+    : `<tr><td colspan="5" class="empty">${local.paused ? "Sharing is paused." : "Nothing from the community runs here right now."}</td></tr>`;
+  await refreshLive();
+}
+async function refreshLive() {
+  const pts = await api("/api/device").catch(() => []);
+  const total = Math.max(1, ...pts.map(p => p.mem_total_mb || 0));
+  chart($("c-cpu"), [{label: "whole laptop", color: "--you", pts: pts.map(p => [p.t, p.cpu_pct])},
+    {label: "Meshly", color: "--accent", fill: true, pts: pts.filter(p => p.agent).map(p => [p.t, p.meshly_cpu_pct])}], {unit: "%", max: 100, window: 10*60000, legend: $("l-cpu")});
+  chart($("c-mem"), [{label: "whole laptop", color: "--you", pts: pts.map(p => [p.t, p.mem_used_mb/1024])},
+    {label: "Meshly", color: "--accent", fill: true, pts: pts.filter(p => p.agent).map(p => [p.t, p.meshly_mem_mb/1024])}], {unit: " GB", max: total/1024, window: 10*60000, legend: $("l-mem")});
 }
 $("pause-btn").addEventListener("click", async () => {
   $("pause-btn").disabled = true;
-  try { await api("/api/local/" + (local && local.paused ? "resume" : "pause"), {method:"POST"}); } catch(e){}
-  refresh();
+  try { await api("/api/local/" + (local && local.paused ? "resume" : "pause"), {method: "POST"}); } catch (e) {}
+  $("pause-btn").disabled = false; refresh();
 });
 $("limits-form").addEventListener("submit", async e => {
   e.preventDefault();
-  const cpu = Math.round(parseFloat($("lim-cpu").value)*1000), mem = Math.round(parseFloat($("lim-mem").value)*1024);
-  if(!(cpu > 0) || !(mem > 0)){ $("lim-err").textContent = "Enter cores and memory greater than zero."; return; }
-  try { await api("/api/local/limits", {method:"POST", body: JSON.stringify({cpu_milli:cpu, mem_mb:mem})}); $("lim-err").textContent = ""; limitsDirty = false; }
-  catch(err){ $("lim-err").textContent = "Could not save: " + err.message; }
+  const cpu = Math.round(parseFloat($("lim-cpu").value)*1000), m = Math.round(parseFloat($("lim-mem").value)*1024);
+  if (!(cpu > 0) || !(m > 0)) { $("lim-err").textContent = "Enter cores and memory greater than zero."; return; }
+  try { await api("/api/local/limits", {method: "POST", body: JSON.stringify({cpu_milli: cpu, mem_mb: m})}); $("lim-err").textContent = ""; limitsDirty = false; }
+  catch (err) { $("lim-err").textContent = "Could not save: " + err.message; }
   refresh();
 });
 
-// --- Setup: install and start the agent inside WSL (Windows)
-let setupAction = null;
-async function refreshSetup(){
+// Setup: install the agent inside WSL and join with a one-time key for this account.
+async function refreshSetup(rejected) {
   let st;
-  try { st = await api("/api/setup/status"); } catch(e){ return; }
+  try { st = await api("/api/setup/status"); } catch (e) { return; }
   const card = $("setup-card"), body = $("setup-body"), b = $("setup-btn");
   card.hidden = false; b.hidden = true; setupAction = null;
-  if(!st.supported){
+  if (!st.supported) {
     $("setup-title").textContent = "Share this laptop";
-    body.innerHTML = `<p class="note">On ${esc(st.platform)}, run <code>agent/install-agent.sh</code> as root to install the agent.</p>`;
-  } else if(!st.wsl){
+    body.html = `<p class="note">On ${esc(st.platform)}, run <code>agent/install-agent.sh</code> as root to install the agent.</p>`;
+  } else if (!st.wsl) {
     $("setup-title").textContent = "One step before sharing";
-    body.innerHTML = `<p class="note" style="color:var(--ink)">The Meshly agent runs inside WSL (Linux on Windows). Open <strong>PowerShell as administrator</strong>, run the command below, restart the PC, open <strong>Ubuntu</strong> from the Start menu once to finish its setup, then come back here.</p><pre>wsl --install -d Ubuntu</pre>`;
-  } else if(st.busy){
+    body.html = `<p class="note" style="color:var(--ink)">Meshly runs shared apps inside WSL (Linux on Windows). Open <strong>PowerShell as administrator</strong>, run the command below, restart the PC, open <strong>Ubuntu</strong> from the Start menu once to finish its setup, then come back here.</p><pre>wsl --install -d Ubuntu</pre>`;
+  } else if (st.busy) {
     $("setup-title").textContent = "Setting up this laptop…";
-    body.innerHTML = `<p class="note">Installing in ${esc(st.distro)}. This takes a minute or two the first time.</p>`;
-  } else if(!st.installed){
-    $("setup-title").textContent = "Set up this laptop";
-    body.innerHTML = st.bundle
-      ? `<p class="note" style="color:var(--ink)">Meshly will install its agent and the Podman container runtime inside ${esc(st.distro)}, join the community with your enrollment key, and start sharing. You can pause or change limits at any time.</p>`
-      : `<p class="note" style="color:var(--ink)"><strong>Unzip first.</strong> Meshly was started from inside the zip, so it cannot find its <code>agent</code> folder. Close Meshly, right-click Meshly.zip → <strong>Extract All…</strong>, then open Meshly.exe from the extracted folder.</p>`;
-    if(st.bundle){ b.hidden = false; b.textContent = "Set up this laptop"; setupAction = "install"; }
+    body.html = `<p class="note">Installing in ${esc(st.distro)}. This takes a minute or two the first time.</p>`;
+  } else if (!st.installed || rejected) {
+    $("setup-title").textContent = rejected ? "Join Meshly again" : "Share this laptop";
+    body.html = !st.bundle
+      ? `<p class="note" style="color:var(--ink)"><strong>Unzip first.</strong> Meshly was started from inside the zip, so it cannot find its <code>agent</code> folder. Close Meshly, right-click Meshly.zip → <strong>Extract All…</strong>, then open Meshly.exe from the extracted folder.</p>`
+      : rejected ? `<p class="note" style="color:var(--ink)">Meshly's server no longer knows this laptop (it was removed from the pool, or the server was reset). Join again to keep sharing.</p>`
+      : `<p class="note" style="color:var(--ink)">Meshly installs its agent and the Podman container runtime inside ${esc(st.distro)}, joins this laptop to your account, and starts sharing. You can pause or change limits at any time.</p>`;
+    if (st.bundle) { b.hidden = false; b.textContent = rejected ? "Join again" : "Share this laptop"; setupAction = "install"; }
   } else {
     $("setup-title").textContent = "Start sharing";
-    body.innerHTML = `<p class="note" style="color:var(--ink)">The agent is installed in ${esc(st.distro)} but not running (WSL may have been shut down).</p>`;
+    body.html = `<p class="note" style="color:var(--ink)">The agent is installed in ${esc(st.distro)} but not running (WSL may have been shut down).</p>`;
     b.hidden = false; b.textContent = "Start sharing"; setupAction = "start";
   }
-  const log = $("setup-log");
-  log.hidden = !st.log; log.textContent = st.log || "";
+  const log = $("setup-log"); log.hidden = !st.log; log.textContent = st.log || "";
 }
 $("setup-btn").addEventListener("click", async () => {
-  if(!setupAction) return;
+  if (!setupAction) return;
   $("setup-btn").disabled = true; $("setup-err").textContent = "";
-  try { await api("/api/setup/" + setupAction, {method:"POST"}); } catch(e){ $("setup-err").textContent = e.message; }
-  $("setup-btn").disabled = false;
-  refresh();
+  try { await api("/api/setup/" + setupAction, {method: "POST"}); } catch (e) { $("setup-err").textContent = e.message; }
+  $("setup-btn").disabled = false; refresh();
 });
 
-// --- Settings
-async function loadSettings(){
-  try {
-    const c = await api("/api/config");
-    $("set-cp").value = c.coordinator || ""; $("set-piko").value = c.piko_upstream || "";
-    $("set-token").value = c.token || ""; $("set-key").value = c.enroll_key || "";
-  } catch(e){}
+// ---------- Earnings
+let earnShown = "";
+async function refreshEarnings(withCharts) {
+  const [me, ms] = await Promise.all([api("/api/cp/api/me"), api("/api/cp/api/provider/machines")]);
+  const sum = k => ms.reduce((a, m) => a + (m[k] || 0), 0);
+  $("earn-stats").html = `
+    <div class="stat"><b>${credits(me.earned)}</b><span>credits earned</span></div>
+    <div class="stat"><b>${dur(sum("pool_ms"))}</b><span>in the pool</span></div>
+    <div class="stat"><b>${dur(sum("usage_ms"))}</b><span>apps ran on your laptops (added up)</span></div>
+    <div class="stat"><b>${Math.round(sum("cpu_hours")*100)/100}</b><span>CPU core-hours given</span></div>`;
+  if (!ms.length) { $("earn-laptops").html = `<div class="card"><p class="note" style="margin:0">No laptop is shared from this account yet: go to <strong>This laptop</strong> and press <strong>Share this laptop</strong>.</p></div>`; earnShown = ""; return; }
+  const key = ms.map(m => m.id).join(",");
+  if (key !== earnShown) {
+    $("earn-laptops").html = ms.map(m => `<div class="card" id="earn-${esc(m.id)}"><div class="hero"><div><h2 style="margin:0">${esc(m.name)}</h2>
+      <div class="note" style="margin:2px 0 0" data-sub></div></div><div data-status></div></div>
+      <div class="stats" data-stats style="margin:14px 0"></div>
+      <div class="chart"><canvas data-chart></canvas></div><div class="legend" data-legend></div></div>`).join("");
+    earnShown = key; withCharts = true;
+  }
+  for (const m of ms) {
+    const card = $("earn-" + m.id); if (!card) continue;
+    card.querySelector("[data-status]").html = pill(m.status);
+    card.querySelector("[data-sub]").textContent = `${local && local.machine_id === m.id ? "this laptop · " : ""}last check-in ${ago(m.last_seen)}`;
+    card.querySelector("[data-stats]").html = `
+      <div class="stat"><b>${credits(m.credits)}</b><span>credits</span></div>
+      <div class="stat"><b>${dur(m.pool_ms)}</b><span>in the pool</span></div>
+      <div class="stat"><b>${dur(m.usage_ms)}</b><span>apps ran here</span></div>
+      <div class="stat"><b>${m.apps_served}</b><span>apps served</span></div>`;
+    if (withCharts) {
+      const d = await api(`/api/cp/api/machines/${encodeURIComponent(m.id)}/metrics?minutes=1440`).catch(() => null);
+      if (d) chart(card.querySelector("[data-chart]"), [{label: "CPU Meshly used (cores)", color: "--accent", fill: true, pts: d.meshly.map(p => [p.t, p.cpu_milli/1000])}],
+        {unit: "", window: 24*3600000, legend: card.querySelector("[data-legend]"), from: "24 h ago"});
+    }
+  }
+}
+
+// ---------- Settings
+async function loadSettings() {
+  const c = await api("/api/config").catch(() => null);
+  if (c) { $("set-cp").value = c.coordinator; $("set-piko").value = c.piko_upstream; }
+  $("acc-name").textContent = account ? account.name : ""; $("acc-email").textContent = account ? account.email : "";
+}
+async function saveServer(cp, piko, errEl) {
+  if (!/^https?:\/\//.test(cp)) throw new Error("The server address must start with https:// or http://");
+  errEl.textContent = "Saving…";
+  const r = await api("/api/config", {method: "POST", body: JSON.stringify({coordinator: cp, piko_upstream: piko})});
+  errEl.textContent = r.note || "Saved.";
 }
 $("settings-form").addEventListener("submit", async e => {
   e.preventDefault();
-  const cp = $("set-cp").value.trim();
-  if(!/^https?:\/\//.test(cp)){ $("set-err").textContent = "The coordinator address must start with http:// or https://"; return; }
-  try {
-    $("set-err").textContent = "Saving…";
-    const r = await api("/api/config", {method:"POST", body: JSON.stringify({coordinator: cp, piko_upstream: $("set-piko").value.trim(),
-      token: $("set-token").value.trim(), enroll_key: $("set-key").value.trim()})});
-    $("set-err").textContent = r.note || "Saved."; refreshCP();
-  } catch(err){ $("set-err").textContent = "Could not save: " + err.message; }
+  try { await saveServer($("set-cp").value.trim(), $("set-piko").value.trim(), $("set-err")); const a = await api("/api/account"); if (!a.signed_in) showAuth(); }
+  catch (err) { $("set-err").textContent = err.message; }
 });
 
-// --- Run code
-let shown = null;
-$("job-name").addEventListener("input", () => $("job-err").textContent = "");
-$("job-form").addEventListener("submit", async e => {
-  e.preventDefault();
-  const name = $("job-name").value.trim().toLowerCase(), cmd = $("job-cmd").value.trim();
-  if(!/^[a-z0-9][a-z0-9-]{0,39}$/.test(name)){ $("job-err").textContent = "Use lowercase letters, digits and dashes for the name."; return; }
-  if(!cmd){ $("job-err").textContent = "Enter a command to run."; return; }
+// ---------- charts: a small line chart on a canvas, colors from the theme
+function chart(canvas, series, opt) {
+  const css = getComputedStyle(document.documentElement), col = v => css.getPropertyValue(v).trim();
+  const dpr = window.devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
+  if (!w || !h) return;
+  canvas.width = w * dpr; canvas.height = h * dpr;
+  const ctx = canvas.getContext("2d"); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, w, h);
+  const R = 6, T = 8, B = 20, t1 = Date.now(), t0 = t1 - opt.window;
+  const top = opt.max > 0 ? opt.max : Math.max(0.1, ...series.flatMap(s => s.pts.map(p => p[1]))) * 1.2;
+  const label = v => (v >= 100 ? Math.round(v) : Math.round(v * 100) / 100) + opt.unit;
+  ctx.font = "11px " + col("--ui");
+  const L = 8 + Math.max(...[0, .5, 1].map(f => ctx.measureText(label(top * f)).width));
+  const x = t => L + (Math.max(t0, Math.min(t1, t)) - t0) / (t1 - t0) * (w - L - R), y = v => T + (1 - Math.min(v, top) / top) * (h - T - B);
+  ctx.fillStyle = col("--muted"); ctx.strokeStyle = col("--line"); ctx.lineWidth = 1;
+  for (const f of [0, .5, 1]) {
+    const yy = Math.round(y(top * f)) + .5; ctx.beginPath(); ctx.moveTo(L, yy); ctx.lineTo(w - R, yy); ctx.stroke();
+    ctx.textAlign = "right"; ctx.textBaseline = "middle"; ctx.fillText(label(top * f), L - 6, yy);
+  }
+  ctx.textBaseline = "alphabetic"; ctx.textAlign = "left"; ctx.fillText(opt.from || "10 min ago", L, h - 4); ctx.textAlign = "right"; ctx.fillText("now", w - R, h - 4);
+  for (const s of series) {
+    if (!s.pts.length) continue;
+    const c = col(s.color);
+    ctx.beginPath(); s.pts.forEach((p, i) => i ? ctx.lineTo(x(p[0]), y(p[1])) : ctx.moveTo(x(p[0]), y(p[1])));
+    ctx.strokeStyle = c; ctx.lineWidth = 2; ctx.stroke();
+    if (s.fill && s.pts.length > 1) {
+      ctx.lineTo(x(s.pts[s.pts.length - 1][0]), y(0)); ctx.lineTo(x(s.pts[0][0]), y(0)); ctx.closePath();
+      ctx.globalAlpha = .14; ctx.fillStyle = c; ctx.fill(); ctx.globalAlpha = 1;
+    }
+  }
+  if (opt.legend) opt.legend.html = series.map(s => {
+    const last = s.pts.length ? s.pts[s.pts.length - 1][1] : null;
+    return `<span><i style="background:var(${s.color})"></i>${esc(s.label)}${last == null ? "" : ": " + (Math.round(last * 100) / 100) + opt.unit}</span>`;
+  }).join("") + (series.every(s => !s.pts.length) ? `<span>No readings yet.</span>` : "");
+}
+
+// ---------- views and refresh
+let view = "laptop", tick = 0;
+document.querySelectorAll("nav button").forEach(b => b.addEventListener("click", () => {
+  view = b.dataset.view;
+  document.querySelectorAll("nav button").forEach(x => x.setAttribute("aria-current", x === b));
+  ["laptop","earnings","settings"].forEach(v => $("view-" + v).hidden = v !== view);
+  if (view === "settings") loadSettings();
+  if (view === "earnings") earnShown = "";
+  refresh(true);
+}));
+async function refreshServer() {
+  try { await api("/api/cp/api/me"); setConn("cp", true, "connected"); }
+  catch (e) {
+    if (e.status === 401) { setConn("cp", false, "logged out"); showAuth(); return false; }
+    setConn("cp", false, "unreachable");
+  }
+  return true;
+}
+async function refresh(full) {
+  if (!account) return;
+  tick++;
   try {
-    await api("/api/cp/v1/workloads", {method:"POST", body: JSON.stringify({name, kind:"job", image:$("job-image").value,
-      cmd:["sh","-c",cmd], cpu_milli:+$("job-cpu").value, mem_mb:+$("job-mem").value, retries:+$("job-retries").value})});
-    $("job-err").textContent = ""; $("job-name").value = ""; shown = name;
-  } catch(err){ $("job-err").textContent = err.message; }
-  refresh();
-});
-async function refreshRun(){
-  let ws;
-  try { ws = await api("/api/cp/v1/workloads"); } catch(e){ $("job-rows").innerHTML = `<tr><td colspan="4" class="empty">Coordinator unreachable.</td></tr>`; return; }
-  const jobs = ws.filter(w => w.kind === "job").reverse();
-  $("job-rows").innerHTML = jobs.length ? jobs.map(j => `<tr>
-      <td><strong>${esc(j.name)}</strong><div class="attempts">${esc(j.image.replace("docker.io/library/",""))}</div></td>
-      <td>${pill(j.state)}</td>
-      <td class="attempts">${j.instances.map(i => `#${i.attempt} ${esc(i.machine)}: ${esc(i.state)}`).join(" → ") || "waiting for a laptop"}</td>
-      <td style="white-space:nowrap"><button type="button" class="ghost small" data-show="${esc(j.name)}">Output</button> <button type="button" class="ghost small" data-rm="${esc(j.name)}">Remove</button></td></tr>`).join("")
-    : `<tr><td colspan="4" class="empty">No jobs yet. Run one above.</td></tr>`;
-  document.querySelectorAll("[data-show]").forEach(b => b.onclick = () => { shown = b.dataset.show; showResult(); });
-  document.querySelectorAll("[data-rm]").forEach(b => b.onclick = async () => { await api("/api/cp/v1/workloads/"+b.dataset.rm, {method:"DELETE"}).catch(()=>{}); if(shown === b.dataset.rm) shown = null; refresh(); });
-  showResult();
+    if (tick % 5 === 1 || full) { if (!(await refreshServer())) return; }
+    if (view === "laptop") await refreshLaptop();
+    if (view === "earnings" && (full || tick % 5 === 0)) await refreshEarnings(full || tick % 15 === 0);
+  } catch (e) { /* the next refresh tries again */ }
 }
-async function showResult(){
-  const box = $("result");
-  if(!shown){ box.hidden = true; return; }
-  try {
-    const v = await api("/api/cp/v1/workloads/" + encodeURIComponent(shown));
-    const last = v.instances[v.instances.length-1];
-    box.hidden = false;
-    box.innerHTML = `<h2 style="margin-top:18px">${esc(v.name)}: ${pill(v.state)}</h2>` + v.instances.map(i =>
-      `<div class="attempts">Attempt ${i.attempt} on ${esc(i.machine)}: ${esc(i.state)}${i.exit_code != null ? ", exit code " + i.exit_code : ""}${i.error ? " — " + esc(i.error) : ""}</div>`).join("") +
-      (last && last.output ? `<pre>${esc(last.output)}</pre>` : `<p class="note">No output yet.</p>`);
-  } catch(e){ box.hidden = true; shown = null; }
+async function start() {
+  const a = await api("/api/account").catch(() => null);
+  if (!a || !a.signed_in) { await showAuth(); return; }
+  account = a;
+  $("auth").hidden = true; $("shell").hidden = false;
+  refresh(true);
 }
-
-// --- Pool
-async function refreshPool(){
-  let ms;
-  try { ms = await api("/api/cp/v1/machines"); } catch(e){ $("pool-rows").innerHTML = `<tr><td colspan="6" class="empty">Coordinator unreachable.</td></tr>`; return; }
-  $("pool-rows").innerHTML = ms.length ? ms.map(m => `<tr><td><strong>${esc(m.name)}</strong><div class="attempts">${esc(m.id)}</div></td>
-    <td>${pill(m.status)}</td><td class="num">${cores(Math.max(0,m.free_cpu_milli))} / ${cores(m.cpu_milli)} cores</td>
-    <td class="num">${gb(Math.max(0,m.free_mem_mb))} / ${gb(m.mem_mb)}</td><td class="num">${Math.round(m.host.cpu_busy_pct)}%</td><td class="num">${ago(m.last_seen)}</td></tr>`).join("")
-    : `<tr><td colspan="6" class="empty">No laptops have joined yet.</td></tr>`;
-}
-
-async function refreshCP(){
-  try { const i = await api("/api/cp/v1/info"); setConn("cp", true, "connected (" + i.mode + ")"); }
-  catch(e){ setConn("cp", false, e.message.includes("token") ? "token rejected" : "unreachable"); }
-}
-
-async function refresh(){
-  refreshCP();
-  if(view === "laptop") await refreshLaptop();
-  if(view === "run") await refreshRun();
-  if(view === "pool") await refreshPool();
-}
-refresh();
-setInterval(refresh, 2000);
+window.addEventListener("resize", () => refresh(true));
+setInterval(() => refresh(false), 2000);
+start();
 </script>
 </body>
 </html>

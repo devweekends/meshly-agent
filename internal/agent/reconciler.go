@@ -25,8 +25,13 @@ func (a *Agent) reconcileLoop(ctx context.Context) {
 	}
 }
 
+// runtimeFailLimit: this many failed checks in a row (one every 3 s) and the
+// runtime counts as broken, so one hiccup does not move every app away.
+const runtimeFailLimit = 3
+
 func (a *Agent) reconcileOnce() {
 	cs, err := a.rt.List()
+	a.noteRuntime(err)
 	if err != nil {
 		log.Printf("runtime: %v", err)
 		return
@@ -103,12 +108,8 @@ func (a *Agent) start(s proto.InstanceSpec) {
 		port, err = freePort()
 	}
 	if err == nil {
-		where := ""
-		if s.Unit != "" {
-			where = " in " + s.Unit
-		}
-		log.Printf("starting %s (%s attempt %d%s): %s, %d mCPU, %d MB", s.ID, s.Workload, s.Attempt, where, s.Image, s.CPUMilli, s.MemMB)
-		err = a.rt.Start(s, port, a.id.Mode == proto.ModeMeshly)
+		log.Printf("starting %s (%s attempt %d): %s, %d mCPU, %d MB", s.ID, s.Workload, s.Attempt, s.Image, s.CPUMilli, s.MemMB)
+		err = a.rt.Start(s, port, true)
 	}
 	a.mu.Lock()
 	delete(a.starting, s.ID)
@@ -119,6 +120,29 @@ func (a *Agent) start(s proto.InstanceSpec) {
 	a.mu.Unlock()
 	signal(a.kick)
 	signal(a.reconcile)
+}
+
+// noteRuntime keeps track of whether the container runtime works. After
+// runtimeFailLimit failures in a row the next sync says so, and the control
+// plane marks this laptop unhealthy; the first success clears it.
+func (a *Agent) noteRuntime(err error) {
+	a.mu.Lock()
+	before := a.runtimeErr
+	if err == nil {
+		a.listFails, a.runtimeErr = 0, ""
+	} else if a.listFails++; a.listFails >= runtimeFailLimit {
+		a.runtimeErr = "the container runtime is not working: " + err.Error()
+	}
+	changed := a.runtimeErr != before
+	a.mu.Unlock()
+	if changed {
+		if err != nil {
+			log.Printf("runtime broken: telling the control plane, so it moves this laptop's work")
+		} else {
+			log.Printf("runtime works again")
+		}
+		signal(a.kick)
+	}
 }
 
 // containerExists reports whether the runtime already has this instance's container.

@@ -7,15 +7,18 @@ import (
 	"sync"
 )
 
-// Config says where the coordinator is and who this member is. It is read from
-// meshly.json next to Meshly.exe (the copy you send a friend), and saved changes
-// go to %LOCALAPPDATA%\Meshly\meshly.json, which wins over the bundled one.
+// Config says where Meshly's server is and who is signed in. The addresses are
+// built into Meshly.exe (see scripts/package-provider.sh); a meshly.json next to
+// the exe may change them, and what the app saves goes to
+// %LOCALAPPDATA%\Meshly\meshly.json, which wins over both. No secret ships with
+// the app: the session token appears only after the provider logs in.
 type Config struct {
-	Coordinator  string `json:"coordinator"`   // control plane URL, e.g. https://abc.trycloudflare.com
-	PikoUpstream string `json:"piko_upstream"` // where agents open their tunnels
-	Token        string `json:"token"`         // member token
-	EnrollKey    string `json:"enroll_key"`    // one-time key so this laptop can join
-	AgentAPI     string `json:"agent_api"`     // local agent API on this laptop
+	Coordinator  string `json:"coordinator"`       // Meshly's server, e.g. https://meshly.vendorzone.tech
+	PikoUpstream string `json:"piko_upstream"`     // where the agent opens its tunnels
+	Session      string `json:"session,omitempty"` // the signed-in provider's session token
+	Email        string `json:"email,omitempty"`
+	Name         string `json:"name,omitempty"`
+	AgentAPI     string `json:"agent_api"` // the agent's local API on this laptop
 }
 
 var (
@@ -23,14 +26,10 @@ var (
 	cfg   Config
 )
 
-// Built-in defaults, set at package time with -ldflags "-X main.defaultX=...",
-// so the app works even if someone starts it from inside the zip, where
-// meshly.json is not next to it.
+// Built-in addresses, set when packaging with -ldflags "-X main.defaultX=...".
 var (
 	defaultCoordinator  = "http://localhost:8080"
 	defaultPikoUpstream = "http://localhost:8001"
-	defaultToken        = ""
-	defaultEnrollKey    = ""
 )
 
 func exeDir() string {
@@ -41,13 +40,21 @@ func exeDir() string {
 	return filepath.Dir(exe)
 }
 
+// dataDir holds the app's settings and the window's data:
+// %LOCALAPPDATA%\Meshly, or MESHLY_DATA when set (a separate copy for testing).
+func dataDir() string {
+	if v := os.Getenv("MESHLY_DATA"); v != "" {
+		return v
+	}
+	return filepath.Join(localAppData(), "Meshly")
+}
+
 func userConfigPath() string {
-	return filepath.Join(localAppData(), "Meshly", "meshly.json")
+	return filepath.Join(dataDir(), "meshly.json")
 }
 
 func loadConfig() {
-	c := Config{Coordinator: defaultCoordinator, PikoUpstream: defaultPikoUpstream, Token: defaultToken,
-		EnrollKey: defaultEnrollKey, AgentAPI: "http://127.0.0.1:7070"}
+	c := Config{Coordinator: defaultCoordinator, PikoUpstream: defaultPikoUpstream, AgentAPI: "http://127.0.0.1:7070"}
 	for _, p := range []string{filepath.Join(exeDir(), "meshly.json"), userConfigPath()} {
 		if b, err := os.ReadFile(p); err == nil {
 			json.Unmarshal(b, &c)
@@ -55,9 +62,6 @@ func loadConfig() {
 	}
 	if v := os.Getenv("MESHLY_CP"); v != "" {
 		c.Coordinator = v
-	}
-	if v := os.Getenv("MESHLY_TOKEN"); v != "" {
-		c.Token = v
 	}
 	if c.AgentAPI == "" {
 		c.AgentAPI = "http://127.0.0.1:7070"
@@ -73,6 +77,8 @@ func currentConfig() Config {
 	return cfg
 }
 
+// saveConfig keeps the settings in the user's folder, readable only by them
+// (the session token is in it).
 func saveConfig(c Config) error {
 	p := userConfigPath()
 	os.MkdirAll(filepath.Dir(p), 0o755)

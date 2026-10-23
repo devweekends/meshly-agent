@@ -7,13 +7,16 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"fyp/internal/proto"
 )
 
-// Host reporter: measures the whole machine (the owner's programs included) from
-// /proc, and works out how much is free for new work after keeping a reserve for
-// the owner. Linux only, which is where the agent runs (WSL2 on Windows).
+// Host reporter: measures the machine the agent runs on (the owner's programs
+// included) from /proc, and works out how much is free for new work after
+// keeping a reserve for the owner. Linux only: on Windows that is the WSL2
+// virtual machine, so the desktop app also hands in the whole computer's
+// numbers (the device), and free capacity respects both.
 type HostReporter struct {
 	ReserveMemMB int // 0 = automatic: the larger of 512 MB and 10% of RAM
 
@@ -21,6 +24,24 @@ type HostReporter struct {
 	lastBusy  uint64
 	lastTotal uint64
 	last      proto.HostReport
+	device    proto.DeviceReport
+}
+
+// deviceFresh is how long the desktop app's last device report counts.
+const deviceFresh = 15 * time.Second
+
+func (h *HostReporter) SetDevice(d proto.DeviceReport) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	d.At = time.Now().UnixMilli()
+	h.device = d
+}
+
+// Device returns the desktop app's last report if it is recent.
+func (h *HostReporter) Device() (proto.DeviceReport, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.device, h.device.MemTotalMB > 0 && time.Since(time.UnixMilli(h.device.At)) < deviceFresh
 }
 
 func (h *HostReporter) Reserve(totalMB int) int {
@@ -48,6 +69,16 @@ func (h *HostReporter) Read() proto.HostReport {
 	reserveCPU := cores * 100 // keep 10% of the CPU for the owner
 	r.FreeCPUMilli = max(0, int((100-r.CPUBusyPct)/100*float64(cores*1000))-reserveCPU)
 	r.FreeMemMB = max(0, avail-h.Reserve(total))
+	// The whole computer may be busier than the WSL machine shows (the owner's
+	// Windows programs): free CPU is what both have left. Windows' free memory
+	// is reported but not yet used for placement: on a busy 8 GB laptop it sits
+	// below any useful reserve while WSL still has room; the eviction guard
+	// watches WSL's memory.
+	if d := h.device; d.MemTotalMB > 0 && time.Since(time.UnixMilli(d.At)) < deviceFresh {
+		dev := d
+		r.Device = &dev
+		r.FreeCPUMilli = min(r.FreeCPUMilli, max(0, int((100-d.CPUBusyPct)/100*float64(cores*1000))-reserveCPU))
+	}
 	h.last = r
 	return r
 }

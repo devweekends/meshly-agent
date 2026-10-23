@@ -16,9 +16,9 @@ import (
 )
 
 // This-laptop setup on Windows: the agent runs inside WSL (Ubuntu). The app finds
-// the distro, runs the bundled installer there once, and starts the agent when
-// it is not running. The installer and binaries ship in the "agent" folder next
-// to Meshly.exe.
+// the distro, runs the bundled installer there (once, or again to rejoin after
+// the laptop was removed), and starts the agent when it is not running. The
+// installer and binaries ship in the "agent" folder next to Meshly.exe.
 
 const createNoWindow = 0x08000000
 
@@ -136,8 +136,8 @@ func setupRoutes(mux *http.ServeMux) {
 		case distro == "":
 			writeJSON(w, 400, map[string]string{"error": "WSL with Ubuntu is not installed"})
 			return
-		case c.EnrollKey == "" || c.PikoUpstream == "":
-			writeJSON(w, 400, map[string]string{"error": "enter the enrollment key and Piko address in Settings first"})
+		case c.PikoUpstream == "":
+			writeJSON(w, 400, map[string]string{"error": "enter the tunnel address in Settings first"})
 			return
 		}
 		if _, err := os.Stat(script); err != nil {
@@ -148,11 +148,18 @@ func setupRoutes(mux *http.ServeMux) {
 			writeJSON(w, 409, map[string]string{"error": "setup is already running"})
 			return
 		}
+		// A one-time key from the server makes this laptop the signed-in provider's.
+		key, err := providerKey()
+		if err != nil {
+			endSetup()
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
 		os.MkdirAll(filepath.Dir(setupLogPath()), 0o755)
 		os.WriteFile(setupLogPath(), []byte("Setting up this laptop in WSL ("+distro+")…\n"), 0o644)
 		go func() {
 			defer endSetup()
-			err := runLogged(wsl("-d", distro, "-u", "root", "--", "bash", toWSLPath(script), c.Coordinator, c.PikoUpstream, c.EnrollKey))
+			err := runLogged(wsl("-d", distro, "-u", "root", "--", "bash", toWSLPath(script), c.Coordinator, c.PikoUpstream, key))
 			msg := "\nDone. This laptop is sharing.\n"
 			if err != nil {
 				msg = "\nSetup failed: " + err.Error() + "\n"

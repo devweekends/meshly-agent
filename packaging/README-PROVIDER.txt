@@ -1,0 +1,30 @@
+Meshly - share your laptop
+==========================
+
+Meshly lets the community run apps on spare CPU and memory, and you earn
+credits for every hour your laptop helps. Your own programs always come first.
+
+1. Unzip this whole folder somewhere (for example Documents\Meshly).
+   Keep Meshly.exe and the "agent" folder together.
+
+2. Double-click Meshly.exe and sign up (or log in).
+
+3. On "This laptop":
+   - If Meshly says WSL is missing: open PowerShell as administrator, run
+         wsl --install -d Ubuntu
+     restart the PC, open "Ubuntu" from the Start menu once to finish its setup,
+     then open Meshly again.
+   - Click "Share this laptop". Meshly installs its agent and the Podman
+     container runtime inside Ubuntu and joins your laptop to your account
+     (a minute or two the first time).
+   - After that you can pause sharing or change how much CPU and memory you
+     share at any time, and watch what Meshly uses in the live graphs.
+
+4. "Earnings" shows your credits: one credit for every CPU core apps use on your
+   laptop for an hour.
+
+Notes
+- Shared apps run in containers inside WSL, with CPU and memory limits, at the
+  lowest CPU priority, and are stopped as soon as you need the memory.
+- This is a student project (MVP), not a hardened sandbox: share with a
+  community you trust.

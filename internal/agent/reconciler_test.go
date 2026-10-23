@@ -30,6 +30,13 @@ func (f *fakeRuntime) Start(s proto.InstanceSpec, hostPort int, lowPriority bool
 
 func (f *fakeRuntime) Logs(string) string { return "" }
 func (f *fakeRuntime) Remove(string)      {}
+func (f *fakeRuntime) Stats(names []string) (map[string]ContainerStat, error) {
+	out := map[string]ContainerStat{}
+	for _, n := range names {
+		out[n] = ContainerStat{CPUPct: 50, MemMB: 100}
+	}
+	return out, nil
+}
 
 // A start that finished while the reconciler held an old container list used to
 // be repeated: the second `podman run` failed on the name, and the service was

@@ -18,6 +18,13 @@ type Driver interface {
 	Start(spec proto.InstanceSpec, hostPort int, lowPriority bool) error
 	Logs(name string) string
 	Remove(name string)
+	Stats(names []string) (map[string]ContainerStat, error)
+}
+
+// ContainerStat is one container's usage right now.
+type ContainerStat struct {
+	CPUPct float64 // share of one core: 100 = one full core
+	MemMB  int
 }
 
 type Container struct {
@@ -108,6 +115,50 @@ func (p *Podman) Logs(name string) string {
 
 func (p *Podman) Remove(name string) {
 	p.run("rm", "-f", "-t", "2", name)
+}
+
+// Stats measures the named running containers once (podman stats takes about
+// a second, sampling CPU over that time).
+func (p *Podman) Stats(names []string) (map[string]ContainerStat, error) {
+	out := map[string]ContainerStat{}
+	if len(names) == 0 {
+		return out, nil
+	}
+	raw, err := p.run(append([]string{"stats", "--no-stream", "--format", "json"}, names...)...)
+	if err != nil {
+		return out, fmt.Errorf("%s stats: %v: %s", p.Bin, err, lastLines(raw, 2))
+	}
+	var rows []struct {
+		Name       string `json:"name"`
+		CPUPercent string `json:"cpu_percent"` // "12.34%"
+		MemUsage   string `json:"mem_usage"`   // "2.871MB / 134.2MB"
+	}
+	if err := json.Unmarshal([]byte(raw), &rows); err != nil {
+		return out, fmt.Errorf("parse stats: %v", err)
+	}
+	for _, r := range rows {
+		cpu, _ := strconv.ParseFloat(strings.TrimSuffix(strings.TrimSpace(r.CPUPercent), "%"), 64)
+		used, _, _ := strings.Cut(r.MemUsage, "/")
+		out[r.Name] = ContainerStat{CPUPct: cpu, MemMB: int(parseBytes(used)/1e6 + 0.5)}
+	}
+	return out, nil
+}
+
+// parseBytes reads sizes as podman prints them: "512B", "2.871MB", "1.2GB"
+// (powers of 1000) or "2.7MiB" (powers of 1024).
+func parseBytes(s string) float64 {
+	s = strings.TrimSpace(s)
+	i := strings.IndexFunc(s, func(r rune) bool { return (r < '0' || r > '9') && r != '.' })
+	if i < 0 {
+		i = len(s)
+	}
+	n, err := strconv.ParseFloat(s[:i], 64)
+	if err != nil {
+		return 0
+	}
+	mult := map[string]float64{"": 1, "b": 1, "kb": 1e3, "mb": 1e6, "gb": 1e9, "tb": 1e12,
+		"kib": 1 << 10, "mib": 1 << 20, "gib": 1 << 30, "tib": 1 << 40}[strings.ToLower(strings.TrimSpace(s[i:]))]
+	return n * mult
 }
 
 func ContainerName(instanceID string) string { return "fyp-" + instanceID }

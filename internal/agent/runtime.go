@@ -4,7 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -40,6 +43,7 @@ type Container struct {
 type Podman struct {
 	Bin     string
 	Machine string
+	EnvDir  string // where each container's --env-file is written (mode 0600)
 }
 
 func (p *Podman) run(args ...string) (string, error) {
@@ -96,6 +100,15 @@ func (p *Podman) Start(s proto.InstanceSpec, hostPort int, lowPriority bool) err
 		args = append(args, "--label", "fyp.hostport="+strconv.Itoa(hostPort),
 			"-p", fmt.Sprintf("127.0.0.1:%d:%d", hostPort, s.Port), "--restart", "on-failure:3")
 	}
+	if len(s.Env) > 0 {
+		// A file, not -e KEY=value: values stay off the command line, where any
+		// program on the machine could read them in the process list.
+		f, err := p.writeEnv(s.ID, s.Env)
+		if err != nil {
+			return fmt.Errorf("environment: %v", err)
+		}
+		args = append(args, "--env-file", f)
+	}
 	args = append(args, s.Image)
 	args = append(args, s.Cmd...)
 	if out, err := p.run(args...); err != nil {
@@ -115,6 +128,30 @@ func (p *Podman) Logs(name string) string {
 
 func (p *Podman) Remove(name string) {
 	p.run("rm", "-f", "-t", "2", name)
+	if p.EnvDir != "" {
+		os.Remove(filepath.Join(p.EnvDir, strings.TrimPrefix(name, "fyp-")+".env"))
+	}
+}
+
+// writeEnv writes the instance's environment as KEY=value lines, readable only by root.
+func (p *Podman) writeEnv(id string, env map[string]string) (string, error) {
+	if p.EnvDir == "" {
+		return "", fmt.Errorf("no folder for environment files")
+	}
+	if err := os.MkdirAll(p.EnvDir, 0o700); err != nil {
+		return "", err
+	}
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	for _, k := range keys {
+		b.WriteString(k + "=" + env[k] + "\n")
+	}
+	f := filepath.Join(p.EnvDir, id+".env")
+	return f, os.WriteFile(f, []byte(b.String()), 0o600)
 }
 
 // Stats measures the named running containers once (podman stats takes about

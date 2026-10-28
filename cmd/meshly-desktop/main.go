@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 )
@@ -59,8 +60,8 @@ func main() {
 	}))
 	api := http.NewServeMux()
 	api.HandleFunc("GET /api/account", handleAccount)
-	api.HandleFunc("POST /api/login", handleSignIn("/api/login"))
-	api.HandleFunc("POST /api/signup", handleSignIn("/api/signup"))
+	api.HandleFunc("POST /api/login", handleSignIn("/api/v1/auth/login"))
+	api.HandleFunc("POST /api/signup", handleSignIn("/api/v1/auth/signup"))
 	api.HandleFunc("POST /api/logout", handleLogout)
 	api.Handle("/api/cp/", proxy(func(c Config) (string, string) { return c.Coordinator, "" }, "/api/cp", true))
 	api.Handle("/api/local/", proxy(func(c Config) (string, string) { return c.AgentAPI, "/local" }, "/api/local", false))
@@ -127,9 +128,9 @@ func handleSignIn(path string) http.HandlerFunc {
 func handleLogout(w http.ResponseWriter, r *http.Request) {
 	c := currentConfig()
 	if c.Session != "" {
-		cpCall("POST", "/api/logout", c.Session, []byte("{}"), nil)
+		cpCall("POST", "/api/v1/auth/logout", c.Session, []byte("{}"), nil)
 	}
-	c.Session, c.Email, c.Name = "", "", ""
+	c.Session, c.Email, c.Name, c.CapacityID = "", "", "", ""
 	saveConfig(c)
 	writeJSON(w, 200, map[string]string{"logged_out": "ok"})
 }
@@ -156,27 +157,54 @@ func cpCall(method, path, session string, body []byte, out any) (int, error) {
 	return resp.StatusCode, nil
 }
 
-// providerKey asks Meshly's server for a one-time key that makes this laptop
-// the signed-in provider's.
+// Shared by default when a laptop joins; the agent caps it at what the laptop
+// has, and the owner changes it any time under "What you share".
+const (
+	defaultShareCPU = 2000
+	defaultShareMem = 2048
+)
+
+// providerKey gets the one-time key that joins this laptop as the signed-in
+// provider's: it promises the laptop's capacity on the server (status
+// "promised"), or, when the laptop joins again, reuses its earlier promise.
 func providerKey() (string, error) {
 	c := currentConfig()
 	if c.Session == "" {
 		return "", fmt.Errorf("log in first")
 	}
-	var k struct {
-		Key   string `json:"key"`
+	var reply struct {
+		Key      string `json:"key"`
+		Capacity struct {
+			ID string `json:"id"`
+		} `json:"capacity"`
+		Join struct {
+			Key string `json:"key"`
+		} `json:"join"`
 		Error string `json:"error"`
 	}
-	code, err := cpCall("POST", "/api/provider/key", c.Session, []byte("{}"), &k)
+	code, err := 404, error(nil)
+	if c.CapacityID != "" {
+		code, err = cpCall("POST", "/api/v1/capacity/"+c.CapacityID+"/key", c.Session, []byte("{}"), &reply)
+	}
+	if err == nil && code == 404 {
+		host, _ := os.Hostname()
+		body, _ := json.Marshal(map[string]any{"name": host, "cpu_milli": defaultShareCPU, "mem_mb": defaultShareMem})
+		code, err = cpCall("POST", "/api/v1/capacity", c.Session, body, &reply)
+		reply.Key = reply.Join.Key
+		if code == 200 {
+			c.CapacityID = reply.Capacity.ID
+			saveConfig(c)
+		}
+	}
 	switch {
 	case err != nil:
 		return "", fmt.Errorf("Meshly's server is unreachable: %v", err)
 	case code == 401:
 		return "", fmt.Errorf("your session ended: log in again")
-	case code != 200 || k.Key == "":
-		return "", fmt.Errorf("the server would not give a key: %s", k.Error)
+	case code != 200 || reply.Key == "":
+		return "", fmt.Errorf("the server would not give a key: %s", reply.Error)
 	}
-	return k.Key, nil
+	return reply.Key, nil
 }
 
 // --- settings: only the server addresses can be changed here.

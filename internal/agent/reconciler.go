@@ -82,14 +82,25 @@ func (a *Agent) reconcileOnce() {
 		}
 	}
 
+	// Tunnels: one per primary copy that runs (a standby stays warm without one).
+	// Fencing: with no successful sync for syncFence, this machine may have been
+	// declared down and its apps moved, so it serves nothing until the control
+	// plane confirms its work again.
+	a.mu.Lock()
+	fenced := a.lastSyncOK > 0 && time.Since(time.UnixMilli(a.lastSyncOK)) > syncFence
+	a.mu.Unlock()
 	endpoints := map[string]int{}
 	for _, s := range desired.Instances {
-		if c, ok := have[s.ID]; ok && s.Endpoint != "" && c.State == "running" && c.HostPort > 0 && !paused {
+		primary := s.Role == "" || s.Role == proto.RolePrimary
+		if c, ok := have[s.ID]; ok && primary && s.Endpoint != "" && c.State == "running" && c.HostPort > 0 && !paused && !fenced {
 			endpoints[s.Endpoint] = c.HostPort
 		}
 	}
 	a.tun.Sync(endpoints, desired.PikoToken, desired.PikoTokenExp)
 }
+
+// syncFence: no successful sync for this long and the tunnels close.
+const syncFence = 60 * time.Second
 
 func (a *Agent) start(s proto.InstanceSpec) {
 	// The reconciler's container list can be older than a start that has just

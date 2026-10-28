@@ -101,6 +101,7 @@ pre{font:400 12.5px/1.5 var(--mono);background:var(--sunk);border:1px solid var(
       <label id="name-row" hidden>Your name<input id="a-name" autocomplete="name"></label>
       <label>Email<input id="a-email" type="email" autocomplete="email"></label>
       <label>Password<input id="a-pass" type="password" autocomplete="current-password"></label>
+      <p class="note" id="cloud-row" hidden style="margin:0">Laptops share into the community cloud. An organization adds its own servers with the ccloud CLI and its server key.</p>
       <button class="btn" type="submit" id="auth-btn">Log in</button>
       <div class="err" id="auth-err" role="alert"></div>
     </form>
@@ -161,7 +162,7 @@ pre{font:400 12.5px/1.5 var(--mono);background:var(--sunk);border:1px solid var(
           </div>
           <div><button type="submit" class="btn ghost">Save limits</button> <span class="err" id="lim-err"></span></div>
         </form>
-        <p class="note">Meshly never uses more than this, and less whenever you are busy.</p>
+        <p class="note">Meshly never uses more than this, and less whenever you are busy. <span id="lim-max"></span></p>
       </div>
       <div class="card">
         <h2>Right now</h2>
@@ -181,7 +182,7 @@ pre{font:400 12.5px/1.5 var(--mono);background:var(--sunk);border:1px solid var(
   <section id="view-earnings" class="stack" hidden>
     <div>
       <h1>Earnings</h1>
-      <p class="sub">You earn one credit for every CPU core that community apps use on your laptops for an hour.</p>
+      <p class="sub">You earn 1 credit for every unit an app uses on your machines for a minute (a unit is ¼ core and 256 MB; a warm standby copy earns a quarter of that).</p>
     </div>
     <div class="stats" id="earn-stats"></div>
     <div id="earn-laptops" class="stack"></div>
@@ -237,7 +238,7 @@ let account = null, signup = false;
 function setTab(isSignup) {
   signup = isSignup;
   $("tab-login").setAttribute("aria-selected", !isSignup); $("tab-signup").setAttribute("aria-selected", isSignup);
-  $("name-row").hidden = !isSignup; $("a-pass").autocomplete = isSignup ? "new-password" : "current-password";
+  $("name-row").hidden = !isSignup; $("cloud-row").hidden = !isSignup; $("a-pass").autocomplete = isSignup ? "new-password" : "current-password";
   $("auth-btn").textContent = isSignup ? "Create account" : "Log in"; $("auth-err").textContent = "";
 }
 $("tab-login").onclick = () => setTab(false);
@@ -250,8 +251,10 @@ $("auth-form").addEventListener("submit", async e => {
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { $("auth-err").textContent = "Enter a valid email address."; return; }
   if (signup && password.length < 8) { $("auth-err").textContent = "Use a password of at least 8 characters."; return; }
   if (!password) { $("auth-err").textContent = "Enter your password."; return; }
+  // Laptops are the community cloud's: organizations bring servers through the CLI.
+  const org = {mode: "community"};
   $("auth-btn").disabled = true;
-  try { await api(signup ? "/api/signup" : "/api/login", {method: "POST", body: JSON.stringify({email, password, name})}); $("a-pass").value = ""; await start(); }
+  try { await api(signup ? "/api/signup" : "/api/login", {method: "POST", body: JSON.stringify(signup ? {email, password, name, role: "provider", org} : {email, password})}); $("a-pass").value = ""; await start(); }
   catch (err) { $("auth-err").textContent = err.message; }
   $("auth-btn").disabled = false;
 });
@@ -293,6 +296,11 @@ async function refreshLaptop() {
   $("share-state").html = `${state}<small>${esc(local.name)} · last check-in ${ago(local.last_sync_ok)}</small>`;
   $("share-note").textContent = note;
   if (!limitsDirty) { $("lim-cpu").value = local.offer_cpu_milli/1000; $("lim-mem").value = +(local.offer_mem_mb/1024).toFixed(2); }
+  if (local.max_cpu_milli) {
+    // The agent refuses more than this laptop has; show the ceiling next to the fields.
+    $("lim-cpu").max = local.max_cpu_milli/1000; $("lim-mem").max = +(local.max_mem_mb/1024).toFixed(2);
+    $("lim-max").textContent = `At most ${cores(local.max_cpu_milli)} cores and ${gb(local.max_mem_mb)} on this laptop.`;
+  }
   const busy = Math.round(dev ? dev.cpu_busy_pct : h.cpu_busy_pct), total = (dev ? dev.mem_total_mb : h.mem_total_mb) || 1, avail = dev ? dev.mem_avail_mb : h.mem_avail_mb;
   $("cpu-val").textContent = busy + "%"; $("cpu-bar").style.width = Math.min(100, busy) + "%";
   $("mem-val").textContent = `${gb(avail)} of ${gb(total)}`; $("mem-bar").style.width = (100*avail/total).toFixed(1) + "%";
@@ -365,14 +373,16 @@ $("setup-btn").addEventListener("click", async () => {
 // ---------- Earnings
 let earnShown = "";
 async function refreshEarnings(withCharts) {
-  const [me, ms] = await Promise.all([api("/api/cp/api/me"), api("/api/cp/api/provider/machines")]);
-  const sum = k => ms.reduce((a, m) => a + (m[k] || 0), 0);
+  const [me, ms] = await Promise.all([api("/api/cp/api/v1/me"), api("/api/cp/api/v1/capacity?mine=1")]);
+  const taking = m => m.status === "usable" || m.status === "used";
+  const sum = (k, of = ms) => of.reduce((a, m) => a + (m[k] || 0), 0);
   $("earn-stats").html = `
-    <div class="stat"><b>${credits(me.earned)}</b><span>credits earned</span></div>
+    <div class="stat"><b>${credits(me.credits.earned)}</b><span>credits earned</span></div>
+    <div class="stat"><b>${credits(me.credits.balance)}</b><span>credit balance</span></div>
     <div class="stat"><b>${dur(sum("pool_ms"))}</b><span>in the pool</span></div>
-    <div class="stat"><b>${dur(sum("usage_ms"))}</b><span>apps ran on your laptops (added up)</span></div>
-    <div class="stat"><b>${Math.round(sum("cpu_hours")*100)/100}</b><span>CPU core-hours given</span></div>`;
+    <div class="stat"><b>${gb(sum("free_mem_mb"))}</b><span>memory free now, of ${gb(sum("alloc_mem_mb", ms.filter(taking)))} shared</span></div>`;
   if (!ms.length) { $("earn-laptops").html = `<div class="card"><p class="note" style="margin:0">No laptop is shared from this account yet: go to <strong>This laptop</strong> and press <strong>Share this laptop</strong>.</p></div>`; earnShown = ""; return; }
+  ms.forEach(m => { m.id = m.machine_id || m.id; m.name = m.machine_name || m.name; m.credits = m.earned; });
   const key = ms.map(m => m.id).join(",");
   if (key !== earnShown) {
     $("earn-laptops").html = ms.map(m => `<div class="card" id="earn-${esc(m.id)}"><div class="hero"><div><h2 style="margin:0">${esc(m.name)}</h2>
@@ -388,11 +398,11 @@ async function refreshEarnings(withCharts) {
     card.querySelector("[data-stats]").html = `
       <div class="stat"><b>${credits(m.credits)}</b><span>credits</span></div>
       <div class="stat"><b>${dur(m.pool_ms)}</b><span>in the pool</span></div>
-      <div class="stat"><b>${dur(m.usage_ms)}</b><span>apps ran here</span></div>
-      <div class="stat"><b>${m.apps_served}</b><span>apps served</span></div>`;
-    if (withCharts) {
-      const d = await api(`/api/cp/api/machines/${encodeURIComponent(m.id)}/metrics?minutes=1440`).catch(() => null);
-      if (d) chart(card.querySelector("[data-chart]"), [{label: "CPU Meshly used (cores)", color: "--accent", fill: true, pts: d.meshly.map(p => [p.t, p.cpu_milli/1000])}],
+      <div class="stat"><b>${taking(m) ? gb(m.free_mem_mb) : "—"}</b><span>memory free, of ${gb(m.alloc_mem_mb)} shared</span></div>
+      <div class="stat"><b>${m.apps}</b><span>apps here now</span></div>`;
+    if (withCharts && m.machine_id) {
+      const d = await api(`/api/cp/api/v1/machines/${encodeURIComponent(m.machine_id)}/metrics?minutes=1440`).catch(() => null);
+      if (d) chart(card.querySelector("[data-chart]"), [{label: "CPU Meshly used (cores)", color: "--accent", fill: true, pts: d.apps.map(p => [p.t, p.cpu_milli/1000])}],
         {unit: "", window: 24*3600000, legend: card.querySelector("[data-legend]"), from: "24 h ago"});
     }
   }
@@ -462,7 +472,7 @@ document.querySelectorAll("nav button").forEach(b => b.addEventListener("click",
   refresh(true);
 }));
 async function refreshServer() {
-  try { await api("/api/cp/api/me"); setConn("cp", true, "connected"); }
+  try { await api("/api/cp/api/v1/me"); setConn("cp", true, "connected"); }
   catch (e) {
     if (e.status === 401) { setConn("cp", false, "logged out"); showAuth(); return false; }
     setConn("cp", false, "unreachable");

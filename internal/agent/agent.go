@@ -1,18 +1,19 @@
-// Package agent runs on every laptop. It asks the control plane what to run
-// (long-polled sync), makes the laptop match, reports back with metrics, and
-// keeps one Piko tunnel per running service. It only ever dials out.
+// Package agent runs on every machine that shares capacity: a provider's laptop
+// (inside WSL on Windows) or an organization's Linux server. It asks the control
+// plane what to run (long-polled sync), makes the machine match, reports back
+// with metrics, and keeps one Piko tunnel per app it serves. It only ever dials out.
 //
-// Files map to the parts in the design doc:
+// Files map to the parts in the design (LLD):
 //
 //	enroller.go    enroller and identity file
 //	hostreport.go  host reporter (CPU and memory of the machine and the device)
-//	metrics.go     metrics collector (device, Meshly, each container)
+//	metrics.go     metrics collector (device, the platform's share, each container)
 //	ownerguard.go  owner guard: owner priority and eviction
 //	syncclient.go  sync client (long-poll)
 //	state.go       local state cache
 //	reconciler.go  reconciler
 //	runtime.go     runtime driver (Podman)
-//	tunnel.go      tunnel client (Piko)
+//	tunnel.go      tunnel manager (Piko's Go library)
 //	localapi.go    local API for the desktop app
 package agent
 
@@ -24,6 +25,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"sync"
@@ -42,8 +44,7 @@ type Config struct {
 	ReserveMemMB int // kept free for the owner (Meshly); 0 = automatic
 	StateDir     string
 	RuntimeBin   string
-	PikoBin      string
-	PikoURL      string
+	PikoURL      string // Piko's upstream address, where tunnels connect
 	LocalAddr    string // local API for the desktop app
 }
 
@@ -90,7 +91,7 @@ func New(cfg Config) *Agent {
 		resume:    make(chan struct{}, 1),
 		kick:      make(chan struct{}, 1),
 		reconcile: make(chan struct{}, 1),
-		tun:       &Tunnels{Bin: cfg.PikoBin, URL: cfg.PikoURL, LogDir: cfg.StateDir},
+		tun:       &Tunnels{URL: cfg.PikoURL},
 	}
 }
 
@@ -105,11 +106,15 @@ func (a *Agent) Run(ctx context.Context) error {
 	if err := a.loadOrEnroll(ctx); err != nil {
 		return err
 	}
-	a.rt = &Podman{Bin: a.cfg.RuntimeBin, Machine: a.id.MachineID}
+	a.rt = &Podman{Bin: a.cfg.RuntimeBin, Machine: a.id.MachineID, EnvDir: filepath.Join(a.cfg.StateDir, "env")}
 	a.loadState()
 	a.host.Read()
 	time.Sleep(time.Second)
 	a.host.Read() // two readings give a first CPU figure
+	if maxCPU, maxMem := a.host.MaxOffer(); a.cfg.CPUMilli > maxCPU || a.cfg.MemMB > maxMem {
+		a.cfg.CPUMilli, a.cfg.MemMB = min(a.cfg.CPUMilli, maxCPU), min(a.cfg.MemMB, maxMem)
+		log.Printf("offer capped to what this machine has: %d mCPU, %d MB", a.cfg.CPUMilli, a.cfg.MemMB)
+	}
 	log.Printf("agent for %s starting; desired version %d", a.id.MachineID, a.desired.Version)
 
 	go a.reconcileLoop(ctx)
@@ -199,6 +204,7 @@ func (a *Agent) report() []proto.InstanceReport {
 			r.State, r.Error = proto.StateFailed, a.startErr[s.ID]
 		case ok && c.State == "running":
 			r.State = proto.StateRunning
+			r.Tunnel = s.Endpoint != "" && a.tun.Up(s.Endpoint)
 		case ok && c.State == "exited" && s.Kind == proto.KindJob:
 			code := c.ExitCode
 			r.State, r.ExitCode, r.Output = proto.StateExited, &code, a.rt.Logs(c.Name)
@@ -242,7 +248,12 @@ func (a *Agent) watchLoop(ctx context.Context) {
 		if hostKick {
 			a.lastHostKick = time.Now()
 		}
-		changed := key != a.lastSent || hostKick
+		// Someone is watching an app's logs: send them with every round of this loop.
+		following := false
+		for _, s := range a.desired.Instances {
+			following = following || s.FollowLogs
+		}
+		changed := key != a.lastSent || hostKick || following
 		a.mu.Unlock()
 		if changed {
 			signal(a.kick)

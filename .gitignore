@@ -5,6 +5,11 @@ bin/
 *.exe
 *.zip
 
+# The dashboard's dependencies (its build lands in internal/cp/ui and is committed,
+# so `go build` works without Node).
+web/node_modules/
+*.tsbuildinfo
+
 # Local state
 *.db
 *.db-shm

@@ -8,7 +8,7 @@ if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
   exit 0
 fi
 NAME=${NAME:-$(hostname)}
-setsid /opt/meshly/agent -cp "$CP" -piko-url "$PIKO" -piko /opt/meshly/piko -key "$KEY" -name "$NAME" \
+setsid /opt/meshly/agent -cp "$CP" -piko-url "$PIKO" -key "$KEY" -name "$NAME" \
   -cpu "${CPU:-2000}" -mem "${MEM:-2048}" -state-dir /var/lib/meshly-agent -local 127.0.0.1:7070 \
   >> /var/log/meshly-agent.log 2>&1 < /dev/null &
 echo $! > "$PIDFILE"

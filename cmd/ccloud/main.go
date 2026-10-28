@@ -1,0 +1,418 @@
+// Command ccloud is the provider CLI for Linux servers: it joins a server to
+// the platform's pool (community cloud or an organization's) and manages the
+// agent it installs as a systemd service.
+//
+//	ccloud login  --server URL --email you@org.com        save a session (asks for the password)
+//	ccloud join   [--server URL] [--key KEY] [--name N] [--cpu M] [--mem MB]
+//	              KEY is an organization's server key (its admin's Servers page)
+//	              or a join key from the dashboard; without --key, the saved
+//	              session promises capacity first. Asks how much CPU and memory
+//	              to share unless --cpu and --mem say.
+//	ccloud status                                          what the local agent says
+//	ccloud limits --cpu M --mem MB                         change what is shared
+//	ccloud pause | resume                                  stop / start taking work
+//	ccloud leave                                           stop and remove the agent service
+//	ccloud logs                                            follow the agent's log
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	agentBin    = "/usr/local/bin/ccloud-agent"
+	agentEnv    = "/etc/ccloud/agent.env"
+	unitFile    = "/etc/systemd/system/ccloud-agent.service"
+	stateDir    = "/var/lib/ccloud-agent"
+	localAPI    = "http://127.0.0.1:7070"
+	serviceName = "ccloud-agent"
+)
+
+type config struct {
+	Server string `json:"server"`
+	Email  string `json:"email"`
+	Token  string `json:"token"`
+}
+
+func configPath() string {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		dir = "/root/.config"
+	}
+	return filepath.Join(dir, "ccloud", "config.json")
+}
+
+func loadConfig() config {
+	var c config
+	if b, err := os.ReadFile(configPath()); err == nil {
+		json.Unmarshal(b, &c)
+	}
+	return c
+}
+
+func saveConfig(c config) error {
+	os.MkdirAll(filepath.Dir(configPath()), 0o700)
+	b, _ := json.MarshalIndent(c, "", "  ")
+	return os.WriteFile(configPath(), b, 0o600)
+}
+
+func die(format string, a ...any) {
+	fmt.Fprintf(os.Stderr, "ccloud: "+format+"\n", a...)
+	os.Exit(1)
+}
+
+// call sends JSON to the control plane with the saved session, decoding the answer into out.
+func call(c config, method, path string, in, out any) error {
+	var body io.Reader
+	if in != nil {
+		b, _ := json.Marshal(in)
+		body = bytes.NewReader(b)
+	}
+	req, _ := http.NewRequest(method, strings.TrimSuffix(c.Server, "/")+path, body)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Meshly-Client", "cli")
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		var e map[string]string
+		json.NewDecoder(resp.Body).Decode(&e)
+		return fmt.Errorf("%s: %s", resp.Status, e["error"])
+	}
+	if out != nil {
+		return json.NewDecoder(resp.Body).Decode(out)
+	}
+	return nil
+}
+
+func local(method, path string, in any) (map[string]any, error) {
+	var body io.Reader
+	if in != nil {
+		b, _ := json.Marshal(in)
+		body = bytes.NewReader(b)
+	}
+	req, _ := http.NewRequest(method, localAPI+path, body)
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("the agent is not running here (%v)", err)
+	}
+	defer resp.Body.Close()
+	var out map[string]any
+	json.NewDecoder(resp.Body).Decode(&out)
+	if resp.StatusCode != 200 {
+		return out, fmt.Errorf("%v", out["error"])
+	}
+	return out, nil
+}
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Println(strings.TrimSpace(usage))
+		os.Exit(2)
+	}
+	cmd, args := os.Args[1], os.Args[2:]
+	switch cmd {
+	case "login":
+		login(args)
+	case "join":
+		join(args)
+	case "status":
+		status()
+	case "limits":
+		limits(args)
+	case "pause", "resume":
+		if _, err := local("POST", "/local/"+cmd, nil); err != nil {
+			die("%v", err)
+		}
+		fmt.Println("done:", cmd)
+	case "leave":
+		leave()
+	case "logs":
+		c := exec.Command("journalctl", "-u", serviceName, "-n", "100", "-f")
+		c.Stdout, c.Stderr = os.Stdout, os.Stderr
+		c.Run()
+	default:
+		fmt.Println(strings.TrimSpace(usage))
+		os.Exit(2)
+	}
+}
+
+const usage = `
+ccloud: join this Linux server to the platform's pool.
+
+  ccloud login  --server URL --email you@org.com
+  ccloud join   [--server URL] [--key KEY] [--name NAME] [--cpu MILLICORES] [--mem MB]
+  ccloud status | limits --cpu M --mem MB | pause | resume | leave | logs
+`
+
+func login(args []string) {
+	fs := flag.NewFlagSet("login", flag.ExitOnError)
+	server := fs.String("server", loadConfig().Server, "the platform's address, e.g. https://meshly.vendorzone.tech")
+	email := fs.String("email", "", "your account's email")
+	fs.Parse(args)
+	if *server == "" || *email == "" {
+		die("login needs --server and --email")
+	}
+	fmt.Print("password: ")
+	pw := readLine()
+	c := config{Server: strings.TrimSuffix(*server, "/"), Email: *email}
+	var reply struct {
+		Token string `json:"token"`
+		User  struct {
+			Role    string `json:"role"`
+			OrgName string `json:"org_name"`
+		} `json:"user"`
+	}
+	if err := call(c, "POST", "/api/v1/auth/login", map[string]string{"email": *email, "password": pw}, &reply); err != nil {
+		die("log in: %v", err)
+	}
+	c.Token = reply.Token
+	if err := saveConfig(c); err != nil {
+		die("%v", err)
+	}
+	cloud := reply.User.OrgName
+	if cloud == "" {
+		cloud = "the community cloud"
+	}
+	fmt.Printf("logged in as %s (%s, %s)\n", *email, reply.User.Role, cloud)
+}
+
+// readLine reads a line from the terminal without echoing it when it can.
+func readLine() string {
+	exec.Command("stty", "-echo").Run()
+	defer func() { exec.Command("stty", "echo").Run(); fmt.Println() }()
+	s, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+	return strings.TrimSpace(s)
+}
+
+func join(args []string) {
+	saved := loadConfig()
+	host, _ := os.Hostname()
+	fs := flag.NewFlagSet("join", flag.ExitOnError)
+	server := fs.String("server", saved.Server, "the platform's address")
+	key := fs.String("key", "", "an organization's server key, or a join key from the dashboard (without it, the saved login promises capacity)")
+	name := fs.String("name", host, "this server's name in the dashboard")
+	cpu := fs.Int("cpu", 0, "CPU to share, in millicores (1000 = one core); asked when not given")
+	mem := fs.Int("mem", 0, "memory to share, in MB; asked when not given")
+	fs.Parse(args)
+	if os.Geteuid() != 0 {
+		die("join installs a system service: run it with sudo")
+	}
+	if *server == "" {
+		die("join needs --server (or ccloud login first)")
+	}
+	if _, err := exec.LookPath("podman"); err != nil {
+		die("podman is not installed: install it first (apt install podman, or dnf install podman)")
+	}
+	if _, err := exec.LookPath("systemctl"); err != nil {
+		die("this server has no systemd: the agent runs as a systemd service")
+	}
+	*cpu, *mem = askShare(*cpu, *mem)
+	c := config{Server: strings.TrimSuffix(*server, "/"), Token: saved.Token}
+	if *key == "" {
+		if c.Token == "" {
+			die("no --key and not logged in: run ccloud login, or copy a join key from the dashboard")
+		}
+		var out struct {
+			Join struct {
+				Key string `json:"key"`
+			} `json:"join"`
+		}
+		if err := call(c, "POST", "/api/v1/capacity", map[string]any{"name": *name, "cpu_milli": *cpu, "mem_mb": *mem}, &out); err != nil {
+			die("promise capacity: %v", err)
+		}
+		*key = out.Join.Key
+		fmt.Printf("promised %d mCPU and %d MB as %q\n", *cpu, *mem, *name)
+	}
+	var jc struct {
+		TunnelURL string `json:"tunnel_url"`
+	}
+	if err := call(config{Server: c.Server}, "GET", "/api/v1/join-config", nil, &jc); err != nil || jc.TunnelURL == "" {
+		die("could not read the platform's tunnel address: %v", err)
+	}
+	fmt.Println("downloading the agent…")
+	if err := download(c.Server+"/download/agent-linux-amd64", agentBin); err != nil {
+		die("download the agent: %v", err)
+	}
+	os.MkdirAll(filepath.Dir(agentEnv), 0o700)
+	env := fmt.Sprintf("CP=%s\nPIKO_URL=%s\nKEY=%s\nNAME=%s\nCPU=%d\nMEM=%d\n", c.Server, jc.TunnelURL, *key, *name, *cpu, *mem)
+	if err := os.WriteFile(agentEnv, []byte(env), 0o600); err != nil {
+		die("%v", err)
+	}
+	unit := `[Unit]
+Description=Community Cloud agent: shares this server's capacity
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=` + agentEnv + `
+ExecStart=` + agentBin + ` -cp ${CP} -piko-url ${PIKO_URL} -key ${KEY} -name ${NAME} -cpu ${CPU} -mem ${MEM} -state-dir ` + stateDir + ` -local 127.0.0.1:7070
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+`
+	if err := os.WriteFile(unitFile, []byte(unit), 0o644); err != nil {
+		die("%v", err)
+	}
+	for _, a := range [][]string{{"daemon-reload"}, {"enable", "--now", serviceName}, {"restart", serviceName}} {
+		if out, err := exec.Command("systemctl", a...).CombinedOutput(); err != nil {
+			die("systemctl %s: %v: %s", strings.Join(a, " "), err, out)
+		}
+	}
+	fmt.Println("agent installed and started; waiting for it to join…")
+	for i := 0; i < 20; i++ {
+		time.Sleep(time.Second)
+		if st, err := local("GET", "/local/status", nil); err == nil && st["last_sync_ok"] != nil && st["last_sync_ok"].(float64) > 0 {
+			fmt.Printf("joined as %v: it now shows in the dashboard\n", st["machine_id"])
+			return
+		}
+	}
+	fmt.Println("the agent is running but has not synced yet: see ccloud logs")
+}
+
+// askShare asks how much of the server to share, after saying what it has.
+// The most is all but the system's reserve (a tenth of the cores; the larger
+// of 512 MB and a tenth of the memory), as the platform caps it too. Without a
+// terminal (a script), or with --cpu and --mem, nothing is asked.
+func askShare(cpu, mem int) (int, int) {
+	cores, total := runtime.NumCPU()*1000, memTotalMB()
+	maxCPU, maxMem := cores-cores/10, total-max(512, total/10)
+	if st, err := os.Stdin.Stat(); err == nil && st.Mode()&os.ModeCharDevice != 0 && (cpu == 0 || mem == 0) {
+		fmt.Printf("This server has %d cores and %.1f GB of memory. It can share up to %g cores and %.1f GB; the rest stays for the system.\n",
+			runtime.NumCPU(), float64(total)/1024, float64(maxCPU)/1000, float64(maxMem)/1024)
+		in := bufio.NewReader(os.Stdin)
+		if cpu == 0 {
+			cpu = int(ask(in, "CPU cores to share", float64(maxCPU)/1000, 0.25, float64(maxCPU)/1000) * 1000)
+		}
+		if mem == 0 {
+			mem = int(ask(in, "Memory to share, in GB", float64(maxMem)/1024, 0.25, float64(maxMem)/1024) * 1024)
+		}
+	}
+	if cpu == 0 {
+		cpu = maxCPU
+	}
+	if mem == 0 {
+		mem = maxMem
+	}
+	return cpu, mem
+}
+
+// ask reads a number from lo to hi; an empty answer takes def.
+func ask(in *bufio.Reader, q string, def, lo, hi float64) float64 {
+	r2 := func(x float64) float64 { return math.Floor(x*100) / 100 }
+	for {
+		fmt.Printf("%s [%g]: ", q, r2(def))
+		line, err := in.ReadString('\n')
+		line = strings.TrimSpace(line)
+		if line == "" {
+			return def
+		}
+		if v, perr := strconv.ParseFloat(line, 64); perr == nil && v >= lo && v <= hi {
+			return v
+		}
+		fmt.Printf("  enter a number from %g to %g\n", lo, r2(hi))
+		if err != nil {
+			return def
+		}
+	}
+}
+
+func download(url, dst string) error {
+	resp, err := (&http.Client{Timeout: 5 * time.Minute}).Get(url)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return errors.New(resp.Status)
+	}
+	tmp := dst + ".new"
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(f, resp.Body); err != nil {
+		f.Close()
+		return err
+	}
+	f.Close()
+	return os.Rename(tmp, dst)
+}
+
+func memTotalMB() int {
+	b, _ := os.ReadFile("/proc/meminfo")
+	var kb int
+	for _, line := range strings.Split(string(b), "\n") {
+		if strings.HasPrefix(line, "MemTotal:") {
+			fmt.Sscanf(strings.TrimPrefix(line, "MemTotal:"), "%d", &kb)
+		}
+	}
+	return kb / 1024
+}
+
+func status() {
+	st, err := local("GET", "/local/status", nil)
+	if err != nil {
+		die("%v", err)
+	}
+	sync := "never"
+	if t, ok := st["last_sync_ok"].(float64); ok && t > 0 {
+		sync = time.Since(time.UnixMilli(int64(t))).Round(time.Second).String() + " ago"
+	}
+	fmt.Printf("machine   %v (%v)\npaused    %v\nlast sync %s\nsharing   %v mCPU, %v MB (at most %v mCPU, %v MB)\n",
+		st["machine_id"], st["name"], st["paused"], sync, st["offer_cpu_milli"], st["offer_mem_mb"], st["max_cpu_milli"], st["max_mem_mb"])
+	if e, _ := st["runtime_error"].(string); e != "" {
+		fmt.Println("runtime  ", e)
+	}
+	insts, _ := st["instances"].([]any)
+	fmt.Printf("apps      %d\n", len(insts))
+	for _, x := range insts {
+		i := x.(map[string]any)
+		fmt.Printf("  %v  %v  %v mCPU  %v MB\n", i["id"], i["state"], i["cpu_milli"], i["mem_mb"])
+	}
+}
+
+func limits(args []string) {
+	fs := flag.NewFlagSet("limits", flag.ExitOnError)
+	cpu := fs.Int("cpu", 0, "CPU to share, in millicores")
+	mem := fs.Int("mem", 0, "memory to share, in MB")
+	fs.Parse(args)
+	if _, err := local("POST", "/local/limits", map[string]int{"cpu_milli": *cpu, "mem_mb": *mem}); err != nil {
+		die("%v", err)
+	}
+	fmt.Printf("now sharing %d mCPU and %d MB\n", *cpu, *mem)
+}
+
+func leave() {
+	if os.Geteuid() != 0 {
+		die("leave removes a system service: run it with sudo")
+	}
+	local("POST", "/local/pause", nil) // say goodbye: the platform moves this server's apps at once
+	time.Sleep(2 * time.Second)
+	exec.Command("systemctl", "disable", "--now", serviceName).Run()
+	os.Remove(unitFile)
+	exec.Command("systemctl", "daemon-reload").Run()
+	fmt.Println("left the pool: the agent is stopped and will not start again (its files stay in " + stateDir + ")")
+}

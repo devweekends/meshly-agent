@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"runtime"
@@ -57,6 +58,14 @@ func (a *Agent) serveLocal() {
 			http.Error(w, `{"error":"cpu_milli and mem_mb must be positive"}`, http.StatusBadRequest)
 			return
 		}
+		// What is offered must be possible: no more than this machine has.
+		if maxCPU, maxMem := a.host.MaxOffer(); l.CPUMilli > maxCPU || l.MemMB > maxMem {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(map[string]any{"error": fmt.Sprintf("this machine can share at most %d mCPU and %d MB", maxCPU, maxMem),
+				"max_cpu_milli": maxCPU, "max_mem_mb": maxMem})
+			return
+		}
 		a.mu.Lock()
 		a.cfg.CPUMilli, a.cfg.MemMB = l.CPUMilli, l.MemMB
 		a.mu.Unlock()
@@ -83,12 +92,13 @@ func (a *Agent) localStatus() proto.LocalStatus {
 	}
 	host := a.host.Last()
 	cores := float64(runtime.NumCPU())
+	maxCPU, maxMem := a.host.MaxOffer()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	st := proto.LocalStatus{
 		MachineID: a.id.MachineID, Name: a.cfg.Name, Paused: a.paused.Load(),
 		LastSyncOK: a.lastSyncOK, LastError: a.lastErr, RuntimeError: a.runtimeErr,
-		OfferCPUMilli: a.cfg.CPUMilli, OfferMemMB: a.cfg.MemMB,
+		OfferCPUMilli: a.cfg.CPUMilli, OfferMemMB: a.cfg.MemMB, MaxCPUMilli: maxCPU, MaxMemMB: maxMem,
 		ReserveMemMB: a.host.Reserve(host.MemTotalMB), Host: host,
 		Instances: []proto.LocalInstance{},
 	}

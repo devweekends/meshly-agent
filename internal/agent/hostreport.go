@@ -66,6 +66,7 @@ func (h *HostReporter) Read() proto.HostReport {
 	}
 	h.lastBusy, h.lastTotal = busy, all
 	cores := runtime.NumCPU()
+	r.HWCPUMilli, r.HWMemMB = cores*1000, total
 	reserveCPU := cores * 100 // keep 10% of the CPU for the owner
 	r.FreeCPUMilli = max(0, int((100-r.CPUBusyPct)/100*float64(cores*1000))-reserveCPU)
 	r.FreeMemMB = max(0, avail-h.Reserve(total))
@@ -87,6 +88,28 @@ func (h *HostReporter) Last() proto.HostReport {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.last
+}
+
+// MaxOffer is the most this machine may offer: its cores less a tenth, and its
+// memory less the owner's reserve. The control plane applies the same cap.
+func (h *HostReporter) MaxOffer() (cpuMilli, memMB int) {
+	total, _ := meminfo()
+	cores := runtime.NumCPU() * 1000
+	return cores - cores/10, max(0, total-h.Reserve(total))
+}
+
+// osName is what the control plane shows for this machine: windows-wsl inside
+// WSL, mac, or linux.
+func osName() string {
+	switch {
+	case runtime.GOOS == "darwin":
+		return "mac"
+	case runtime.GOOS == "linux":
+		if b, err := os.ReadFile("/proc/version"); err == nil && strings.Contains(strings.ToLower(string(b)), "microsoft") {
+			return "windows-wsl"
+		}
+	}
+	return runtime.GOOS
 }
 
 func meminfo() (totalMB, availMB int) {

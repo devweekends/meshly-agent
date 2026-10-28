@@ -34,7 +34,9 @@ func (a *Agent) loadOrEnroll(ctx context.Context) error {
 	}
 	backoff := time.Second
 	for {
-		body, _ := json.Marshal(proto.EnrollRequest{Key: a.cfg.Key, Name: a.cfg.Name, CPUMilli: a.cfg.CPUMilli, MemMB: a.cfg.MemMB})
+		hw := a.host.Read()
+		body, _ := json.Marshal(proto.EnrollRequest{Key: a.cfg.Key, Name: a.cfg.Name, CPUMilli: a.cfg.CPUMilli, MemMB: a.cfg.MemMB,
+			OS: osName(), HWCPUMilli: hw.HWCPUMilli, HWMemMB: hw.HWMemMB})
 		resp, err := a.http.Post(a.cfg.CP+"/agent/v1/enroll", "application/json", bytes.NewReader(body))
 		if err == nil {
 			defer resp.Body.Close()

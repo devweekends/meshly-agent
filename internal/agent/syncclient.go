@@ -35,18 +35,18 @@ func (a *Agent) syncOnce(ctx context.Context, leaving bool) (proto.SyncResponse,
 	samples := append([]proto.Sample(nil), a.samples...)
 	withLogs := time.Since(a.lastLogs) >= logsEvery
 	kinds := map[string]string{}
+	followed := map[string]bool{} // someone watches these apps' logs: send them every time
 	for _, s := range a.desired.Instances {
 		kinds[s.ID] = s.Kind
+		followed[s.ID] = s.FollowLogs
 	}
 	if withLogs {
 		a.lastLogs = time.Now()
 	}
 	a.mu.Unlock()
-	if withLogs {
-		for i := range insts {
-			if insts[i].State == proto.StateRunning && kinds[insts[i].ID] == proto.KindService {
-				insts[i].Output = a.rt.Logs(ContainerName(insts[i].ID))
-			}
+	for i := range insts {
+		if insts[i].State == proto.StateRunning && kinds[insts[i].ID] == proto.KindService && (withLogs || followed[insts[i].ID]) {
+			insts[i].Output = a.rt.Logs(ContainerName(insts[i].ID))
 		}
 	}
 

@@ -37,7 +37,7 @@ OLD=$(sed -n 's/.*"machine_id":"\([^"]*\)".*/\1/p' "$STATE/identity.json" 2>/dev
 rm -f "$STATE/identity.json" "$STATE/state.json"
 mkdir -p /opt/meshly "$STATE"
 install -m 0755 "$HERE/meshly-agent" /opt/meshly/agent
-install -m 0755 "$HERE/piko" /opt/meshly/piko
+rm -f /opt/meshly/piko # tunnels now open inside the agent (Piko's Go library)
 install -m 0755 "$HERE/start-agent.sh" /opt/meshly/start-agent.sh
 install -m 0755 "$HERE/update-agent.sh" /opt/meshly/update-agent.sh
 umask 077

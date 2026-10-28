@@ -3,208 +3,402 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>Meshly</title>
 <style>
+/* Geist ships next to this page (fonts/, SIL Open Font License), so the app
+   looks the same offline. */
+@font-face{font-family:"Geist";font-style:normal;font-weight:100 900;font-display:swap;src:url(fonts/geist-latin.woff2) format("woff2-variations");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:"Geist";font-style:normal;font-weight:100 900;font-display:swap;src:url(fonts/geist-latin-ext.woff2) format("woff2-variations");unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:"Geist Mono";font-style:normal;font-weight:100 900;font-display:swap;src:url(fonts/geist-mono-latin.woff2) format("woff2-variations")}
+
+/* Tokens: the same as the Community Cloud dashboard. Neutral surfaces, ink for
+   the main action, one blue for focus and data, status hues validated for
+   colour blindness in both modes. */
 :root{
-  --bg:#f3f5f4; --panel:#ffffff; --sunk:#eef1f0; --ink:#17201d; --muted:#5d6b66; --line:#d5dcd9;
-  --accent:#0f7a63; --accent-ink:#ffffff; --accent-tint:#dcf0ea; --you:#5a6fb0; --warn:#a15c00; --warn-tint:#fbeedb;
-  --bad:#b4342a; --bad-tint:#fbe3e0; --ok:#1f7a3b; --ok-tint:#e1f2e5;
-  --ui:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
-  --display:"Segoe UI Variable Display","Segoe UI",system-ui,sans-serif;
-  --mono:"Cascadia Mono","Cascadia Code",Consolas,ui-monospace,monospace;
+  color-scheme:light;
+  --bg:#fafafa; --surface:#fff; --surface-2:#f4f4f4; --surface-3:#ebebeb;
+  --border:#ebebeb; --border-strong:#dcdcdc;
+  --fg:#0a0a0a; --fg-2:#525252; --fg-3:#6b6b6b; --fg-4:#a3a3a3;
+  --primary:#171717; --primary-hover:#383838; --primary-fg:#fff;
+  --accent:#2a78d6; --link:#256abf; --accent-soft:#eef4fc; --ring:rgb(42 120 214 / .32);
+  --ok:#1baf7a; --ok-fg:#0b7a4e; --ok-soft:#eaf7f1;
+  --warn:#eda100; --warn-fg:#8a5a00; --warn-soft:#fdf6e4;
+  --bad:#e34948; --bad-fg:#c4302f; --bad-soft:#fdeeed;
+  --info:#2a78d6; --neutral:#a3a3a3;
+  --chart-grid:#f0f0f0; --chart-axis:#e2e2e2; --chart-muted:#a3a3a3;
+  --shadow-xs:0 1px 2px rgb(0 0 0 / .04); --shadow-md:0 4px 12px -2px rgb(0 0 0 / .08),0 2px 4px -2px rgb(0 0 0 / .04);
+  --ease:cubic-bezier(.23,1,.32,1);
+  --sans:"Geist","Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+  --mono:"Geist Mono","Cascadia Mono",Consolas,ui-monospace,monospace;
 }
-@media (prefers-color-scheme: dark){:root{
-  --bg:#101614; --panel:#18201d; --sunk:#131a17; --ink:#e3ebe8; --muted:#94a59f; --line:#2b3632;
-  --accent:#3fc1a0; --accent-ink:#06231b; --accent-tint:#123129; --you:#8ea2e6; --warn:#e2a54f; --warn-tint:#33260f;
-  --bad:#ff8577; --bad-tint:#3a1b17; --ok:#6fd38c; --ok-tint:#14301d; color-scheme:dark;
+@media (prefers-color-scheme:dark){:root{
+  color-scheme:dark;
+  --bg:#0a0a0a; --surface:#111; --surface-2:#1a1a1a; --surface-3:#242424;
+  --border:#222; --border-strong:#303030;
+  --fg:#ededed; --fg-2:#a3a3a3; --fg-3:#8f8f8f; --fg-4:#5c5c5c;
+  --primary:#ededed; --primary-hover:#fff; --primary-fg:#0a0a0a;
+  --accent:#3987e5; --link:#6aa6ec; --accent-soft:#0f1c2c; --ring:rgb(57 135 229 / .45);
+  --ok:#199e70; --ok-fg:#3cc18f; --ok-soft:#0b2119;
+  --warn:#c98500; --warn-fg:#e0a52b; --warn-soft:#251a05;
+  --bad:#e66767; --bad-fg:#f07a79; --bad-soft:#2a1212;
+  --info:#3987e5; --neutral:#6b6b6b;
+  --chart-grid:#1b1b1b; --chart-axis:#2a2a2a; --chart-muted:#7a7a7a;
+  --shadow-xs:0 1px 2px rgb(0 0 0 / .4); --shadow-md:0 6px 16px -4px rgb(0 0 0 / .5);
 }}
+
 *{box-sizing:border-box}
 html,body{height:100%}
-body{margin:0;background:var(--bg);color:var(--ink);font:400 14px/1.5 var(--ui)}
+body{margin:0;background:var(--bg);color:var(--fg);font:400 14px/20px var(--sans);-webkit-font-smoothing:antialiased}
 [hidden]{display:none!important}
-button,input,select{font:inherit;color:inherit}
+button,input{font:inherit;color:inherit}
+h1,h2,h3{margin:0;text-wrap:balance}
+p{margin:0;text-wrap:pretty}
+code,pre{font-family:var(--mono)}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.shell{display:grid;grid-template-columns:216px minmax(0,1fr);height:100%}
-aside{border-right:1px solid var(--line);background:var(--panel);padding:20px 14px;display:flex;flex-direction:column;gap:20px}
-.brand{font:700 22px/1 var(--display);letter-spacing:-.01em;padding:0 8px;display:flex;align-items:center;gap:9px}
-.brand svg{width:26px;height:26px;flex:none}
-.brand small{display:block;font:400 12px var(--ui);color:var(--muted);margin-top:4px;letter-spacing:0}
-nav{display:flex;flex-direction:column;gap:4px}
-nav button{all:unset;cursor:pointer;padding:9px 10px;border-radius:8px;font-weight:600;color:var(--muted)}
-nav button[aria-current="true"]{background:var(--accent-tint);color:var(--ink)}
-nav button:focus-visible{outline:2px solid var(--accent)}
-.conn{margin-top:auto;font-size:12px;color:var(--muted);padding:0 8px;display:flex;flex-direction:column;gap:6px}
-.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--muted);margin-right:6px;vertical-align:middle}
-.dot.ok{background:var(--ok)} .dot.bad{background:var(--bad)}
-main{padding:26px 30px 40px;overflow:auto;min-width:0}
-h1{font:600 24px/1.2 var(--display);margin:0 0 4px}
-.sub{color:var(--muted);margin:0 0 20px;max-width:72ch}
-h2{font:600 15px/1.3 var(--ui);margin:0 0 12px}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px}
-.stack{display:grid;gap:16px}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px;min-width:0}
-.hero{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
-.state{font:600 22px var(--display)}
-.state small{display:block;font:400 13px var(--ui);color:var(--muted)}
-.pill{display:inline-block;font:600 11.5px var(--ui);padding:2px 9px;border-radius:999px;background:var(--sunk);color:var(--muted);white-space:nowrap}
-.pill.ok{background:var(--ok-tint);color:var(--ok)} .pill.warn{background:var(--warn-tint);color:var(--warn)}
-.pill.bad{background:var(--bad-tint);color:var(--bad)} .pill.run{background:var(--accent-tint);color:var(--accent)}
-.btn{font:600 14px var(--ui);border-radius:8px;padding:9px 16px;cursor:pointer;border:1px solid var(--accent);background:var(--accent);color:var(--accent-ink)}
-.btn.ghost{background:transparent;color:var(--ink);border-color:var(--line)}
+::selection{background:color-mix(in oklab,var(--accent) 22%,transparent)}
+.tnum{font-variant-numeric:tabular-nums}
+svg.i{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+
+/* layout */
+.shell{display:grid;grid-template-columns:232px minmax(0,1fr);height:100%}
+aside{border-right:1px solid var(--border);display:flex;flex-direction:column;min-height:0}
+.brand{display:flex;align-items:center;gap:10px;height:56px;padding:0 16px;font-weight:600;font-size:15px;letter-spacing:-.01em}
+.brand .logo{width:24px;height:24px;flex:none}
+.brand small{font-weight:400;font-size:12px;color:var(--fg-3);margin-left:auto;border:1px solid var(--border);border-radius:6px;padding:0 6px;line-height:20px}
+nav{display:flex;flex-direction:column;gap:1px;padding:12px}
+nav button{display:flex;align-items:center;gap:10px;height:32px;padding:0 8px;border:0;border-radius:6px;background:none;color:var(--fg-2);font-weight:500;font-size:13px;cursor:pointer;text-align:left;transition:background-color .1s,color .1s}
+nav button svg{color:var(--fg-3)}
+nav button[aria-current="true"]{background:var(--surface-3);color:var(--fg)}
+nav button[aria-current="true"] svg{color:var(--fg);stroke-width:2.2}
+.conn{margin-top:auto;border-top:1px solid var(--border);padding:12px 20px 16px;display:flex;flex-direction:column;gap:8px;font-size:12px;color:var(--fg-3)}
+.conn div{display:flex;align-items:center;gap:8px}
+.conn b{font-weight:500;color:var(--fg-2);margin-left:auto}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--neutral);flex:none}
+.dot.ok{background:var(--ok)} .dot.bad{background:var(--bad)} .dot.warn{background:var(--warn)}
+main{overflow:auto;min-width:0}
+.page{max-width:1000px;margin:0 auto;padding:32px 36px 48px;display:flex;flex-direction:column;gap:24px}
+.head{display:flex;flex-direction:column;gap:6px}
+h1{font-size:22px;line-height:28px;font-weight:600;letter-spacing:-.02em}
+.sub{color:var(--fg-3);max-width:70ch}
+h2{font-size:15px;line-height:22px;font-weight:600;letter-spacing:-.01em}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:24px}
+
+/* building blocks */
+.card{background:var(--surface);border:1px solid var(--border);border-radius:12px;box-shadow:var(--shadow-xs);min-width:0}
+.card-h{padding:20px 20px 0;display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.card-h p{font-size:13px;color:var(--fg-3);margin-top:4px}
+.card-b{padding:20px}
+.card-f{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 20px;border-top:1px solid var(--border);background:color-mix(in oklab,var(--surface-2) 50%,transparent);border-radius:0 0 12px 12px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:36px;padding:0 14px;border-radius:8px;border:1px solid transparent;font-weight:500;font-size:14px;cursor:pointer;white-space:nowrap;user-select:none;transition:background-color .14s var(--ease),border-color .14s var(--ease),transform .14s var(--ease)}
+.btn:active:not(:disabled){transform:scale(.97)}
 .btn:disabled{opacity:.5;cursor:default}
-.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
-.stat{background:var(--sunk);border-radius:10px;padding:12px 14px}
-.stat b{display:block;font:600 22px var(--display);font-variant-numeric:tabular-nums}
-.stat span{font-size:12.5px;color:var(--muted)}
-.meter{display:flex;flex-direction:column;gap:6px;margin-bottom:14px}
-.meter .row{display:flex;justify-content:space-between;font-size:13px}
-.meter .row span:last-child{font-variant-numeric:tabular-nums;color:var(--muted)}
-.bar{height:10px;border-radius:5px;background:var(--sunk);position:relative;overflow:hidden}
-.bar i{position:absolute;inset:0 auto 0 0;background:var(--accent);border-radius:5px}
-.bar b{position:absolute;top:0;bottom:0;width:2px;background:var(--warn)}
-.note{font-size:12.5px;color:var(--muted);margin:10px 0 0;max-width:72ch}
-form{display:grid;gap:12px}
-.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
-label{display:flex;flex-direction:column;gap:5px;font-size:12.5px;font-weight:600;color:var(--muted)}
-input{font:400 14px var(--ui);color:var(--ink);background:var(--sunk);border:1px solid var(--line);border-radius:8px;padding:8px 10px;min-width:0}
-.err{color:var(--bad);font-size:12.5px;min-height:1em}
-table{width:100%;border-collapse:collapse;font-size:13.5px}
-th{text-align:left;font:600 11.5px var(--ui);letter-spacing:.04em;text-transform:uppercase;color:var(--muted);padding:6px 8px;border-bottom:1px solid var(--line)}
-td{padding:9px 8px;border-bottom:1px solid var(--line);vertical-align:top}
-td.num{font-variant-numeric:tabular-nums;white-space:nowrap}
-.empty{color:var(--muted);padding:12px 0}
-pre{font:400 12.5px/1.5 var(--mono);background:var(--sunk);border:1px solid var(--line);border-radius:8px;padding:12px;max-height:300px;overflow:auto;white-space:pre-wrap;margin:8px 0 0}
-.chart canvas{width:100%;height:180px;display:block}
-.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12.5px;color:var(--muted);margin-top:6px}
-.legend i{display:inline-block;width:10px;height:3px;border-radius:2px;margin-right:6px;vertical-align:middle}
-.auth{min-height:100%;display:grid;place-items:center;padding:20px}
-.auth .card{width:min(400px,100%);padding:26px}
-.tabs{display:flex;gap:6px;margin:16px 0 18px;background:var(--sunk);padding:4px;border-radius:10px}
-.tabs button{flex:1;border:0;background:transparent;padding:8px;border-radius:8px;font-weight:600;color:var(--muted);cursor:pointer}
-.tabs button[aria-selected="true"]{background:var(--panel);color:var(--ink);box-shadow:0 1px 2px rgba(0,0,0,.08)}
-.link{background:none;border:0;padding:0;color:var(--accent);cursor:pointer;font-size:12.5px;text-decoration:underline}
-@media (max-width:760px){.shell{grid-template-columns:1fr} aside{flex-direction:row;flex-wrap:wrap;align-items:center} .conn{margin:0}}
+.btn.primary{background:var(--primary);color:var(--primary-fg);box-shadow:var(--shadow-xs)}
+.btn.secondary{background:var(--surface);border-color:var(--border-strong);color:var(--fg);box-shadow:var(--shadow-xs)}
+.btn.danger{background:var(--surface);border-color:var(--border-strong);color:var(--bad-fg)}
+.btn.lg{height:40px;padding:0 16px}
+.btn.block{width:100%}
+.linkbtn{background:none;border:0;padding:0;color:var(--link);cursor:pointer;font-size:inherit}
+@media (hover:hover) and (pointer:fine){
+  .btn.primary:hover:not(:disabled){background:var(--primary-hover)}
+  .btn.secondary:hover:not(:disabled){background:var(--surface-2)}
+  .btn.danger:hover:not(:disabled){background:var(--bad-soft)}
+  nav button:not([aria-current="true"]):hover{background:var(--surface-2);color:var(--fg)}
+  .linkbtn:hover{text-decoration:underline}
+}
+.badge{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 8px;border-radius:999px;border:1px solid var(--border);background:var(--surface);color:var(--fg-2);font-size:12px;font-weight:500;white-space:nowrap}
+.badge i{width:6px;height:6px;border-radius:50%;background:var(--neutral);position:relative}
+.badge.ok i{background:var(--ok)} .badge.info i{background:var(--info)} .badge.warn i{background:var(--warn)}
+.badge.bad{background:var(--bad-soft);border-color:transparent;color:var(--bad-fg)} .badge.bad i{background:var(--bad)}
+.badge.moving i::after{content:"";position:absolute;inset:0;border-radius:50%;background:inherit;animation:ping 1.4s var(--ease) infinite}
+.tag{display:inline-flex;align-items:center;height:20px;padding:0 6px;border-radius:6px;border:1px solid var(--border);background:var(--surface-2);color:var(--fg-2);font-size:12px}
+@keyframes ping{75%,100%{transform:scale(2.4);opacity:0}}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:1px;background:var(--border);border:1px solid var(--border);border-radius:12px;overflow:hidden;box-shadow:var(--shadow-xs)}
+.stats.flat{border-radius:0;border:0;border-top:1px solid var(--border);box-shadow:none}
+.stats.flat:last-child{border-radius:0 0 11px 11px}
+.stat{background:var(--surface);padding:16px 20px;display:flex;flex-direction:column;gap:4px;min-width:0}
+.stat span{font-size:13px;color:var(--fg-3)}
+.stat b{font-size:22px;line-height:28px;font-weight:600;letter-spacing:-.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.stat small{font-size:12px;color:var(--fg-3)}
+.notice{display:flex;gap:10px;align-items:flex-start;padding:10px 14px;border-radius:8px;font-size:13px;background:var(--surface-2);color:var(--fg-2)}
+.notice svg{margin-top:2px}
+.notice.warn{background:var(--warn-soft);color:var(--fg)} .notice.warn svg{color:var(--warn-fg)}
+.notice.bad{background:var(--bad-soft);color:var(--fg)} .notice.bad svg{color:var(--bad-fg)}
+.err{color:var(--bad-fg);font-size:13px}
+.err:empty{display:none}
+.muted{color:var(--fg-3)}
+.small{font-size:13px}
+
+/* forms */
+form{display:flex;flex-direction:column;gap:16px}
+label{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:500;color:var(--fg)}
+input:not([type=range]){height:36px;padding:0 12px;border:1px solid var(--border-strong);border-radius:8px;background:var(--surface);box-shadow:var(--shadow-xs);font-size:14px;outline:none;transition:border-color .15s,box-shadow .15s;min-width:0}
+input:not([type=range]):focus-visible{border-color:var(--accent);box-shadow:0 0 0 3px var(--ring)}
+.seg{display:flex;gap:2px;padding:2px;border-radius:10px;background:var(--surface-2);border:1px solid var(--border)}
+.seg button{flex:1;height:30px;border:0;border-radius:8px;background:none;color:var(--fg-3);font-weight:500;font-size:13px;cursor:pointer}
+.seg button[aria-selected="true"]{background:var(--surface);color:var(--fg);box-shadow:var(--shadow-xs)}
+.slider{display:flex;flex-direction:column;gap:10px}
+.slider .row{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.slider output{font-weight:600;font-size:15px;letter-spacing:-.01em}
+.slider output small{font-weight:400;font-size:12px;color:var(--fg-3);margin-left:4px}
+input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:20px;margin:0;background:transparent;cursor:pointer;--p:50%}
+input[type=range]::-webkit-slider-runnable-track{height:4px;border-radius:99px;background:linear-gradient(to right,var(--fg) var(--p),var(--surface-3) var(--p))}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:18px;margin-top:-7px;border-radius:50%;background:#fff;border:1px solid var(--border-strong);box-shadow:0 1px 3px rgb(0 0 0 / .2);transition:transform .12s var(--ease)}
+input[type=range]:active::-webkit-slider-thumb{transform:scale(1.1)}
+input[type=range]:focus-visible{outline:none}
+input[type=range]:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 3px var(--ring)}
+
+/* status hero */
+.hero{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;padding:20px}
+.state{display:flex;align-items:center;gap:14px;min-width:0}
+.orb{width:40px;height:40px;border-radius:10px;display:flex;align-items:center;justify-content:center;background:var(--surface-2);flex:none}
+.orb span{width:10px;height:10px;border-radius:50%;background:var(--neutral);position:relative}
+.orb.ok{background:var(--ok-soft)} .orb.ok span{background:var(--ok)}
+.orb.ok span::after{content:"";position:absolute;inset:0;border-radius:50%;background:var(--ok);animation:ping 2s var(--ease) infinite}
+.orb.warn{background:var(--warn-soft)} .orb.warn span{background:var(--warn)}
+.orb.bad{background:var(--bad-soft)} .orb.bad span{background:var(--bad)}
+.state h2{font-size:22px;line-height:28px;letter-spacing:-.02em}
+.state p{color:var(--fg-3);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hero-note{padding:0 20px 16px}
+
+/* meters */
+.meter{display:flex;flex-direction:column;gap:8px}
+.meter + .meter{margin-top:20px}
+.meter .row{display:flex;justify-content:space-between;gap:12px;font-size:13px}
+.meter .row span:first-child{color:var(--fg-2)}
+.meter .row span:last-child{font-weight:500}
+.bar{height:6px;border-radius:99px;background:var(--surface-3);position:relative}
+.bar i{position:absolute;inset:0 auto 0 0;background:var(--info);border-radius:99px;transition:width .4s var(--ease)}
+.bar i.warn{background:var(--warn)}
+.bar b{position:absolute;top:-4px;bottom:-4px;width:2px;margin-left:-1px;border-radius:2px;background:var(--fg)}
+.key{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--fg-3)}
+.key i{width:2px;height:10px;border-radius:2px;background:var(--fg)}
+
+/* tables */
+.tbl{overflow-x:auto;position:relative}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{height:36px;padding:0 16px;text-align:left;font-size:12px;font-weight:500;color:var(--fg-3);background:color-mix(in oklab,var(--surface-2) 50%,transparent);border-bottom:1px solid var(--border);white-space:nowrap}
+td{padding:12px 16px;border-bottom:1px solid var(--border);vertical-align:middle}
+th:first-child,td:first-child{padding-left:20px} th:last-child,td:last-child{padding-right:20px}
+tr:last-child td{border-bottom:0}
+.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.empty{padding:40px 20px;text-align:center;color:var(--fg-3)}
+.empty b{display:block;color:var(--fg);font-weight:600;margin-bottom:4px}
+.privacy{display:flex;gap:10px;align-items:flex-start;font-size:12px;color:var(--fg-3);padding:12px 20px;border-top:1px solid var(--border)}
+
+/* charts */
+.chart{position:relative;height:200px;touch-action:pan-y;border-radius:6px}
+.chart svg{display:block}
+.chart text{font:11px var(--sans);fill:var(--fg-3);font-variant-numeric:tabular-nums}
+.chart .none{position:absolute;inset:10px 10px 26px 40px;display:flex;align-items:center;justify-content:center;color:var(--fg-3);font-size:13px;pointer-events:none}
+.tip{position:absolute;top:8px;z-index:2;min-width:140px;padding:8px 12px;border-radius:8px;border:1px solid var(--border);background:var(--surface);box-shadow:var(--shadow-md);pointer-events:none;font-size:13px}
+.tip .t{font-size:12px;color:var(--fg-3);margin-bottom:6px;font-variant-numeric:tabular-nums}
+.tip div:not(.t){display:flex;align-items:center;gap:8px;margin-top:2px}
+.tip b{font-weight:600;font-variant-numeric:tabular-nums}
+.tip span{color:var(--fg-3)}
+.legend{display:flex;flex-wrap:wrap;gap:6px 20px;font-size:13px;margin-top:12px}
+.legend span{display:inline-flex;align-items:center;gap:8px;color:var(--fg-2)}
+.legend b{font-weight:500;color:var(--fg);font-variant-numeric:tabular-nums}
+
+/* setup */
+.setup{display:flex;gap:16px;align-items:flex-start;padding:24px}
+.setup .ico{width:40px;height:40px;border-radius:10px;border:1px solid var(--border);background:var(--surface-2);display:flex;align-items:center;justify-content:center;color:var(--fg-2);flex:none}
+.setup .ico svg{width:20px;height:20px}
+.setup-body{display:flex;flex-direction:column;gap:12px;min-width:0;flex:1}
+.setup-body p{color:var(--fg-2)}
+.setup-body pre{margin:0;padding:10px 14px;border:1px solid var(--border);border-radius:8px;background:var(--surface-2);font-size:12.5px;white-space:pre-wrap;overflow-wrap:anywhere}
+.setup-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+details{border-top:1px solid var(--border)}
+details summary{cursor:pointer;padding:12px 24px;font-size:13px;color:var(--fg-3);list-style:none}
+details summary::-webkit-details-marker{display:none}
+details summary::before{content:"›";display:inline-block;margin-right:8px;transition:transform .15s var(--ease)}
+details[open] summary::before{transform:rotate(90deg)}
+details pre{margin:0 24px 20px;padding:12px;max-height:260px;overflow:auto;border:1px solid var(--border);border-radius:8px;background:var(--surface-2);font-size:12px;line-height:18px;white-space:pre-wrap}
+.spin{width:16px;height:16px;border-radius:50%;border:2px solid var(--surface-3);border-top-color:var(--fg-2);animation:spin .8s linear infinite;flex:none}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* auth */
+.auth{min-height:100%;display:flex;flex-direction:column}
+.auth-top{height:64px;display:flex;align-items:center;padding:0 24px}
+.auth-main{flex:1;display:flex;justify-content:center;align-items:flex-start;padding:min(10vh,80px) 16px 48px}
+.auth-box{width:100%;max-width:380px;display:flex;flex-direction:column;gap:24px}
+.auth-box h1{font-size:28px;line-height:34px;letter-spacing:-.025em}
+.auth-foot{font-size:13px;color:var(--fg-3);text-align:center}
+.person{display:flex;align-items:center;gap:12px}
+.avatar{width:40px;height:40px;border-radius:50%;background:var(--surface-3);color:var(--fg-2);display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:600;flex:none}
+
+@media (max-width:760px){
+  .shell{grid-template-columns:1fr;grid-template-rows:auto 1fr}
+  aside{border-right:0;border-bottom:1px solid var(--border);flex-direction:row;flex-wrap:wrap;align-items:center}
+  nav{flex-direction:row;padding:8px}
+  .conn{display:none}
+  .page{padding:24px 16px 40px}
+}
+@media (prefers-reduced-motion:reduce){*,::before,::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
 </style>
 </head>
 <body>
 
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-laptop" viewBox="0 0 24 24"><path d="M18 5a2 2 0 0 1 2 2v8.526a2 2 0 0 0 .212.897l1.068 2.127a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45l1.068-2.127A2 2 0 0 0 4 15.526V7a2 2 0 0 1 2-2z"/><path d="M20.054 15.987H3.946"/></symbol>
+  <symbol id="i-coins" viewBox="0 0 24 24"><circle cx="8" cy="8" r="6"/><path d="M18.09 10.37A6 6 0 1 1 10.34 18"/><path d="M7 6h1v4"/><path d="m16.71 13.88.7.71-2.82 2.82"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M6 4.8a1.5 1.5 0 0 1 2.25-1.3l10.5 7.2a1.5 1.5 0 0 1 0 2.6l-10.5 7.2A1.5 1.5 0 0 1 6 19.2z"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></symbol>
+  <symbol id="i-terminal" viewBox="0 0 24 24"><path d="M12 19h8"/><path d="m4 17 6-6-6-6"/></symbol>
+  <symbol id="i-share" viewBox="0 0 24 24"><path d="M12 3v12"/><path d="m8 11 4 4 4-4"/><path d="M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></symbol>
+  <symbol id="i-logout" viewBox="0 0 24 24"><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/></symbol>
+  <symbol id="i-box" viewBox="0 0 24 24"><path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z"/><path d="M12 22V12"/><path d="m3.3 7 7.703 4.734a2 2 0 0 0 1.994 0L20.7 7"/></symbol>
+  <symbol id="logo" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="var(--primary)" stroke="none"/><path d="M16 8.75 9.25 20.5h13.5Z" fill="none" stroke="var(--primary-fg)" stroke-opacity=".5" stroke-width="1.6" stroke-linejoin="round"/><g fill="var(--primary-fg)" stroke="none"><circle cx="16" cy="8.75" r="2.9"/><circle cx="9.25" cy="20.5" r="2.9"/><circle cx="22.75" cy="20.5" r="2.9"/></g></symbol>
+</svg>
+
 <!-- Log in / sign up -->
 <div class="auth" id="auth" hidden>
-  <div class="card">
-    <div class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="var(--accent)"/><g stroke="#fff" stroke-width="2.2" fill="none"><path d="M8 22 16 9l8 13M8 22h16M12 15.5h8"/></g></svg>Meshly</div>
-    <p class="sub" style="margin:10px 0 0">Share your laptop's spare CPU and memory with the community and earn credits. Your own programs always come first.</p>
-    <div class="tabs" role="tablist">
-      <button type="button" role="tab" id="tab-login" aria-selected="true">Log in</button>
-      <button type="button" role="tab" id="tab-signup" aria-selected="false">Sign up</button>
+  <div class="auth-top"><span class="brand" style="padding:0;height:auto"><svg class="logo"><use href="#logo"/></svg>Meshly</span></div>
+  <div class="auth-main">
+    <div class="auth-box">
+      <div class="head">
+        <h1 id="auth-title">Log in</h1>
+        <p class="sub">Share your laptop's spare CPU and memory with the community and earn credits. Your own programs always come first.</p>
+      </div>
+      <div class="seg" role="tablist" aria-label="Log in or sign up">
+        <button type="button" role="tab" id="tab-login" aria-selected="true">Log in</button>
+        <button type="button" role="tab" id="tab-signup" aria-selected="false">Sign up</button>
+      </div>
+      <form id="auth-form" novalidate>
+        <label id="name-row" hidden>Your name<input id="a-name" autocomplete="name"></label>
+        <label>Email<input id="a-email" type="email" autocomplete="email"></label>
+        <label>Password<input id="a-pass" type="password" autocomplete="current-password"></label>
+        <p class="small muted" id="cloud-row" hidden>Laptops share into the community cloud. An organization adds its own servers with the ccloud CLI and its server key.</p>
+        <div class="err" id="auth-err" role="alert"></div>
+        <button class="btn primary lg block" type="submit" id="auth-btn">Log in</button>
+      </form>
+      <p class="auth-foot">Server <span id="auth-server" class="tnum"></span> · <button class="linkbtn" type="button" id="auth-change">Change</button></p>
+      <form id="auth-server-form" class="card card-b" novalidate hidden>
+        <label>Meshly server<input id="as-cp" spellcheck="false"></label>
+        <label>Tunnel address<input id="as-piko" spellcheck="false"></label>
+        <div class="setup-actions"><button class="btn secondary" type="submit">Save</button><span class="err" id="as-err"></span></div>
+      </form>
     </div>
-    <form id="auth-form" novalidate>
-      <label id="name-row" hidden>Your name<input id="a-name" autocomplete="name"></label>
-      <label>Email<input id="a-email" type="email" autocomplete="email"></label>
-      <label>Password<input id="a-pass" type="password" autocomplete="current-password"></label>
-      <p class="note" id="cloud-row" hidden style="margin:0">Laptops share into the community cloud. An organization adds its own servers with the ccloud CLI and its server key.</p>
-      <button class="btn" type="submit" id="auth-btn">Log in</button>
-      <div class="err" id="auth-err" role="alert"></div>
-    </form>
-    <p class="note">Server: <span id="auth-server"></span> · <button class="link" type="button" id="auth-change">change</button></p>
-    <form id="auth-server-form" novalidate hidden style="margin-top:10px">
-      <label>Meshly server<input id="as-cp" spellcheck="false"></label>
-      <label>Tunnel address<input id="as-piko" spellcheck="false"></label>
-      <div><button class="btn ghost" type="submit">Save</button> <span class="err" id="as-err"></span></div>
-    </form>
   </div>
 </div>
 
 <div class="shell" id="shell" hidden>
 <aside>
-  <div class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="var(--accent)"/><g stroke="#fff" stroke-width="2.2" fill="none"><path d="M8 22 16 9l8 13M8 22h16M12 15.5h8"/></g></svg><div>Meshly<small>Provider</small></div></div>
+  <div class="brand"><svg class="logo"><use href="#logo"/></svg>Meshly<small>Provider</small></div>
   <nav aria-label="Views">
-    <button type="button" data-view="laptop" aria-current="true">This laptop</button>
-    <button type="button" data-view="earnings" aria-current="false">Earnings</button>
-    <button type="button" data-view="settings" aria-current="false">Settings</button>
+    <button type="button" data-view="laptop" aria-current="true"><svg class="i"><use href="#i-laptop"/></svg>This laptop</button>
+    <button type="button" data-view="earnings" aria-current="false"><svg class="i"><use href="#i-coins"/></svg>Earnings</button>
+    <button type="button" data-view="settings" aria-current="false"><svg class="i"><use href="#i-settings"/></svg>Settings</button>
   </nav>
-  <div class="conn">
-    <div><span class="dot" id="dot-cp"></span>Server <span id="cp-state">checking…</span></div>
-    <div><span class="dot" id="dot-agent"></span>Agent <span id="agent-state">checking…</span></div>
+  <div class="conn" aria-live="polite">
+    <div><span class="dot" id="dot-cp"></span>Server<b id="cp-state">Checking…</b></div>
+    <div><span class="dot" id="dot-agent"></span>Agent<b id="agent-state">Checking…</b></div>
   </div>
 </aside>
 
 <main>
   <!-- This laptop -->
-  <section id="view-laptop" class="stack">
-    <div>
+  <section id="view-laptop" class="page">
+    <div class="head">
       <h1>This laptop</h1>
-      <p class="sub">Share spare CPU and memory with the community. Your own programs always come first: shared apps run at the lowest CPU priority and are stopped the moment you need the memory.</p>
+      <p class="sub">Share spare CPU and memory with the community. Your own programs always come first: shared apps run at the lowest CPU priority and stop the moment you need the memory.</p>
     </div>
+
     <div class="card" id="setup-card" hidden>
-      <h2 id="setup-title">Share this laptop</h2>
-      <div id="setup-body"></div>
-      <div style="margin-top:12px"><button type="button" class="btn" id="setup-btn" hidden></button> <span class="err" id="setup-err"></span></div>
-      <pre id="setup-log" hidden></pre>
+      <div class="setup">
+        <div class="ico" id="setup-ico"><svg class="i"><use href="#i-share"/></svg></div>
+        <div class="setup-body">
+          <h2 id="setup-title">Share this laptop</h2>
+          <div id="setup-body"></div>
+          <div class="setup-actions"><button type="button" class="btn primary" id="setup-btn" hidden></button><span class="err" id="setup-err"></span></div>
+        </div>
+      </div>
+      <details id="setup-log-box" hidden><summary>Setup log</summary><pre id="setup-log"></pre></details>
     </div>
+
     <div class="card" id="share-card" hidden>
       <div class="hero">
-        <div class="state" id="share-state">—<small id="share-detail"></small></div>
-        <button type="button" class="btn" id="pause-btn">Pause sharing</button>
+        <div class="state">
+          <div class="orb" id="share-orb"><span></span></div>
+          <div style="min-width:0"><h2 id="share-state">—</h2><p id="share-detail"></p></div>
+        </div>
+        <button type="button" class="btn secondary" id="pause-btn"></button>
       </div>
-      <p class="note" id="share-note"></p>
+      <div class="hero-note" id="share-note-box" hidden><div class="notice" id="share-note"></div></div>
+      <div class="stats flat" id="share-stats"></div>
     </div>
+
     <div class="grid" id="live" hidden>
-      <div class="card"><h2>CPU · last 10 minutes</h2><div class="chart"><canvas id="c-cpu"></canvas></div><div class="legend" id="l-cpu"></div></div>
-      <div class="card"><h2>Memory · last 10 minutes</h2><div class="chart"><canvas id="c-mem"></canvas></div><div class="legend" id="l-mem"></div></div>
+      <div class="card"><div class="card-h"><div><h2>CPU</h2><p>Last 10 minutes, share of the whole laptop</p></div></div><div class="card-b"><div class="chart" id="c-cpu"></div><div class="legend" id="l-cpu"></div></div></div>
+      <div class="card"><div class="card-h"><div><h2>Memory</h2><p>Last 10 minutes, gigabytes in use</p></div></div><div class="card-b"><div class="chart" id="c-mem"></div><div class="legend" id="l-mem"></div></div></div>
     </div>
+
     <div class="grid" id="controls" hidden>
       <div class="card">
-        <h2>What you share</h2>
-        <form id="limits-form" novalidate>
-          <div class="fields">
-            <label for="lim-cpu">CPU cores<input id="lim-cpu" type="number" min="0.25" step="0.25"></label>
-            <label for="lim-mem">Memory (GB)<input id="lim-mem" type="number" min="0.25" step="0.25"></label>
+        <form id="limits-form" novalidate style="gap:0">
+          <div class="card-h"><div><h2>What you share</h2><p>Meshly never uses more than this, and less whenever you are busy.</p></div></div>
+          <div class="card-b" style="display:flex;flex-direction:column;gap:22px">
+            <div class="slider">
+              <div class="row"><label for="lim-cpu">CPU</label><output id="lim-cpu-out" for="lim-cpu" class="tnum">—</output></div>
+              <input id="lim-cpu" type="range" min="0.25" step="0.25" max="8">
+            </div>
+            <div class="slider">
+              <div class="row"><label for="lim-mem">Memory</label><output id="lim-mem-out" for="lim-mem" class="tnum">—</output></div>
+              <input id="lim-mem" type="range" min="0.25" step="0.25" max="8">
+            </div>
           </div>
-          <div><button type="submit" class="btn ghost">Save limits</button> <span class="err" id="lim-err"></span></div>
+          <div class="card-f"><span class="small muted" id="lim-max"></span><span style="display:flex;align-items:center;gap:12px"><span class="err" id="lim-err"></span><button type="submit" class="btn secondary" id="lim-save" disabled>Save</button></span></div>
         </form>
-        <p class="note">Meshly never uses more than this, and less whenever you are busy. <span id="lim-max"></span></p>
       </div>
       <div class="card">
-        <h2>Right now</h2>
-        <div class="meter"><div class="row"><span>CPU busy (everything on this laptop)</span><span id="cpu-val">—</span></div><div class="bar"><i id="cpu-bar" style="width:0"></i></div></div>
-        <div class="meter"><div class="row"><span>Memory available</span><span id="mem-val">—</span></div><div class="bar"><i id="mem-bar" style="width:0"></i><b id="mem-reserve" style="left:0"></b></div></div>
-        <p class="note" id="reserve-note"></p>
+        <div class="card-h"><div><h2>Right now</h2><p>Everything on this laptop, yours included.</p></div></div>
+        <div class="card-b">
+          <div class="meter"><div class="row"><span>CPU busy</span><span id="cpu-val" class="tnum">—</span></div><div class="bar"><i id="cpu-bar" style="width:0"></i></div></div>
+          <div class="meter"><div class="row"><span>Memory available</span><span id="mem-val" class="tnum">—</span></div><div class="bar"><i id="mem-bar" style="width:0"></i><b id="mem-reserve" style="left:0" title="Always kept free for you"></b></div>
+            <div class="key"><i></i><span id="reserve-key">Kept free for you</span></div></div>
+          <p class="small muted" id="reserve-note" style="margin-top:16px"></p>
+        </div>
       </div>
     </div>
+
     <div class="card" id="running-card" hidden>
-      <h2>Apps running here now</h2>
-      <table><thead><tr><th>App</th><th>State</th><th>Size</th><th>CPU used</th><th>Memory used</th></tr></thead><tbody id="here-rows"></tbody></table>
-      <p class="note">You see sizes and usage only, not whose apps they are or what they contain. Each runs in its own isolated container.</p>
+      <div class="card-h" style="padding-bottom:16px"><div><h2>Apps running here</h2><p>Each runs in its own isolated container, at the lowest priority.</p></div></div>
+      <div class="tbl"><table><thead><tr><th>App</th><th>State</th><th class="num">Size</th><th class="num">CPU used</th><th class="num">Memory used</th></tr></thead><tbody id="here-rows"></tbody></table></div>
+      <div class="privacy"><svg class="i"><use href="#i-shield"/></svg><span>You see sizes and usage only, not whose apps they are or what they contain.</span></div>
     </div>
   </section>
 
   <!-- Earnings -->
-  <section id="view-earnings" class="stack" hidden>
-    <div>
+  <section id="view-earnings" class="page" hidden>
+    <div class="head">
       <h1>Earnings</h1>
-      <p class="sub">You earn 1 credit for every unit an app uses on your machines for a minute (a unit is ¼ core and 256 MB; a warm standby copy earns a quarter of that).</p>
+      <p class="sub">You earn 1 credit for every unit an app uses on your machines for a minute. A unit is ¼ core and 256 MB; a warm standby copy earns a quarter of that.</p>
     </div>
     <div class="stats" id="earn-stats"></div>
-    <div id="earn-laptops" class="stack"></div>
+    <div id="earn-laptops" style="display:flex;flex-direction:column;gap:24px"></div>
   </section>
 
   <!-- Settings -->
-  <section id="view-settings" class="stack" hidden>
-    <h1>Settings</h1>
+  <section id="view-settings" class="page" hidden>
+    <div class="head"><h1>Settings</h1></div>
     <div class="card">
-      <h2>Account</h2>
-      <p style="margin:0 0 12px"><strong id="acc-name"></strong> <span class="pill" id="acc-email"></span></p>
-      <button class="btn ghost" type="button" id="logout">Log out</button>
-      <p class="note">Logging out does not stop sharing: the agent keeps running until you pause it.</p>
+      <div class="card-h"><h2>Account</h2></div>
+      <div class="card-b"><div class="person"><div class="avatar" id="acc-initials">?</div><div style="min-width:0"><div style="font-weight:500" id="acc-name"></div><div class="small muted" id="acc-email"></div></div></div></div>
+      <div class="card-f"><span class="small muted">Logging out does not stop sharing: the agent keeps running until you pause it.</span><button class="btn secondary" type="button" id="logout"><svg class="i"><use href="#i-logout"/></svg>Log out</button></div>
     </div>
     <div class="card">
-      <h2>Meshly server</h2>
-      <form id="settings-form" novalidate>
-        <label for="set-cp">Server address<input id="set-cp" placeholder="https://…" autocomplete="off" spellcheck="false"></label>
-        <label for="set-piko">Tunnel address<input id="set-piko" placeholder="https://…" autocomplete="off" spellcheck="false"></label>
-        <div><button type="submit" class="btn">Save</button> <span class="err" id="set-err"></span></div>
+      <form id="settings-form" novalidate style="gap:0">
+        <div class="card-h"><div><h2>Meshly server</h2><p>These come built in. Change them only if the Meshly team tells you to; changing the server logs you out.</p></div></div>
+        <div class="card-b" style="display:flex;flex-direction:column;gap:16px">
+          <label for="set-cp">Server address<input id="set-cp" placeholder="https://…" autocomplete="off" spellcheck="false"></label>
+          <label for="set-piko">Tunnel address<input id="set-piko" placeholder="https://…" autocomplete="off" spellcheck="false"></label>
+        </div>
+        <div class="card-f"><span class="small" id="set-err" style="color:var(--fg-3)"></span><button type="submit" class="btn secondary">Save</button></div>
       </form>
-      <p class="note">These come built in. Change them only if the Meshly team tells you to; changing the server logs you out.</p>
     </div>
   </section>
 </main>
@@ -217,13 +411,18 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt
 const gb = mb => (mb/1024).toFixed(mb >= 10240 ? 0 : 1) + " GB";
 const mem = mb => mb >= 1024 ? gb(mb) : Math.round(mb) + " MB";
 const cores = m => (Math.round(m/10)/100).toString();
-const credits = c => c > 0 && c < 0.01 ? "< 0.01" : (Math.round(c*100)/100).toFixed(2);
-const dur = ms => { const m = Math.floor(ms/60000); if (m < 1) return Math.max(0, Math.round(ms/1000)) + " s"; if (m < 60) return m + " min"; const h = Math.floor(m/60); return h + " h " + (m%60) + " min"; };
+const coresOf = m => cores(m) + (m === 1000 ? " core" : " cores");
+const credits = c => c > 0 && c < 0.01 ? "< 0.01" : (Math.round(c*100)/100).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const dur = ms => { const m = Math.floor(ms/60000); if (m < 1) return Math.max(0, Math.round(ms/1000)) + " s"; if (m < 60) return m + " min"; const h = Math.floor(m/60); return h < 48 ? h + " h " + (m%60) + " min" : Math.floor(h/24) + " d " + (h%24) + " h"; };
 const ago = ms => ms ? dur(Date.now()-ms) + " ago" : "never";
-const pillFor = st => ({running:"run",starting:"warn",assigned:"warn",online:"ok",offline:"",unhealthy:"bad",failed:"bad",evicted:"bad",lost:"bad"}[st] ?? "");
-const pill = st => `<span class="pill ${pillFor(st)}">${esc(st)}</span>`;
+const icon = (id, extra = "") => `<svg class="i" ${extra}><use href="#${id}"/></svg>`;
+// One colour per meaning, as in the dashboard: a dot and a word, never colour alone.
+const tone = st => ({running:"ok",online:"ok",usable:"ok",starting:"info",assigned:"info",used:"info",provisioned:"warn",evicted:"warn",unhealthy:"bad",failed:"bad",lost:"bad",offline:"bad"}[st] ?? "");
+const moving = st => ["starting","assigned","provisioned"].includes(st);
+const pill = st => `<span class="badge ${tone(st)} ${moving(st) ? "moving" : ""}"><i></i>${esc(String(st).charAt(0).toUpperCase() + String(st).slice(1))}</span>`;
 // Assigning el.html redraws only when the markup changed, so buttons survive the refresh.
 Object.defineProperty(HTMLElement.prototype, "html", {set(h) { if (this._html !== h) { this._html = h; this.innerHTML = h; } }});
+const stat = (label, value, hint) => `<div class="stat"><span>${label}</span><b>${value}</b>${hint ? `<small>${hint}</small>` : ""}</div>`;
 
 async function api(path, opts = {}) {
   const r = await fetch(path, {headers: {"Content-Type": "application/json"}, ...opts});
@@ -231,7 +430,7 @@ async function api(path, opts = {}) {
   if (!r.ok) { const e = new Error(body.error || ("HTTP " + r.status)); e.status = r.status; throw e; }
   return body;
 }
-function setConn(which, ok, text) { $("dot-" + which).className = "dot " + (ok ? "ok" : "bad"); $(which + "-state").textContent = text; }
+function setConn(which, kind, text) { $("dot-" + which).className = "dot " + kind; $(which + "-state").textContent = text; }
 
 // ---------- account
 let account = null, signup = false;
@@ -239,7 +438,7 @@ function setTab(isSignup) {
   signup = isSignup;
   $("tab-login").setAttribute("aria-selected", !isSignup); $("tab-signup").setAttribute("aria-selected", isSignup);
   $("name-row").hidden = !isSignup; $("cloud-row").hidden = !isSignup; $("a-pass").autocomplete = isSignup ? "new-password" : "current-password";
-  $("auth-btn").textContent = isSignup ? "Create account" : "Log in"; $("auth-err").textContent = "";
+  $("auth-btn").textContent = isSignup ? "Create account" : "Log in"; $("auth-title").textContent = isSignup ? "Create your account" : "Log in"; $("auth-err").textContent = "";
 }
 $("tab-login").onclick = () => setTab(false);
 $("tab-signup").onclick = () => setTab(true);
@@ -275,10 +474,19 @@ $("logout").onclick = async () => { await api("/api/logout", {method: "POST", bo
 
 // ---------- This laptop
 let local = null, limitsDirty = false, setupAction = null;
-["lim-cpu","lim-mem"].forEach(id => $(id).addEventListener("input", () => limitsDirty = true));
+// The sliders show their value and fill up to the thumb.
+function showLimits() {
+  const c = $("lim-cpu"), m = $("lim-mem");
+  for (const el of [c, m]) el.style.setProperty("--p", (100 * (el.value - el.min) / ((el.max - el.min) || 1)).toFixed(1) + "%");
+  $("lim-cpu-out").innerHTML = `${+(+c.value).toFixed(2)} ${+c.value === 1 ? "core" : "cores"}<small>of ${+(+c.max).toFixed(2)}</small>`;
+  $("lim-mem-out").innerHTML = `${+(+m.value).toFixed(2)} GB<small>of ${+(+m.max).toFixed(2)} GB</small>`;
+  c.setAttribute("aria-valuetext", `${c.value} cores`); m.setAttribute("aria-valuetext", `${m.value} gigabytes`);
+  $("lim-save").disabled = !limitsDirty;
+}
+["lim-cpu","lim-mem"].forEach(id => $(id).addEventListener("input", () => { limitsDirty = true; $("lim-err").textContent = ""; showLimits(); }));
 async function refreshLaptop() {
-  try { local = await api("/api/local/status"); setConn("agent", true, local.paused ? "paused" : "running"); }
-  catch (e) { local = null; setConn("agent", false, "not running"); }
+  try { local = await api("/api/local/status"); setConn("agent", local.paused ? "" : "ok", local.paused ? "Paused" : "Running"); }
+  catch (e) { local = null; setConn("agent", "bad", "Not running"); }
   // A laptop that was removed (or a server that was reset) must join again.
   const rejected = local && /unknown machine token/.test(local.last_error || "");
   ["share-card","live","controls","running-card"].forEach(id => $(id).hidden = !local || rejected);
@@ -287,38 +495,52 @@ async function refreshLaptop() {
 
   const h = local.host, dev = h.device;
   const btn = $("pause-btn");
-  btn.textContent = local.paused ? "Resume sharing" : "Pause sharing"; btn.className = local.paused ? "btn" : "btn ghost";
-  let state = local.paused ? "Paused" : "Sharing", note;
-  if (local.runtime_error) { state = "Not working"; note = "The container runtime on this laptop is not working, so Meshly moved its apps elsewhere: " + local.runtime_error; }
+  btn.innerHTML = local.paused ? icon("i-play") + "Resume sharing" : icon("i-pause") + "Pause sharing";
+  btn.className = local.paused ? "btn primary" : "btn secondary";
+  let state = local.paused ? "Paused" : "Sharing", orb = local.paused ? "" : "ok", note = "", noteKind = "";
+  if (local.runtime_error) { state = "Not working"; orb = "bad"; noteKind = "bad"; note = "The container runtime on this laptop is not working, so Meshly moved its apps elsewhere: " + local.runtime_error; }
   else if (local.paused) note = "Nothing from the community runs here while sharing is paused.";
-  else if (local.last_error) note = "Meshly's server is unreachable right now: apps keep running here and the agent keeps retrying.";
-  else note = `Sharing up to ${cores(local.offer_cpu_milli)} cores and ${gb(local.offer_mem_mb)}.`;
-  $("share-state").html = `${state}<small>${esc(local.name)} · last check-in ${ago(local.last_sync_ok)}</small>`;
-  $("share-note").textContent = note;
-  if (!limitsDirty) { $("lim-cpu").value = local.offer_cpu_milli/1000; $("lim-mem").value = +(local.offer_mem_mb/1024).toFixed(2); }
+  else if (local.last_error) { orb = "warn"; noteKind = "warn"; note = "Meshly's server is unreachable right now: apps keep running here and the agent keeps retrying."; }
+  $("share-orb").className = "orb " + orb;
+  $("share-state").textContent = state;
+  $("share-detail").textContent = `${local.name} · checked in ${ago(local.last_sync_ok)}`;
+  $("share-note-box").hidden = !note;
+  $("share-note").className = "notice " + noteKind;
+  $("share-note").html = note ? icon(noteKind ? "i-alert" : "i-pause") + `<span>${esc(note)}</span>` : "";
+  $("share-stats").html =
+    stat("Sharing up to", `${coresOf(local.offer_cpu_milli)} · ${gb(local.offer_mem_mb)}`) +
+    stat("Apps here", local.instances.length) +
+    stat("Meshly CPU", `${Math.round(local.meshly_cpu_pct || 0)}%`, "of the whole laptop") +
+    stat("Meshly memory", mem(local.meshly_mem_mb || 0));
   if (local.max_cpu_milli) {
-    // The agent refuses more than this laptop has; show the ceiling next to the fields.
+    // The agent refuses more than this laptop has: the sliders stop there.
     $("lim-cpu").max = local.max_cpu_milli/1000; $("lim-mem").max = +(local.max_mem_mb/1024).toFixed(2);
-    $("lim-max").textContent = `At most ${cores(local.max_cpu_milli)} cores and ${gb(local.max_mem_mb)} on this laptop.`;
+    $("lim-max").textContent = `This laptop allows at most ${coresOf(local.max_cpu_milli)} and ${gb(local.max_mem_mb)}.`;
   }
+  if (!limitsDirty) { $("lim-cpu").value = local.offer_cpu_milli/1000; $("lim-mem").value = +(local.offer_mem_mb/1024).toFixed(2); }
+  showLimits();
   const busy = Math.round(dev ? dev.cpu_busy_pct : h.cpu_busy_pct), total = (dev ? dev.mem_total_mb : h.mem_total_mb) || 1, avail = dev ? dev.mem_avail_mb : h.mem_avail_mb;
-  $("cpu-val").textContent = busy + "%"; $("cpu-bar").style.width = Math.min(100, busy) + "%";
-  $("mem-val").textContent = `${gb(avail)} of ${gb(total)}`; $("mem-bar").style.width = (100*avail/total).toFixed(1) + "%";
   const reserve = dev ? Math.max(1024, total/10) : local.reserve_mem_mb;
+  $("cpu-val").textContent = busy + "%"; $("cpu-bar").style.width = Math.min(100, busy) + "%"; $("cpu-bar").className = busy > 90 ? "warn" : "";
+  $("mem-val").textContent = `${gb(avail)} of ${gb(total)}`; $("mem-bar").style.width = (100*avail/total).toFixed(1) + "%";
+  $("mem-bar").className = avail < reserve * 1.25 ? "warn" : "";
   $("mem-reserve").style.left = (100*reserve/total).toFixed(1) + "%";
-  $("reserve-note").textContent = `Always kept free for you: ${gb(reserve)} (orange mark). If free memory drops below it, Meshly stops the newest app here at once and moves it to another laptop.`;
-  $("here-rows").html = local.instances.length ? local.instances.map((i, n) => `<tr><td>App ${n + 1}</td><td>${pill(i.state)}</td>
-    <td class="num">${cores(i.cpu_milli)} cores · ${mem(i.mem_mb)}</td><td class="num">${(Math.round(i.cpu_pct*10)/10)}% of the laptop</td><td class="num">${mem(i.mem_used_mb)}</td></tr>`).join("")
-    : `<tr><td colspan="5" class="empty">${local.paused ? "Sharing is paused." : "Nothing from the community runs here right now."}</td></tr>`;
+  $("reserve-key").textContent = `Kept free for you: ${gb(reserve)}`;
+  $("reserve-note").textContent = "If available memory drops below the mark, Meshly stops the newest app here at once and moves it to another laptop.";
+  $("here-rows").html = local.instances.length ? local.instances.map((i, n) => `<tr><td style="font-weight:500">App ${n + 1}</td><td>${pill(i.state)}</td>
+    <td class="num">${coresOf(i.cpu_milli)} · ${mem(i.mem_mb)}</td><td class="num">${(Math.round(i.cpu_pct*10)/10)}%</td><td class="num">${mem(i.mem_used_mb)}</td></tr>`).join("")
+    : `<tr><td colspan="5"><div class="empty"><b>${local.paused ? "Sharing is paused" : "Nothing here right now"}</b>${local.paused ? "Resume sharing to take apps again." : "Apps from the community appear here when they are placed on this laptop."}</div></td></tr>`;
   await refreshLive();
 }
 async function refreshLive() {
   const pts = await api("/api/device").catch(() => []);
   const total = Math.max(1, ...pts.map(p => p.mem_total_mb || 0));
-  chart($("c-cpu"), [{label: "whole laptop", color: "--you", pts: pts.map(p => [p.t, p.cpu_pct])},
-    {label: "Meshly", color: "--accent", fill: true, pts: pts.filter(p => p.agent).map(p => [p.t, p.meshly_cpu_pct])}], {unit: "%", max: 100, window: 10*60000, legend: $("l-cpu")});
-  chart($("c-mem"), [{label: "whole laptop", color: "--you", pts: pts.map(p => [p.t, p.mem_used_mb/1024])},
-    {label: "Meshly", color: "--accent", fill: true, pts: pts.filter(p => p.agent).map(p => [p.t, p.meshly_mem_mb/1024])}], {unit: " GB", max: total/1024, window: 10*60000, legend: $("l-mem")});
+  chart($("c-cpu"), [{label: "Whole laptop", color: "var(--chart-muted)", pts: pts.map(p => [p.t, p.cpu_pct])},
+    {label: "Meshly", color: "var(--accent)", fill: true, pts: pts.filter(p => p.agent).map(p => [p.t, p.meshly_cpu_pct])}],
+    {unit: "%", max: 100, window: 10*60000, legend: $("l-cpu"), format: v => Math.round(v), label: "CPU"});
+  chart($("c-mem"), [{label: "Whole laptop", color: "var(--chart-muted)", pts: pts.map(p => [p.t, p.mem_used_mb/1024])},
+    {label: "Meshly", color: "var(--accent)", fill: true, pts: pts.filter(p => p.agent).map(p => [p.t, p.meshly_mem_mb/1024])}],
+    {unit: " GB", max: total/1024, window: 10*60000, legend: $("l-mem"), label: "Memory"});
 }
 $("pause-btn").addEventListener("click", async () => {
   $("pause-btn").disabled = true;
@@ -328,8 +550,9 @@ $("pause-btn").addEventListener("click", async () => {
 $("limits-form").addEventListener("submit", async e => {
   e.preventDefault();
   const cpu = Math.round(parseFloat($("lim-cpu").value)*1000), m = Math.round(parseFloat($("lim-mem").value)*1024);
-  if (!(cpu > 0) || !(m > 0)) { $("lim-err").textContent = "Enter cores and memory greater than zero."; return; }
-  try { await api("/api/local/limits", {method: "POST", body: JSON.stringify({cpu_milli: cpu, mem_mb: m})}); $("lim-err").textContent = ""; limitsDirty = false; }
+  if (!(cpu > 0) || !(m > 0)) { $("lim-err").textContent = "Share more than zero cores and memory."; return; }
+  $("lim-save").disabled = true;
+  try { await api("/api/local/limits", {method: "POST", body: JSON.stringify({cpu_milli: cpu, mem_mb: m})}); $("lim-err").textContent = ""; limitsDirty = false; $("lim-save").textContent = "Saved"; setTimeout(() => $("lim-save").textContent = "Save", 1500); }
   catch (err) { $("lim-err").textContent = "Could not save: " + err.message; }
   refresh();
 });
@@ -340,28 +563,32 @@ async function refreshSetup(rejected) {
   try { st = await api("/api/setup/status"); } catch (e) { return; }
   const card = $("setup-card"), body = $("setup-body"), b = $("setup-btn");
   card.hidden = false; b.hidden = true; setupAction = null;
+  // Before the first install, a missing agent is expected, not an error.
+  if (!st.installed && !rejected) setConn("agent", "", st.busy ? "Installing…" : "Not installed");
+  let ico = "i-share";
   if (!st.supported) {
-    $("setup-title").textContent = "Share this laptop";
-    body.html = `<p class="note">On ${esc(st.platform)}, run <code>agent/install-agent.sh</code> as root to install the agent.</p>`;
+    $("setup-title").textContent = "Share this laptop"; ico = "i-terminal";
+    body.html = `<p>On ${esc(st.platform)}, run <code>agent/install-agent.sh</code> as root to install the agent.</p>`;
   } else if (!st.wsl) {
-    $("setup-title").textContent = "One step before sharing";
-    body.html = `<p class="note" style="color:var(--ink)">Meshly runs shared apps inside WSL (Linux on Windows). Open <strong>PowerShell as administrator</strong>, run the command below, restart the PC, open <strong>Ubuntu</strong> from the Start menu once to finish its setup, then come back here.</p><pre>wsl --install -d Ubuntu</pre>`;
+    $("setup-title").textContent = "One step before sharing"; ico = "i-terminal";
+    body.html = `<p>Meshly runs shared apps inside WSL (Linux on Windows). Open <b>PowerShell as administrator</b>, run the command below, restart the PC, open <b>Ubuntu</b> from the Start menu once to finish its setup, then come back here.</p><pre>wsl --install -d Ubuntu</pre>`;
   } else if (st.busy) {
     $("setup-title").textContent = "Setting up this laptop…";
-    body.html = `<p class="note">Installing in ${esc(st.distro)}. This takes a minute or two the first time.</p>`;
+    body.html = `<p style="display:flex;align-items:center;gap:10px"><span class="spin" aria-hidden="true"></span>Installing in ${esc(st.distro)}. This takes a minute or two the first time.</p>`;
   } else if (!st.installed || rejected) {
-    $("setup-title").textContent = rejected ? "Join Meshly again" : "Share this laptop";
+    $("setup-title").textContent = rejected ? "Join Meshly again" : "Share this laptop"; ico = rejected ? "i-refresh" : "i-share";
     body.html = !st.bundle
-      ? `<p class="note" style="color:var(--ink)"><strong>Unzip first.</strong> Meshly was started from inside the zip, so it cannot find its <code>agent</code> folder. Close Meshly, right-click Meshly.zip → <strong>Extract All…</strong>, then open Meshly.exe from the extracted folder.</p>`
-      : rejected ? `<p class="note" style="color:var(--ink)">Meshly's server no longer knows this laptop (it was removed from the pool, or the server was reset). Join again to keep sharing.</p>`
-      : `<p class="note" style="color:var(--ink)">Meshly installs its agent and the Podman container runtime inside ${esc(st.distro)}, joins this laptop to your account, and starts sharing. You can pause or change limits at any time.</p>`;
+      ? `<p><b>Unzip first.</b> Meshly was started from inside the zip, so it cannot find its <code>agent</code> folder. Close Meshly, right-click Meshly.zip → <b>Extract All…</b>, then open Meshly.exe from the extracted folder.</p>`
+      : rejected ? `<p>Meshly's server no longer knows this laptop (it was removed from the pool, or the server was reset). Join again to keep sharing.</p>`
+      : `<p>Meshly installs its agent and the Podman container runtime inside ${esc(st.distro)}, joins this laptop to your account, and starts sharing. You can pause or change what you share at any time.</p>`;
     if (st.bundle) { b.hidden = false; b.textContent = rejected ? "Join again" : "Share this laptop"; setupAction = "install"; }
   } else {
-    $("setup-title").textContent = "Start sharing";
-    body.html = `<p class="note" style="color:var(--ink)">The agent is installed in ${esc(st.distro)} but not running (WSL may have been shut down).</p>`;
+    $("setup-title").textContent = "Start sharing"; ico = "i-play";
+    body.html = `<p>The agent is installed in ${esc(st.distro)} but not running (WSL may have been shut down).</p>`;
     b.hidden = false; b.textContent = "Start sharing"; setupAction = "start";
   }
-  const log = $("setup-log"); log.hidden = !st.log; log.textContent = st.log || "";
+  $("setup-ico").html = icon(ico);
+  $("setup-log-box").hidden = !st.log; $("setup-log").textContent = st.log || "";
 }
 $("setup-btn").addEventListener("click", async () => {
   if (!setupAction) return;
@@ -376,34 +603,33 @@ async function refreshEarnings(withCharts) {
   const [me, ms] = await Promise.all([api("/api/cp/api/v1/me"), api("/api/cp/api/v1/capacity?mine=1")]);
   const taking = m => m.status === "usable" || m.status === "used";
   const sum = (k, of = ms) => of.reduce((a, m) => a + (m[k] || 0), 0);
-  $("earn-stats").html = `
-    <div class="stat"><b>${credits(me.credits.earned)}</b><span>credits earned</span></div>
-    <div class="stat"><b>${credits(me.credits.balance)}</b><span>credit balance</span></div>
-    <div class="stat"><b>${dur(sum("pool_ms"))}</b><span>in the pool</span></div>
-    <div class="stat"><b>${gb(sum("free_mem_mb"))}</b><span>memory free now, of ${gb(sum("alloc_mem_mb", ms.filter(taking)))} shared</span></div>`;
-  if (!ms.length) { $("earn-laptops").html = `<div class="card"><p class="note" style="margin:0">No laptop is shared from this account yet: go to <strong>This laptop</strong> and press <strong>Share this laptop</strong>.</p></div>`; earnShown = ""; return; }
+  $("earn-stats").html =
+    stat("Credits earned", credits(me.credits.earned)) +
+    stat("Credit balance", credits(me.credits.balance)) +
+    stat("In the pool", dur(sum("pool_ms"))) +
+    stat("Memory free now", gb(sum("free_mem_mb")), `of ${gb(sum("alloc_mem_mb", ms.filter(taking)))} shared`);
+  if (!ms.length) { $("earn-laptops").html = `<div class="card"><div class="empty"><b>Nothing shared yet</b>Go to <b>This laptop</b> and press <b>Share this laptop</b>.</div></div>`; earnShown = ""; return; }
   ms.forEach(m => { m.id = m.machine_id || m.id; m.name = m.machine_name || m.name; m.credits = m.earned; });
   const key = ms.map(m => m.id).join(",");
   if (key !== earnShown) {
-    $("earn-laptops").html = ms.map(m => `<div class="card" id="earn-${esc(m.id)}"><div class="hero"><div><h2 style="margin:0">${esc(m.name)}</h2>
-      <div class="note" style="margin:2px 0 0" data-sub></div></div><div data-status></div></div>
-      <div class="stats" data-stats style="margin:14px 0"></div>
-      <div class="chart"><canvas data-chart></canvas></div><div class="legend" data-legend></div></div>`).join("");
+    $("earn-laptops").html = ms.map(m => `<div class="card" id="earn-${esc(m.id)}">
+      <div class="hero" style="padding-bottom:16px"><div style="min-width:0"><h2 style="display:flex;align-items:center;gap:8px">${esc(m.name)}<span data-here></span></h2><p class="small muted" data-sub></p></div><div data-status></div></div>
+      <div class="stats flat" data-stats></div>
+      <div class="card-b" style="border-top:1px solid var(--border)"><div class="small muted" style="margin-bottom:12px">CPU apps used here · last 24 hours, in cores</div><div class="chart" data-chart></div></div></div>`).join("");
     earnShown = key; withCharts = true;
   }
   for (const m of ms) {
     const card = $("earn-" + m.id); if (!card) continue;
     card.querySelector("[data-status]").html = pill(m.status);
-    card.querySelector("[data-sub]").textContent = `${local && local.machine_id === m.id ? "this laptop · " : ""}last check-in ${ago(m.last_seen)}`;
-    card.querySelector("[data-stats]").html = `
-      <div class="stat"><b>${credits(m.credits)}</b><span>credits</span></div>
-      <div class="stat"><b>${dur(m.pool_ms)}</b><span>in the pool</span></div>
-      <div class="stat"><b>${taking(m) ? gb(m.free_mem_mb) : "—"}</b><span>memory free, of ${gb(m.alloc_mem_mb)} shared</span></div>
-      <div class="stat"><b>${m.apps}</b><span>apps here now</span></div>`;
+    card.querySelector("[data-here]").html = local && local.machine_id === m.id ? `<span class="tag">This laptop</span>` : "";
+    card.querySelector("[data-sub]").textContent = `Last check-in ${ago(m.last_seen)}`;
+    card.querySelector("[data-stats]").html =
+      stat("Credits", credits(m.credits)) + stat("In the pool", dur(m.pool_ms)) +
+      stat("Memory free", taking(m) ? gb(m.free_mem_mb) : "—", `of ${gb(m.alloc_mem_mb)} shared`) + stat("Apps here now", m.apps);
     if (withCharts && m.machine_id) {
       const d = await api(`/api/cp/api/v1/machines/${encodeURIComponent(m.machine_id)}/metrics?minutes=1440`).catch(() => null);
-      if (d) chart(card.querySelector("[data-chart]"), [{label: "CPU Meshly used (cores)", color: "--accent", fill: true, pts: d.apps.map(p => [p.t, p.cpu_milli/1000])}],
-        {unit: "", window: 24*3600000, legend: card.querySelector("[data-legend]"), from: "24 h ago"});
+      if (d) chart(card.querySelector("[data-chart]"), [{label: "Apps", color: "var(--accent)", fill: true, pts: d.apps.map(p => [p.t, p.cpu_milli/1000])}],
+        {unit: "", window: 24*3600000, label: "CPU used by apps"});
     }
   }
 }
@@ -412,7 +638,9 @@ async function refreshEarnings(withCharts) {
 async function loadSettings() {
   const c = await api("/api/config").catch(() => null);
   if (c) { $("set-cp").value = c.coordinator; $("set-piko").value = c.piko_upstream; }
-  $("acc-name").textContent = account ? account.name : ""; $("acc-email").textContent = account ? account.email : "";
+  const name = account ? account.name || "" : "";
+  $("acc-name").textContent = name; $("acc-email").textContent = account ? account.email : "";
+  $("acc-initials").textContent = name.split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join("") || "?";
 }
 async function saveServer(cp, piko, errEl) {
   if (!/^https?:\/\//.test(cp)) throw new Error("The server address must start with https:// or http://");
@@ -426,39 +654,56 @@ $("settings-form").addEventListener("submit", async e => {
   catch (err) { $("set-err").textContent = err.message; }
 });
 
-// ---------- charts: a small line chart on a canvas, colors from the theme
-function chart(canvas, series, opt) {
-  const css = getComputedStyle(document.documentElement), col = v => css.getPropertyValue(v).trim();
-  const dpr = window.devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
-  if (!w || !h) return;
-  canvas.width = w * dpr; canvas.height = h * dpr;
-  const ctx = canvas.getContext("2d"); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, w, h);
-  const R = 6, T = 8, B = 20, t1 = Date.now(), t0 = t1 - opt.window;
-  const top = opt.max > 0 ? opt.max : Math.max(0.1, ...series.flatMap(s => s.pts.map(p => p[1]))) * 1.2;
-  const label = v => (v >= 100 ? Math.round(v) : Math.round(v * 100) / 100) + opt.unit;
-  ctx.font = "11px " + col("--ui");
-  const L = 8 + Math.max(...[0, .5, 1].map(f => ctx.measureText(label(top * f)).width));
-  const x = t => L + (Math.max(t0, Math.min(t1, t)) - t0) / (t1 - t0) * (w - L - R), y = v => T + (1 - Math.min(v, top) / top) * (h - T - B);
-  ctx.fillStyle = col("--muted"); ctx.strokeStyle = col("--line"); ctx.lineWidth = 1;
-  for (const f of [0, .5, 1]) {
-    const yy = Math.round(y(top * f)) + .5; ctx.beginPath(); ctx.moveTo(L, yy); ctx.lineTo(w - R, yy); ctx.stroke();
-    ctx.textAlign = "right"; ctx.textBaseline = "middle"; ctx.fillText(label(top * f), L - 6, yy);
+// ---------- charts: the dashboard's line chart, in plain SVG. Hover to read
+// every series at one moment; the line breaks where readings stopped.
+const CH = 200, CT = 10, CR = 10, CB = 26;
+const steps = [1, 1.2, 1.6, 2, 3, 4, 5, 6, 8, 10];
+const niceCeil = v => { if (!(v > 0)) return 1; const e = 10 ** Math.floor(Math.log10(v)); return (steps.find(s => v / e <= s + 1e-9) ?? 10) * e; };
+const num = v => Math.abs(v) >= 100 ? Math.round(v).toLocaleString() : Math.abs(v) >= 10 ? `${+v.toFixed(1)}` : `${+v.toFixed(2)}`;
+const span = ms => { const m = Math.round(ms / 60000); return m < 60 ? m + " min ago" : Math.round(m / 60) + " h ago"; };
+const nearest = (pts, t) => { let lo = 0, hi = pts.length - 1; while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (pts[mid][0] < t) lo = mid; else hi = mid; } return Math.abs(pts[lo][0] - t) <= Math.abs(pts[hi][0] - t) ? lo : hi; };
+const gapOf = pts => { if (pts.length < 3) return Infinity; const d = pts.slice(1).map((p, i) => p[0] - pts[i][0]).sort((a, b) => a - b); return Math.max(4 * d[d.length >> 1], 20000); };
+const lineKey = (c, dashed) => `<svg width="14" height="4" aria-hidden="true"><line x1="1" x2="13" y1="2" y2="2" stroke="${c}" stroke-width="2" stroke-linecap="round"${dashed ? ' stroke-dasharray="3 3"' : ""}/></svg>`;
+function chart(box, series, opt) {
+  box._args = [series, opt];
+  if (!box._bound) {
+    box._bound = true;
+    box.setAttribute("role", "img");
+    box.addEventListener("pointermove", e => { box._hx = e.clientX - box.getBoundingClientRect().left; draw(box); });
+    box.addEventListener("pointerleave", () => { box._hx = null; draw(box); });
   }
-  ctx.textBaseline = "alphabetic"; ctx.textAlign = "left"; ctx.fillText(opt.from || "10 min ago", L, h - 4); ctx.textAlign = "right"; ctx.fillText("now", w - R, h - 4);
-  for (const s of series) {
-    if (!s.pts.length) continue;
-    const c = col(s.color);
-    ctx.beginPath(); s.pts.forEach((p, i) => i ? ctx.lineTo(x(p[0]), y(p[1])) : ctx.moveTo(x(p[0]), y(p[1])));
-    ctx.strokeStyle = c; ctx.lineWidth = 2; ctx.stroke();
-    if (s.fill && s.pts.length > 1) {
-      ctx.lineTo(x(s.pts[s.pts.length - 1][0]), y(0)); ctx.lineTo(x(s.pts[0][0]), y(0)); ctx.closePath();
-      ctx.globalAlpha = .14; ctx.fillStyle = c; ctx.fill(); ctx.globalAlpha = 1;
-    }
+  draw(box);
+}
+function draw(box) {
+  const [series, opt] = box._args, W = box.clientWidth;
+  if (!W) return;
+  const t1 = Date.now(), t0 = t1 - opt.window, fmt = opt.format || num;
+  const top = opt.max > 0 ? opt.max : niceCeil(Math.max(0, ...series.flatMap(s => s.pts.map(p => p[1]))) * 1.15 || 1);
+  const tick = v => fmt(v) + opt.unit;
+  const L = Math.max(...[0, .5, 1].map(f => String(tick(top * f)).length)) * 6.6 + 12, pw = Math.max(1, W - L - CR), ph = CH - CT - CB;
+  const x = t => L + (Math.max(t0, Math.min(t1, t)) - t0) / (t1 - t0) * pw, y = v => CT + (1 - Math.max(0, Math.min(v, top)) / top) * ph;
+  const drawn = series.map(s => { const pts = s.pts.filter(p => p[0] >= t0 - 60000), gap = gapOf(pts), segs = [];
+    for (const p of pts) { const last = segs[segs.length - 1]; if (last && p[0] - last[last.length - 1][0] <= gap) last.push(p); else segs.push([p]); }
+    return {...s, pts, gap, segs}; });
+  const line = seg => seg.map((p, i) => `${i ? "L" : "M"}${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join("");
+  let g = "";
+  for (const f of [0, .5, 1]) { const yy = Math.round(y(top * f)) + .5; g += `<line x1="${L}" x2="${W - CR}" y1="${yy}" y2="${yy}" stroke="var(${f ? "--chart-grid" : "--chart-axis"})"/><text x="${L - 8}" y="${yy}" dy=".32em" text-anchor="end">${tick(top * f)}</text>`; }
+  g += `<text x="${L}" y="${CH - 6}">${span(opt.window)}</text><text x="${L + pw / 2}" y="${CH - 6}" text-anchor="middle">${span(opt.window / 2)}</text><text x="${W - CR}" y="${CH - 6}" text-anchor="end">Now</text>`;
+  for (const s of drawn) for (const seg of s.segs) if (s.fill && seg.length > 1) g += `<path d="${line(seg)}L${x(seg[seg.length - 1][0]).toFixed(1)},${y(0)}L${x(seg[0][0]).toFixed(1)},${y(0)}Z" fill="${s.color}" fill-opacity=".1"/>`;
+  for (const s of drawn) for (const seg of s.segs) g += seg.length > 1 ? `<path d="${line(seg)}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>` : `<circle cx="${x(seg[0][0])}" cy="${y(seg[0][1])}" r="2" fill="${s.color}"/>`;
+  const ref = drawn.find(s => s.pts.length);
+  let tip = "";
+  if (ref && box._hx != null && box._hx >= L - 4 && box._hx <= W - CR + 4) {
+    const at = ref.pts[nearest(ref.pts, t0 + (box._hx - L) / pw * (t1 - t0))][0], hx = x(at);
+    const rows = drawn.flatMap(s => { if (!s.pts.length) return []; const p = s.pts[nearest(s.pts, at)]; return Math.abs(p[0] - at) <= s.gap ? [{s, v: p[1]}] : []; });
+    g += `<line x1="${hx}" x2="${hx}" y1="${CT}" y2="${CT + ph}" stroke="var(--fg-4)"/>` + rows.map(r => `<circle cx="${hx}" cy="${y(r.v)}" r="4" fill="${r.s.color}" stroke="var(--surface)" stroke-width="2"/>`).join("");
+    const clock = new Date(at).toLocaleTimeString([], opt.window <= 2 * 3600000 ? {hour: "2-digit", minute: "2-digit", second: "2-digit"} : {hour: "2-digit", minute: "2-digit"});
+    tip = `<div class="tip" style="${hx > W - 200 ? `right:${W - hx + 12}px` : `left:${hx + 12}px`}"><div class="t">${clock}</div>` + rows.map(r => `<div>${lineKey(r.s.color)}<b>${fmt(r.v)}${opt.unit}</b><span>${esc(r.s.label)}</span></div>`).join("") + `</div>`;
   }
-  if (opt.legend) opt.legend.html = series.map(s => {
-    const last = s.pts.length ? s.pts[s.pts.length - 1][1] : null;
-    return `<span><i style="background:var(${s.color})"></i>${esc(s.label)}${last == null ? "" : ": " + (Math.round(last * 100) / 100) + opt.unit}</span>`;
-  }).join("") + (series.every(s => !s.pts.length) ? `<span>No readings yet.</span>` : "");
+  box.setAttribute("aria-label", `${opt.label || "Chart"}: ${drawn.map(s => s.pts.length ? `${s.label} ${fmt(s.pts[s.pts.length - 1][1])}${opt.unit} now` : `${s.label}, no readings`).join("; ")}`);
+  box.html = `<svg width="${W}" height="${CH}" aria-hidden="true">${g}</svg>` + (ref ? "" : `<div class="none">No readings yet</div>`) + tip;
+  if (opt.legend) opt.legend.html = drawn.map(s => { const last = s.pts.length ? s.pts[s.pts.length - 1][1] : null;
+    return `<span>${lineKey(s.color, s.dashed)}${esc(s.label)}${last == null ? "" : ` <b>${fmt(last)}${opt.unit}</b>`}</span>`; }).join("");
 }
 
 // ---------- views and refresh
@@ -472,10 +717,10 @@ document.querySelectorAll("nav button").forEach(b => b.addEventListener("click",
   refresh(true);
 }));
 async function refreshServer() {
-  try { await api("/api/cp/api/v1/me"); setConn("cp", true, "connected"); }
+  try { await api("/api/cp/api/v1/me"); setConn("cp", "ok", "Connected"); }
   catch (e) {
-    if (e.status === 401) { setConn("cp", false, "logged out"); showAuth(); return false; }
-    setConn("cp", false, "unreachable");
+    if (e.status === 401) { setConn("cp", "bad", "Logged out"); showAuth(); return false; }
+    setConn("cp", "bad", "Unreachable");
   }
   return true;
 }
@@ -495,7 +740,8 @@ async function start() {
   $("auth").hidden = true; $("shell").hidden = false;
   refresh(true);
 }
-window.addEventListener("resize", () => refresh(true));
+let resizing;
+window.addEventListener("resize", () => { clearTimeout(resizing); resizing = setTimeout(() => document.querySelectorAll(".chart").forEach(c => c._args && draw(c)), 100); });
 setInterval(() => refresh(false), 2000);
 start();
 </script>

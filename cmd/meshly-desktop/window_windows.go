@@ -22,6 +22,7 @@ func openWindow(url string) {
 			Width:  1180,
 			Height: 820,
 			Center: true,
+			IconId: 1, // the Meshly icon in rsrc_windows_amd64.syso (winres/)
 		},
 	})
 	if w == nil {

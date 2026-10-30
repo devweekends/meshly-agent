@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"net"
+	"strconv"
 	"sync"
 	"testing"
 
@@ -36,6 +38,32 @@ func (f *fakeRuntime) Stats(names []string) (map[string]ContainerStat, error) {
 		out[n] = ContainerStat{CPUPct: 50, MemMB: 100}
 	}
 	return out, nil
+}
+
+// A copy's tunnel opens only once its app accepts connections: before that,
+// visitors would meet errors (and during a redeploy the old copy serves them).
+// Once it has answered, it is not asked again while its container runs.
+func TestTunnelWaitsUntilTheAppAnswers(t *testing.T) {
+	a := New(Config{StateDir: t.TempDir()})
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	ln.Close()
+	if a.answers("i-1", port) {
+		t.Fatal("nothing listens yet, but the app counted as answering")
+	}
+	if ln, err = net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(port)); err != nil {
+		t.Skipf("the port was taken meanwhile: %v", err)
+	}
+	if !a.answers("i-1", port) {
+		t.Fatal("the app listens now")
+	}
+	ln.Close()
+	if !a.answers("i-1", port) {
+		t.Fatal("an app that answered was asked again")
+	}
 }
 
 // A start that finished while the reconciler held an old container list used to

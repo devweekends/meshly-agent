@@ -41,6 +41,14 @@ type tunnel struct {
 // renewBefore: a tunnel whose token expires sooner than this is renewed.
 const renewBefore = 4 * time.Minute
 
+// renewDue says a tunnel's token (have, Unix seconds like the JWT's exp)
+// expires within renewBefore and a later one (fresh) is at hand. Compared in
+// milliseconds, every token looked about to expire, and each sync (every
+// 10 s) swapped the tunnel, which drops the requests in flight.
+func renewDue(have, fresh int64, now time.Time) bool {
+	return have < now.Add(renewBefore).Unix() && fresh > have
+}
+
 func (t *tunnel) alive() bool {
 	select {
 	case <-t.done:
@@ -67,7 +75,7 @@ func (ts *Tunnels) Sync(want map[string]int, token string, tokenExp int64) {
 	if ts.m == nil {
 		ts.m = map[string]*tunnel{}
 	}
-	soon := time.Now().Add(renewBefore).UnixMilli()
+	now := time.Now()
 	for ep, tn := range ts.m {
 		port, ok := want[ep]
 		switch {
@@ -79,7 +87,7 @@ func (ts *Tunnels) Sync(want map[string]int, token string, tokenExp int64) {
 			go tn.stop()
 			delete(ts.m, ep)
 			log.Printf("tunnel %s: reopening", ep)
-		case tn.tokenExp < soon && tokenExp > tn.tokenExp && token != "":
+		case renewDue(tn.tokenExp, tokenExp, now) && token != "":
 			// Renew: the new tunnel takes over once connected, then the old closes.
 			old := ts.start(ep, port, token, tokenExp)
 			ts.m[ep] = old

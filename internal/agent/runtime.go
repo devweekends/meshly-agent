@@ -102,11 +102,13 @@ func (p *Podman) Start(s proto.InstanceSpec, hostPort int, lowPriority bool) err
 	}
 	if len(s.Env) > 0 {
 		// A file, not -e KEY=value: values stay off the command line, where any
-		// program on the machine could read them in the process list.
+		// program on the machine could read them in the process list. Podman
+		// copies it into the container when it creates it, so it goes at once.
 		f, err := p.writeEnv(s.ID, s.Env)
 		if err != nil {
 			return fmt.Errorf("environment: %v", err)
 		}
+		defer os.Remove(f)
 		args = append(args, "--env-file", f)
 	}
 	args = append(args, s.Image)

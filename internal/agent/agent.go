@@ -72,6 +72,7 @@ type Agent struct {
 	listFails    int
 	samples      []proto.Sample           // metrics readings not yet delivered
 	usage        map[string]ContainerStat // latest reading per instance
+	answered     map[string]int           // instance -> host port its app answered on (reconciler.go)
 
 	paused    atomic.Bool
 	resume    chan struct{}
@@ -88,6 +89,7 @@ func New(cfg Config) *Agent {
 		starting:  map[string]bool{},
 		startErr:  map[string]string{},
 		evicted:   map[string]string{},
+		answered:  map[string]int{},
 		resume:    make(chan struct{}, 1),
 		kick:      make(chan struct{}, 1),
 		reconcile: make(chan struct{}, 1),

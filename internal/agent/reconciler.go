@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"log"
+	"net"
+	"strconv"
 	"time"
 
 	"fyp/internal/proto"
@@ -56,10 +58,10 @@ func (a *Agent) reconcileOnce() {
 	a.mu.Unlock()
 
 	have := map[string]Container{}
+	var gone []Container // removed at the end, once their tunnels are closed
 	for _, c := range cs {
 		if _, ok := want[c.Instance]; !ok || paused {
-			log.Printf("removing %s: no longer in the desired state", c.Name)
-			a.rt.Remove(c.Name)
+			gone = append(gone, c)
 			continue
 		}
 		have[c.Instance] = c
@@ -82,21 +84,72 @@ func (a *Agent) reconcileOnce() {
 		}
 	}
 
-	// Tunnels: one per primary copy that runs (a standby stays warm without one).
+	// Tunnels: one per primary copy that runs and whose app answers on its port
+	// (a standby stays warm without one). Before the app answers, visitors would
+	// only meet errors, and during a redeploy the old copy still serves them.
 	// Fencing: with no successful sync for syncFence, this machine may have been
 	// declared down and its apps moved, so it serves nothing until the control
 	// plane confirms its work again.
 	a.mu.Lock()
 	fenced := a.lastSyncOK > 0 && time.Since(time.UnixMilli(a.lastSyncOK)) > syncFence
+	for id, port := range a.answered {
+		if c, ok := have[id]; !ok || c.State != "running" || c.HostPort != port {
+			delete(a.answered, id) // stopped or restarted: ask again
+		}
+	}
 	a.mu.Unlock()
 	endpoints := map[string]int{}
+	waiting := false
 	for _, s := range desired.Instances {
 		primary := s.Role == "" || s.Role == proto.RolePrimary
 		if c, ok := have[s.ID]; ok && primary && s.Endpoint != "" && c.State == "running" && c.HostPort > 0 && !paused && !fenced {
-			endpoints[s.Endpoint] = c.HostPort
+			if a.answers(s.ID, c.HostPort) {
+				endpoints[s.Endpoint] = c.HostPort
+			} else {
+				waiting = true
+			}
 		}
 	}
 	a.tun.Sync(endpoints, desired.PikoToken, desired.PikoTokenExp)
+	if waiting {
+		time.AfterFunc(time.Second, func() { signal(a.reconcile) }) // look again in a second, not three
+	}
+
+	// A copy no longer wanted goes after its tunnel closed (just above) and the
+	// requests in flight had a moment to finish: Piko never sends a visitor to
+	// a container that is gone, so a redeploy's old copy stops without an error.
+	if len(gone) > 0 {
+		time.Sleep(drainFor)
+		for _, c := range gone {
+			log.Printf("removing %s: no longer in the desired state", c.Name)
+			a.rt.Remove(c.Name)
+		}
+	}
+}
+
+// drainFor is how long requests in flight get after a copy's tunnel closes.
+const drainFor = 2 * time.Second
+
+// answers reports whether the app in an instance's container accepts
+// connections on its host port yet. Once it has, it is not asked again while
+// the container runs.
+func (a *Agent) answers(id string, port int) bool {
+	a.mu.Lock()
+	ok := a.answered[id] == port
+	a.mu.Unlock()
+	if ok {
+		return true
+	}
+	conn, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(port), 500*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	conn.Close()
+	a.mu.Lock()
+	a.answered[id] = port
+	a.mu.Unlock()
+	log.Printf("%s answers on port %d: its tunnel can open", id, port)
+	return true
 }
 
 // syncFence: no successful sync for this long and the tunnels close.

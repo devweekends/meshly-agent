@@ -4,7 +4,7 @@
 //
 //	ccloud login  --server URL --email you@org.com        save a session (asks for the password)
 //	ccloud join   [--server URL] [--key KEY] [--name N] [--cpu M] [--mem MB]
-//	              KEY is an organization's server key (its admin's Servers page)
+//	              KEY is your server key in an organization (your Servers page)
 //	              or a join key from the dashboard; without --key, the saved
 //	              session promises capacity first. Asks how much CPU and memory
 //	              to share unless --cpu and --mem say.
@@ -210,7 +210,7 @@ func join(args []string) {
 	host, _ := os.Hostname()
 	fs := flag.NewFlagSet("join", flag.ExitOnError)
 	server := fs.String("server", saved.Server, "the platform's address")
-	key := fs.String("key", "", "an organization's server key, or a join key from the dashboard (without it, the saved login promises capacity)")
+	key := fs.String("key", "", "your server key in an organization, or a join key from the dashboard (without it, the saved login promises capacity)")
 	name := fs.String("name", host, "this server's name in the dashboard")
 	cpu := fs.Int("cpu", 0, "CPU to share, in millicores (1000 = one core); asked when not given")
 	mem := fs.Int("mem", 0, "memory to share, in MB; asked when not given")

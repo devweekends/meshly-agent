@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"fyp/internal/proto"
 )
@@ -20,6 +21,7 @@ type Driver interface {
 	List() ([]Container, error)
 	Start(spec proto.InstanceSpec, hostPort int, lowPriority bool) error
 	Logs(name string) string
+	LogsSince(name string, after int64) ([]proto.LogLine, error)
 	Remove(name string)
 	Stats(names []string) (map[string]ContainerStat, error)
 }
@@ -126,6 +128,78 @@ func (p *Podman) Logs(name string) string {
 		out = out[len(out)-16<<10:]
 	}
 	return out
+}
+
+// What one sync carries of a copy's new lines: an app that writes more than this
+// between two syncs loses the oldest of them, never the newest.
+const (
+	logBatchLines = 1000
+	logBatchBytes = 128 << 10
+	logLineBytes  = 4 << 10 // longer lines are cut
+)
+
+// LogsSince returns the lines the container wrote after `after` (Unix ns), oldest
+// first. With after = 0 (a new copy, or the agent restarted) it starts from the
+// container's last lines; the control plane drops any it already has.
+func (p *Podman) LogsSince(name string, after int64) ([]proto.LogLine, error) {
+	args := []string{"logs", "--timestamps", "--tail", strconv.Itoa(logBatchLines)}
+	if after > 0 {
+		args = append(args, "--since", time.Unix(0, after).UTC().Format(time.RFC3339Nano))
+	}
+	out, err := p.run(append(args, name)...)
+	if err != nil {
+		return nil, fmt.Errorf("%s logs: %v: %s", p.Bin, err, lastLines(out, 2))
+	}
+	lines := parseLogLines(out, after)
+	return capLines(lines, after > 0 && strings.Count(out, "\n")+1 >= logBatchLines), nil
+}
+
+// parseLogLines reads `podman logs --timestamps`: each line starts with an RFC
+// 3339 time and a space. A line without one continues the line before it. Lines
+// at or before `after` were sent already (--since includes its own instant).
+func parseLogLines(out string, after int64) []proto.LogLine {
+	var lines []proto.LogLine
+	for _, l := range strings.Split(out, "\n") {
+		ts, text, _ := strings.Cut(l, " ")
+		t, err := time.Parse(time.RFC3339Nano, ts)
+		switch {
+		case err == nil:
+			lines = append(lines, proto.LogLine{At: t.UnixNano(), Text: text})
+		case len(lines) > 0:
+			lines = append(lines, proto.LogLine{At: lines[len(lines)-1].At, Text: l})
+		default:
+			continue
+		}
+		if s := &lines[len(lines)-1].Text; len(*s) > logLineBytes {
+			*s = strings.ToValidUTF8((*s)[:logLineBytes], "") + " …"
+		}
+	}
+	// stdout and stderr are read separately, so their lines can come out of order.
+	sort.SliceStable(lines, func(i, j int) bool { return lines[i].At < lines[j].At })
+	i := 0
+	for i < len(lines) && lines[i].At <= after {
+		i++
+	}
+	return lines[i:]
+}
+
+// capLines keeps the newest lines within logBatchBytes, and says so in a line of
+// its own when older ones were left out (or podman had more than --tail gave).
+func capLines(lines []proto.LogLine, more bool) []proto.LogLine {
+	size, i := 0, len(lines)
+	for i > 0 && size+len(lines[i-1].Text) <= logBatchBytes {
+		i--
+		size += len(lines[i].Text)
+	}
+	if i == 0 && !more {
+		return lines
+	}
+	kept := lines[i:]
+	if len(kept) == 0 {
+		return kept
+	}
+	note := proto.LogLine{At: kept[0].At, Text: "[community cloud] earlier lines were skipped: the app wrote faster than its logs are sent"}
+	return append([]proto.LogLine{note}, kept...)
 }
 
 func (p *Podman) Remove(name string) {

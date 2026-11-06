@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"sync/atomic"
 	"time"
@@ -13,12 +14,8 @@ import (
 )
 
 // Sync client: the only part of the agent that talks to the control plane. One
-// long-polled request at a time: status, metrics and logs in, full desired
+// long-polled request at a time: status, metrics and log lines in, full desired
 // state out.
-
-// logsEvery is how often a running service's recent log lines go along, so its
-// consumer can read them on the web.
-const logsEvery = 30 * time.Second
 
 // syncOnce returns kicked=true if the request was ended early because there is
 // something new to report (the next sync carries it at once).
@@ -33,20 +30,20 @@ func (a *Agent) syncOnce(ctx context.Context, leaving bool) (proto.SyncResponse,
 	offerCPU, offerMem := a.cfg.CPUMilli, a.cfg.MemMB
 	runtimeErr := a.runtimeErr
 	samples := append([]proto.Sample(nil), a.samples...)
-	withLogs := time.Since(a.lastLogs) >= logsEvery
-	kinds := map[string]string{}
-	followed := map[string]bool{} // someone watches these apps' logs: send them every time
-	for _, s := range a.desired.Instances {
-		kinds[s.ID] = s.Kind
-		followed[s.ID] = s.FollowLogs
-	}
-	if withLogs {
-		a.lastLogs = time.Now()
-	}
+	cursor := maps.Clone(a.logCursor)
 	a.mu.Unlock()
+	// Every sync carries each copy's new lines (while someone follows an app's
+	// logs, the watch loop makes that every 2 s). The cursor moves only once an
+	// answer shows they arrived.
+	sentTo := map[string]int64{}
 	for i := range insts {
-		if insts[i].State == proto.StateRunning && kinds[insts[i].ID] == proto.KindService && (withLogs || followed[insts[i].ID]) {
-			insts[i].Output = a.rt.Logs(ContainerName(insts[i].ID))
+		switch insts[i].State {
+		case proto.StateRunning, proto.StateExited, proto.StateFailed:
+			lines, err := a.rt.LogsSince(ContainerName(insts[i].ID), cursor[insts[i].ID])
+			if err == nil && len(lines) > 0 {
+				insts[i].Lines = lines
+				sentTo[insts[i].ID] = lines[len(lines)-1].At
+			}
 		}
 	}
 
@@ -83,6 +80,9 @@ func (a *Agent) syncOnce(ctx context.Context, leaving bool) (proto.SyncResponse,
 	if len(samples) > 0 {
 		a.sentUpTo(samples[len(samples)-1].At)
 	}
+	a.mu.Lock()
+	maps.Copy(a.logCursor, sentTo)
+	a.mu.Unlock()
 	err = json.NewDecoder(resp.Body).Decode(&out)
 	return out, kicked.Load() && err != nil, err
 }

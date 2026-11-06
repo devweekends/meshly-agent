@@ -31,7 +31,10 @@ func (f *fakeRuntime) Start(s proto.InstanceSpec, hostPort int, lowPriority bool
 }
 
 func (f *fakeRuntime) Logs(string) string { return "" }
-func (f *fakeRuntime) Remove(string)      {}
+func (f *fakeRuntime) LogsSince(string, int64) ([]proto.LogLine, error) {
+	return nil, nil
+}
+func (f *fakeRuntime) Remove(string) {}
 func (f *fakeRuntime) Stats(names []string) (map[string]ContainerStat, error) {
 	out := map[string]ContainerStat{}
 	for _, n := range names {

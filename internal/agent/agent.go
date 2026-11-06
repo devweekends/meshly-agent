@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"os"
@@ -66,9 +67,9 @@ type Agent struct {
 	lastSyncOK   int64
 	lastErr      string
 	lastEvict    time.Time
-	lastLogs     time.Time
 	lastHostKick time.Time
-	runtimeErr   string // set while the container runtime keeps failing
+	logCursor    map[string]int64 // per instance: its newest log line the control plane has (Unix ns)
+	runtimeErr   string           // set while the container runtime keeps failing
 	listFails    int
 	samples      []proto.Sample           // metrics readings not yet delivered
 	usage        map[string]ContainerStat // latest reading per instance
@@ -90,6 +91,7 @@ func New(cfg Config) *Agent {
 		startErr:  map[string]string{},
 		evicted:   map[string]string{},
 		answered:  map[string]int{},
+		logCursor: map[string]int64{},
 		resume:    make(chan struct{}, 1),
 		kick:      make(chan struct{}, 1),
 		reconcile: make(chan struct{}, 1),
@@ -172,6 +174,11 @@ func (a *Agent) apply(resp proto.SyncResponse) {
 	a.lastSyncOK, a.lastErr = time.Now().UnixMilli(), ""
 	if changed {
 		a.saveState()
+		wanted := map[string]bool{}
+		for _, s := range resp.Instances {
+			wanted[s.ID] = true
+		}
+		maps.DeleteFunc(a.logCursor, func(id string, _ int64) bool { return !wanted[id] })
 	}
 	a.mu.Unlock()
 	if changed {

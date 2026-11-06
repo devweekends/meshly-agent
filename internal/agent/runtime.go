@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"fyp/internal/proto"
@@ -46,6 +47,17 @@ type Podman struct {
 	Bin     string
 	Machine string
 	EnvDir  string // where each container's --env-file is written (mode 0600)
+
+	mu       sync.Mutex
+	authDir  string // this machine's login for the control plane's registry (builder.go)
+	insecure bool   // that registry speaks plain HTTP (development)
+}
+
+// setRegistry is where the login for the control plane's registry is; "" = none.
+func (p *Podman) setRegistry(authDir string, insecure bool) {
+	p.mu.Lock()
+	p.authDir, p.insecure = authDir, insecure
+	p.mu.Unlock()
 }
 
 func (p *Podman) run(args ...string) (string, error) {
@@ -112,6 +124,19 @@ func (p *Podman) Start(s proto.InstanceSpec, hostPort int, lowPriority bool) err
 		}
 		defer os.Remove(f)
 		args = append(args, "--env-file", f)
+	}
+	p.mu.Lock()
+	auth, insecure := p.authDir, p.insecure
+	p.mu.Unlock()
+	if auth != "" { // apps built from source are pulled with this machine's login
+		if isDocker(p.Bin) {
+			args = append([]string{"--config", auth}, args...)
+		} else {
+			args = append(args, "--authfile", filepath.Join(auth, "auth.json"))
+			if insecure {
+				args = append(args, "--tls-verify=false")
+			}
+		}
 	}
 	args = append(args, s.Image)
 	args = append(args, s.Cmd...)

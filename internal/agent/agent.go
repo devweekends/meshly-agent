@@ -47,6 +47,9 @@ type Config struct {
 	RuntimeBin   string
 	PikoURL      string // Piko's upstream address, where tunnels connect
 	LocalAddr    string // local API for the desktop app
+	// Builder machines (builder.go): Railpack, and the BuildKit it builds on.
+	RailpackBin  string
+	BuildKitHost string // e.g. docker-container://buildkit
 }
 
 type Agent struct {
@@ -57,23 +60,26 @@ type Agent struct {
 	tun  *Tunnels
 	http *http.Client
 
-	mu           sync.Mutex
-	desired      proto.SyncResponse
-	starting     map[string]bool
-	startErr     map[string]string
-	evicted      map[string]string
-	lastSent     string
-	lastSentHost proto.HostReport
-	lastSyncOK   int64
-	lastErr      string
-	lastEvict    time.Time
-	lastHostKick time.Time
-	logCursor    map[string]int64 // per instance: its newest log line the control plane has (Unix ns)
-	runtimeErr   string           // set while the container runtime keeps failing
-	listFails    int
-	samples      []proto.Sample           // metrics readings not yet delivered
-	usage        map[string]ContainerStat // latest reading per instance
-	answered     map[string]int           // instance -> host port its app answered on (reconciler.go)
+	mu            sync.Mutex
+	desired       proto.SyncResponse
+	starting      map[string]bool
+	startErr      map[string]string
+	evicted       map[string]string
+	lastSent      string
+	lastSentHost  proto.HostReport
+	lastSyncOK    int64
+	lastErr       string
+	lastEvict     time.Time
+	lastHostKick  time.Time
+	logCursor     map[string]int64 // per instance: its newest log line the control plane has (Unix ns)
+	runtimeErr    string           // set while the container runtime keeps failing
+	listFails     int
+	samples       []proto.Sample           // metrics readings not yet delivered
+	usage         map[string]ContainerStat // latest reading per instance
+	answered      map[string]int           // instance -> host port its app answered on (reconciler.go)
+	builds        map[string]*buildRun     // builder machines: the builds given (builder.go)
+	registry      string                   // the control plane's registry this machine has a login for
+	lastBuildKick time.Time
 
 	paused    atomic.Bool
 	resume    chan struct{}
@@ -92,6 +98,7 @@ func New(cfg Config) *Agent {
 		evicted:   map[string]string{},
 		answered:  map[string]int{},
 		logCursor: map[string]int64{},
+		builds:    map[string]*buildRun{},
 		resume:    make(chan struct{}, 1),
 		kick:      make(chan struct{}, 1),
 		reconcile: make(chan struct{}, 1),
@@ -180,7 +187,13 @@ func (a *Agent) apply(resp proto.SyncResponse) {
 		}
 		maps.DeleteFunc(a.logCursor, func(id string, _ int64) bool { return !wanted[id] })
 	}
+	a.applyBuilds(resp.Builds)
+	registry := resp.Registry != a.registry
+	a.registry = resp.Registry
 	a.mu.Unlock()
+	if registry {
+		a.loginRegistry(resp.Registry)
+	}
 	if changed {
 		log.Printf("desired state version %d: %d instance(s)", resp.Version, len(resp.Instances))
 	}

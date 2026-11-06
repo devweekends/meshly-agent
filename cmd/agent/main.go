@@ -25,6 +25,12 @@ func main() {
 	flag.StringVar(&c.PikoURL, "piko-url", "http://localhost:8001", "Piko upstream URL, where app tunnels connect")
 	flag.String("piko", "", "ignored: tunnels now use Piko's Go library inside the agent (kept so old scripts still start)")
 	flag.StringVar(&c.LocalAddr, "local", "127.0.0.1:7070", "local API for the desktop app (empty = off)")
+	flag.StringVar(&c.RailpackBin, "railpack", "railpack", "builder machines: the Railpack CLI, for apps without a Dockerfile")
+	buildkit := os.Getenv("BUILDKIT_HOST")
+	if buildkit == "" {
+		buildkit = "docker-container://buildkit"
+	}
+	flag.StringVar(&c.BuildKitHost, "buildkit-host", buildkit, "builder machines: the BuildKit Railpack builds on (env BUILDKIT_HOST)")
 	flag.Parse()
 	log.SetPrefix("[" + c.Name + "] ")
 

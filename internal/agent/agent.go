@@ -270,12 +270,11 @@ func (a *Agent) watchLoop(ctx context.Context) {
 		if hostKick {
 			a.lastHostKick = time.Now()
 		}
-		// Someone is watching an app's logs: send them with every round of this loop.
-		following := false
-		for _, s := range a.desired.Instances {
-			following = following || s.FollowLogs
-		}
-		changed := key != a.lastSent || hostKick || following
+		// Someone watching an app's logs needs no early report: the control plane
+		// then holds each sync for a second only, and every sync carries the new
+		// lines. Ending the held sync every round meant no sync ever finished, and
+		// after syncFence the tunnels closed.
+		changed := key != a.lastSent || hostKick
 		a.mu.Unlock()
 		if changed {
 			signal(a.kick)

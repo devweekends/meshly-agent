@@ -21,6 +21,14 @@ import (
 // something new to report (the next sync carries it at once).
 func (a *Agent) syncOnce(ctx context.Context, leaving bool) (proto.SyncResponse, bool, error) {
 	var out proto.SyncResponse
+	// A kick that came before this report is read is answered by it. Left in the
+	// channel, it ended the request the moment it was sent: on a slow machine,
+	// where asking Podman takes longer than the watch loop's round, no sync
+	// finished, and after syncFence the tunnels closed.
+	select {
+	case <-a.kick:
+	default:
+	}
 	insts := a.report()
 	key := a.reportKey(insts)
 	host := a.host.Last()
@@ -33,8 +41,8 @@ func (a *Agent) syncOnce(ctx context.Context, leaving bool) (proto.SyncResponse,
 	cursor := maps.Clone(a.logCursor)
 	a.mu.Unlock()
 	// Every sync carries each copy's new lines (while someone follows an app's
-	// logs, the watch loop makes that every 2 s). The cursor moves only once an
-	// answer shows they arrived.
+	// logs, the control plane answers each sync within a second). The cursor
+	// moves only once an answer shows they arrived.
 	sentTo := map[string]int64{}
 	for i := range insts {
 		switch insts[i].State {

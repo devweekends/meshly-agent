@@ -8,6 +8,9 @@
 //	              or a join key from the dashboard; without --key, the saved
 //	              session promises capacity first. Asks how much CPU and memory
 //	              to share unless --cpu and --mem say.
+//	ccloud join   --builder --key KEY [--server URL] [--name N]
+//	              a builder, with its key from Admin > Builders: builds apps
+//	              from source with Docker and Railpack, runs no apps
 //	ccloud status                                          what the local agent says
 //	ccloud limits --cpu M --mem MB                         change what is shared
 //	ccloud pause | resume                                  stop / start taking work
@@ -41,6 +44,8 @@ const (
 	stateDir    = "/var/lib/ccloud-agent"
 	localAPI    = "http://127.0.0.1:7070"
 	serviceName = "ccloud-agent"
+	// buildkitImage runs the BuildKit that Railpack builds on, on a builder.
+	buildkitImage = "moby/buildkit:v0.34.1"
 )
 
 type config struct {
@@ -162,6 +167,7 @@ ccloud: join this Linux server to the platform's pool.
 
   ccloud login  --server URL --email you@org.com
   ccloud join   [--server URL] [--key KEY] [--name NAME] [--cpu MILLICORES] [--mem MB]
+  ccloud join   --builder --key KEY [--server URL] [--name NAME]
   ccloud status | limits --cpu M --mem MB | pause | resume | leave | logs
 `
 
@@ -214,6 +220,7 @@ func join(args []string) {
 	name := fs.String("name", host, "this server's name in the dashboard")
 	cpu := fs.Int("cpu", 0, "CPU to share, in millicores (1000 = one core); asked when not given")
 	mem := fs.Int("mem", 0, "memory to share, in MB; asked when not given")
+	builder := fs.Bool("builder", false, "join as a builder, with its key from Admin > Builders: builds apps from source with Docker and Railpack, runs no apps")
 	fs.Parse(args)
 	if os.Geteuid() != 0 {
 		die("join installs a system service: run it with sudo")
@@ -221,13 +228,22 @@ func join(args []string) {
 	if *server == "" {
 		die("join needs --server (or ccloud login first)")
 	}
-	if _, err := exec.LookPath("podman"); err != nil {
-		die("podman is not installed: install it first (apt install podman, or dnf install podman)")
-	}
 	if _, err := exec.LookPath("systemctl"); err != nil {
 		die("this server has no systemd: the agent runs as a systemd service")
 	}
-	*cpu, *mem = askShare(*cpu, *mem)
+	var railpack string
+	if *builder {
+		if *key == "" {
+			die("a builder joins with its key from Admin > Builders")
+		}
+		railpack = builderTools()
+		*cpu, *mem = most() // a builder shares nothing: builds use what the machine has
+	} else {
+		if _, err := exec.LookPath("podman"); err != nil {
+			die("podman is not installed: install it first (apt install podman, or dnf install podman)")
+		}
+		*cpu, *mem = askShare(*cpu, *mem)
+	}
 	c := config{Server: strings.TrimSuffix(*server, "/"), Token: saved.Token}
 	if *key == "" {
 		if c.Token == "" {
@@ -259,14 +275,20 @@ func join(args []string) {
 	if err := os.WriteFile(agentEnv, []byte(env), 0o600); err != nil {
 		die("%v", err)
 	}
+	what, after, service, flags := "shares this server's capacity", "network-online.target", "", ""
+	if *builder {
+		what, after = "builds apps from source (a builder)", "network-online.target docker.service\nRequires=docker.service"
+		service = "Environment=BUILDKIT_HOST=docker-container://buildkit\n"
+		flags = " -runtime docker -railpack " + railpack
+	}
 	unit := `[Unit]
-Description=Community Cloud agent: shares this server's capacity
-After=network-online.target
+Description=Community Cloud agent: ` + what + `
+After=` + after + `
 Wants=network-online.target
 
 [Service]
 EnvironmentFile=` + agentEnv + `
-ExecStart=` + agentBin + ` -cp ${CP} -piko-url ${PIKO_URL} -key ${KEY} -name ${NAME} -cpu ${CPU} -mem ${MEM} -state-dir ` + stateDir + ` -local 127.0.0.1:7070
+` + service + `ExecStart=` + agentBin + ` -cp ${CP} -piko-url ${PIKO_URL} -key ${KEY} -name ${NAME} -cpu ${CPU} -mem ${MEM} -state-dir ` + stateDir + ` -local 127.0.0.1:7070` + flags + `
 Restart=always
 RestartSec=3
 
@@ -292,16 +314,21 @@ WantedBy=multi-user.target
 	fmt.Println("the agent is running but has not synced yet: see ccloud logs")
 }
 
-// askShare asks how much of the server to share, after saying what it has.
-// The most is all but the system's reserve (a tenth of the cores; the larger
-// of 512 MB and a tenth of the memory), as the platform caps it too. Without a
-// terminal (a script), or with --cpu and --mem, nothing is asked.
-func askShare(cpu, mem int) (int, int) {
+// most is the most this server can share: all but the system's reserve (a
+// tenth of the cores; the larger of 512 MB and a tenth of the memory), as the
+// platform caps it too.
+func most() (int, int) {
 	cores, total := runtime.NumCPU()*1000, memTotalMB()
-	maxCPU, maxMem := cores-cores/10, total-max(512, total/10)
+	return cores - cores/10, total - max(512, total/10)
+}
+
+// askShare asks how much of the server to share, after saying what it has.
+// Without a terminal (a script), or with --cpu and --mem, nothing is asked.
+func askShare(cpu, mem int) (int, int) {
+	maxCPU, maxMem := most()
 	if st, err := os.Stdin.Stat(); err == nil && st.Mode()&os.ModeCharDevice != 0 && (cpu == 0 || mem == 0) {
 		fmt.Printf("This server has %d cores and %.1f GB of memory. It can share up to %g cores and %.1f GB; the rest stays for the system.\n",
-			runtime.NumCPU(), float64(total)/1024, float64(maxCPU)/1000, float64(maxMem)/1024)
+			runtime.NumCPU(), float64(memTotalMB())/1024, float64(maxCPU)/1000, float64(maxMem)/1024)
 		in := bufio.NewReader(os.Stdin)
 		if cpu == 0 {
 			cpu = int(ask(in, "CPU cores to share", float64(maxCPU)/1000, 0.25, float64(maxCPU)/1000) * 1000)
@@ -317,6 +344,35 @@ func askShare(cpu, mem int) (int, int) {
 		mem = maxMem
 	}
 	return cpu, mem
+}
+
+// builderTools checks what a builder builds with: Docker, Railpack, and the
+// BuildKit container Railpack builds on, started here when it is missing. It
+// returns Railpack's path.
+func builderTools() string {
+	if _, err := exec.LookPath("docker"); err != nil {
+		die("docker is not installed: a builder builds with Docker (dnf install docker, or apt install docker.io; then systemctl enable --now docker)")
+	}
+	if out, err := exec.Command("docker", "info", "--format", "{{.ServerVersion}}").CombinedOutput(); err != nil {
+		die("docker is not running: %s", strings.TrimSpace(string(out)))
+	}
+	railpack, err := exec.LookPath("railpack")
+	if err != nil {
+		die("railpack is not installed: it builds apps that have no Dockerfile (see https://railpack.com)")
+	}
+	running, err := exec.Command("docker", "inspect", "-f", "{{.State.Running}}", "buildkit").Output()
+	var out []byte
+	switch {
+	case err != nil:
+		fmt.Println("starting BuildKit (" + buildkitImage + ") for Railpack…")
+		out, err = exec.Command("docker", "run", "-d", "--name", "buildkit", "--privileged", "--restart", "unless-stopped", buildkitImage).CombinedOutput()
+	case strings.TrimSpace(string(running)) != "true":
+		out, err = exec.Command("docker", "start", "buildkit").CombinedOutput()
+	}
+	if err != nil {
+		die("start BuildKit: %v: %s", err, out)
+	}
+	return railpack
 }
 
 // ask reads a number from lo to hi; an empty answer takes def.

@@ -115,9 +115,11 @@ func (a *Agent) reconcileOnce() {
 		time.AfterFunc(time.Second, func() { signal(a.reconcile) }) // look again in a second, not three
 	}
 
-	// A copy no longer wanted goes after its tunnel closed (just above) and the
-	// requests in flight had a moment to finish: Piko never sends a visitor to
-	// a container that is gone, so a redeploy's old copy stops without an error.
+	// A copy no longer wanted goes after its tunnel closed (just above: it
+	// serves on until its requests finish, goneDrain at most, then shuts) and
+	// the requests in flight had a moment to finish: Piko never sends a visitor
+	// to a container that is gone, so a redeploy's old copy stops without an
+	// error.
 	if len(gone) > 0 {
 		time.Sleep(drainFor)
 		for _, c := range gone {

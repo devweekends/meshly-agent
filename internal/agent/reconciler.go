@@ -107,7 +107,11 @@ func (a *Agent) reconcileOnce() {
 			targets[s.ID] = healthTarget{id: s.ID, container: c.Name, port: c.HostPort, check: fillHealth(*s.Health)}
 		}
 	}
-	a.observeHealth(targets, time.Now())
+	wanted := map[string]bool{}
+	for _, s := range desired.Instances {
+		wanted[s.ID] = true
+	}
+	a.observeHealth(targets, wanted, time.Now())
 	endpoints := map[string]int{}
 	waiting := false
 	for _, s := range desired.Instances {

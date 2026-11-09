@@ -39,7 +39,7 @@ type healthState struct {
 	since        time.Time // started or restarted: the grace period counts from here
 	status       string    // proto.HealthStarting, Healthy or Unhealthy
 	fails        int       // failed checks in a row that counted
-	lastErr      string    // the last failed check
+	lastErr      string    // the last failed check: kept after it recovers, so its owner sees what happened
 	restarts     int       // restarts for failing checks
 	healthySince time.Time
 	next         time.Time // when to check next
@@ -61,13 +61,15 @@ const (
 func (h *healthState) record(hc proto.HealthCheck, err error, now time.Time) healthAction {
 	h.next = now.Add(time.Duration(hc.IntervalS) * time.Second)
 	if err == nil {
-		h.fails, h.lastErr = 0, ""
+		// lastErr stays: a restart takes seconds, so the failing moment is easy
+		// to miss on the dashboard, and the owner should still see why it restarted.
+		h.fails = 0
 		if h.status != proto.HealthHealthy {
 			h.status, h.healthySince = proto.HealthHealthy, now
 			return healthChanged
 		}
-		if h.restarts > 0 && now.Sub(h.healthySince) >= healthStableFor {
-			h.restarts = 0
+		if now.Sub(h.healthySince) >= healthStableFor {
+			h.restarts, h.lastErr = 0, "" // long healthy: the past is forgotten
 		}
 		return healthNone
 	}
@@ -128,10 +130,14 @@ type healthTarget struct {
 }
 
 // observeHealth is called by the reconciler with the service copies that run
-// and have a check. Copies that are new, or moved to another port (restarted
-// by their runtime), start their checks over; copies that no longer run here
-// are forgotten.
-func (a *Agent) observeHealth(targets map[string]healthTarget, now time.Time) {
+// and have a check (targets), and every copy this machine should run (wanted).
+// Copies that are new, or on another port, start their checks over. A copy is
+// forgotten only once it is no longer wanted: while a restart is under way its
+// container is briefly not running, and the reconciler's container list can be
+// from that moment even after the restart finished. Forgetting it then would
+// reset its restarts, and an app that stays broken would restart forever
+// instead of moving.
+func (a *Agent) observeHealth(targets map[string]healthTarget, wanted map[string]bool, now time.Time) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for id, t := range targets {
@@ -141,7 +147,7 @@ func (a *Agent) observeHealth(targets map[string]healthTarget, now time.Time) {
 	}
 	a.healthTargets = targets
 	for id := range a.health {
-		if _, ok := targets[id]; !ok && !a.restarting[id] {
+		if !wanted[id] {
 			delete(a.health, id)
 		}
 	}

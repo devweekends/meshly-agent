@@ -32,6 +32,9 @@ func TestHealthRules(t *testing.T) {
 	if act := h.record(hc, nil, t0.Add(10*time.Second)); act != healthChanged || h.status != proto.HealthHealthy {
 		t.Fatalf("a pass did not make it healthy: %v %s", act, h.status)
 	}
+	if h.lastErr != "GET /: 500" {
+		t.Fatalf("a pass forgot the last failure (%q): the owner would never see why", h.lastErr)
+	}
 	// After the first pass, failures count even inside the grace period.
 	now := t0.Add(12 * time.Second)
 	for i := 1; i < hc.Failures; i++ {
@@ -63,16 +66,17 @@ func TestHealthRules(t *testing.T) {
 		}
 	}
 
-	// A copy that recovered and stays healthy long enough has its restarts forgotten.
-	h = &healthState{since: t0, status: proto.HealthStarting, restarts: 2}
+	// A copy that recovered and stays healthy long enough has its restarts
+	// and its last failure forgotten.
+	h = &healthState{since: t0, status: proto.HealthStarting, restarts: 2, lastErr: "GET /: 500"}
 	h.record(hc, nil, t0)
 	h.record(hc, nil, t0.Add(healthStableFor-time.Second))
-	if h.restarts != 2 {
-		t.Fatal("restarts forgotten too early")
+	if h.restarts != 2 || h.lastErr == "" {
+		t.Fatal("restarts or the last failure forgotten too early")
 	}
 	h.record(hc, nil, t0.Add(healthStableFor))
-	if h.restarts != 0 {
-		t.Fatalf("still %d restarts after %s healthy", h.restarts, healthStableFor)
+	if h.restarts != 0 || h.lastErr != "" {
+		t.Fatalf("still %d restarts, last failure %q after %s healthy", h.restarts, h.lastErr, healthStableFor)
 	}
 }
 
@@ -190,7 +194,7 @@ func TestUnhealthyCopyIsRestartedThenReportedFailed(t *testing.T) {
 			a.desired = proto.SyncResponse{Instances: []proto.InstanceSpec{spec}}
 			rt.cs = []Container{{Name: ContainerName("i-1"), Instance: "i-1", Kind: proto.KindService, State: "running", HostPort: port}}
 			target := healthTarget{id: "i-1", container: ContainerName("i-1"), port: port, check: fillHealth(hc)}
-			a.observeHealth(map[string]healthTarget{"i-1": target}, time.Now().Add(-time.Hour))
+			a.observeHealth(map[string]healthTarget{"i-1": target}, map[string]bool{"i-1": true}, time.Now().Add(-time.Hour))
 			check := func() { a.checkOnce(context.Background(), target) }
 
 			if a.healthy("i-1") {
@@ -226,5 +230,36 @@ func TestUnhealthyCopyIsRestartedThenReportedFailed(t *testing.T) {
 				t.Fatalf("want the copy reported failed with the reason, got %+v", rep)
 			}
 		})
+	}
+}
+
+// A copy's checks survive the moment its container is not running during a
+// restart (the reconciler may see that moment late); they go only when the
+// copy is no longer wanted. Losing them reset the restarts, so an app that
+// stays broken restarted forever instead of moving.
+func TestHealthStateSurvivesARestart(t *testing.T) {
+	a := New(Config{StateDir: t.TempDir()})
+	target := healthTarget{id: "i-1", container: ContainerName("i-1"), port: 4000, check: fillHealth(proto.HealthCheck{})}
+	now := time.Now()
+	a.observeHealth(map[string]healthTarget{"i-1": target}, map[string]bool{"i-1": true}, now)
+	a.health["i-1"].restarts, a.health["i-1"].lastErr = 2, "GET /: 500"
+
+	// Seen while restarting: not running, still wanted.
+	a.observeHealth(map[string]healthTarget{}, map[string]bool{"i-1": true}, now)
+	a.observeHealth(map[string]healthTarget{"i-1": target}, map[string]bool{"i-1": true}, now)
+	if h := a.health["i-1"]; h == nil || h.restarts != 2 || h.lastErr == "" {
+		t.Fatalf("a restart made the copy's checks start from nothing: %+v", h)
+	}
+	// On another port it is a new container: start over.
+	moved := target
+	moved.port = 4001
+	a.observeHealth(map[string]healthTarget{"i-1": moved}, map[string]bool{"i-1": true}, now)
+	if h := a.health["i-1"]; h.restarts != 0 || h.port != 4001 {
+		t.Fatalf("a new port kept the old checks: %+v", h)
+	}
+	// No longer wanted: forgotten.
+	a.observeHealth(map[string]healthTarget{}, map[string]bool{}, now)
+	if _, ok := a.health["i-1"]; ok {
+		t.Fatal("a copy no longer wanted kept its checks")
 	}
 }

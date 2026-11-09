@@ -11,9 +11,10 @@ import (
 
 // fakeRuntime stands in for Podman: Start records the call and adds a running container.
 type fakeRuntime struct {
-	mu      sync.Mutex
-	cs      []Container
-	started []string
+	mu        sync.Mutex
+	cs        []Container
+	started   []string
+	restarted []string
 }
 
 func (f *fakeRuntime) List() ([]Container, error) {
@@ -35,6 +36,12 @@ func (f *fakeRuntime) LogsSince(string, int64) ([]proto.LogLine, error) {
 	return nil, nil
 }
 func (f *fakeRuntime) Remove(string) {}
+func (f *fakeRuntime) Restart(name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.restarted = append(f.restarted, name)
+	return nil
+}
 func (f *fakeRuntime) Stats(names []string) (map[string]ContainerStat, error) {
 	out := map[string]ContainerStat{}
 	for _, n := range names {

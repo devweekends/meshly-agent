@@ -24,6 +24,7 @@ type Driver interface {
 	Logs(name string) string
 	LogsSince(name string, after int64) ([]proto.LogLine, error)
 	Remove(name string)
+	Restart(name string) error // stop and start again, same container and port
 	Stats(names []string) (map[string]ContainerStat, error)
 }
 
@@ -225,6 +226,15 @@ func capLines(lines []proto.LogLine, more bool) []proto.LogLine {
 	}
 	note := proto.LogLine{At: kept[0].At, Text: "[community cloud] earlier lines were skipped: the app wrote faster than its logs are sent"}
 	return append([]proto.LogLine{note}, kept...)
+}
+
+// Restart stops a container (2 s to finish what it is doing) and starts it
+// again. It keeps its name, its port and its environment.
+func (p *Podman) Restart(name string) error {
+	if out, err := p.run("restart", "-t", "2", name); err != nil {
+		return fmt.Errorf("%s restart: %v: %s", p.Bin, err, lastLines(out, 2))
+	}
+	return nil
 }
 
 func (p *Podman) Remove(name string) {

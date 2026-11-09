@@ -77,6 +77,9 @@ type Agent struct {
 	samples       []proto.Sample           // metrics readings not yet delivered
 	usage         map[string]ContainerStat // latest reading per instance
 	answered      map[string]int           // instance -> host port its app answered on (reconciler.go)
+	health        map[string]*healthState  // per copy with a health check (health.go)
+	healthTargets map[string]healthTarget  // the copies to check, as the reconciler last saw them
+	restarting    map[string]bool          // copies being restarted for failing their checks
 	builds        map[string]*buildRun     // builder machines: the builds given (builder.go)
 	registry      string                   // the control plane's registry this machine has a login for
 	lastBuildKick time.Time
@@ -90,19 +93,21 @@ type Agent struct {
 func New(cfg Config) *Agent {
 	os.MkdirAll(cfg.StateDir, 0o700)
 	return &Agent{
-		cfg:       cfg,
-		http:      &http.Client{},
-		host:      &HostReporter{ReserveMemMB: cfg.ReserveMemMB},
-		starting:  map[string]bool{},
-		startErr:  map[string]string{},
-		evicted:   map[string]string{},
-		answered:  map[string]int{},
-		logCursor: map[string]int64{},
-		builds:    map[string]*buildRun{},
-		resume:    make(chan struct{}, 1),
-		kick:      make(chan struct{}, 1),
-		reconcile: make(chan struct{}, 1),
-		tun:       &Tunnels{URL: cfg.PikoURL},
+		cfg:        cfg,
+		http:       &http.Client{},
+		host:       &HostReporter{ReserveMemMB: cfg.ReserveMemMB},
+		starting:   map[string]bool{},
+		startErr:   map[string]string{},
+		evicted:    map[string]string{},
+		answered:   map[string]int{},
+		health:     map[string]*healthState{},
+		restarting: map[string]bool{},
+		logCursor:  map[string]int64{},
+		builds:     map[string]*buildRun{},
+		resume:     make(chan struct{}, 1),
+		kick:       make(chan struct{}, 1),
+		reconcile:  make(chan struct{}, 1),
+		tun:        &Tunnels{URL: cfg.PikoURL},
 	}
 }
 
@@ -131,6 +136,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	go a.reconcileLoop(ctx)
 	go a.watchLoop(ctx)
 	go a.metricsLoop(ctx)
+	go a.healthLoop(ctx)
 	if a.cfg.LocalAddr != "" {
 		go a.serveLocal()
 	}
@@ -224,9 +230,17 @@ func (a *Agent) report() []proto.InstanceReport {
 			r.State, r.Error = proto.StateEvicted, a.evicted[s.ID]
 		case a.startErr[s.ID] != "":
 			r.State, r.Error = proto.StateFailed, a.startErr[s.ID]
+			r.Health, r.HealthError, r.Restarts = a.healthOf(s.ID) // set when it failed its checks
 		case ok && c.State == "running":
 			r.State = proto.StateRunning
 			r.Tunnel = s.Endpoint != "" && a.tun.Up(s.Endpoint)
+			if s.Health != nil {
+				r.Health, r.HealthError, r.Restarts = a.healthOf(s.ID)
+			}
+		case ok && a.restarting[s.ID]:
+			// Restarted for failing its checks: still this copy, starting over.
+			r.State = proto.StateRunning
+			r.Health, r.HealthError, r.Restarts = a.healthOf(s.ID)
 		case ok && c.State == "exited" && s.Kind == proto.KindJob:
 			code := c.ExitCode
 			r.State, r.ExitCode, r.Output = proto.StateExited, &code, a.rt.Logs(c.Name)

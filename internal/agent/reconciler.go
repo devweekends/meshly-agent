@@ -98,15 +98,31 @@ func (a *Agent) reconcileOnce() {
 		}
 	}
 	a.mu.Unlock()
+	// Copies with a health check (health.go) are checked all the time, standbys
+	// too, and a primary's tunnel is open only while it passes. Without one
+	// (a control plane before health checks) its port is checked once.
+	targets := map[string]healthTarget{}
+	for _, s := range desired.Instances {
+		if c, ok := have[s.ID]; ok && s.Health != nil && s.Kind == proto.KindService && c.State == "running" && c.HostPort > 0 {
+			targets[s.ID] = healthTarget{id: s.ID, container: c.Name, port: c.HostPort, check: fillHealth(*s.Health)}
+		}
+	}
+	a.observeHealth(targets, time.Now())
 	endpoints := map[string]int{}
 	waiting := false
 	for _, s := range desired.Instances {
 		primary := s.Role == "" || s.Role == proto.RolePrimary
 		if c, ok := have[s.ID]; ok && primary && s.Endpoint != "" && c.State == "running" && c.HostPort > 0 && !paused && !fenced {
-			if a.answers(s.ID, c.HostPort) {
-				endpoints[s.Endpoint] = c.HostPort
+			ready := false
+			if s.Health != nil {
+				ready = a.healthy(s.ID)
 			} else {
-				waiting = true
+				ready = a.answers(s.ID, c.HostPort)
+			}
+			if ready {
+				endpoints[s.Endpoint] = c.HostPort
+			} else if s.Health == nil {
+				waiting = true // the health loop signals us itself when a check passes
 			}
 		}
 	}

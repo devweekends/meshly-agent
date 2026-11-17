@@ -31,6 +31,7 @@ func main() {
 		buildkit = "docker-container://buildkit"
 	}
 	flag.StringVar(&c.BuildKitHost, "buildkit-host", buildkit, "builder machines: the BuildKit Railpack builds on (env BUILDKIT_HOST)")
+	flag.IntVar(&c.VPSStoreGB, "vps-store-gb", 200, "the most the VPS store may grow to, in GB, when it is an XFS image (it takes only what its disks use)")
 	flag.Parse()
 	log.SetPrefix("[" + c.Name + "] ")
 

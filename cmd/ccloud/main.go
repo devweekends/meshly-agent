@@ -16,6 +16,8 @@
 //	ccloud pause | resume                                  stop / start taking work
 //	ccloud leave                                           stop and remove the agent service
 //	ccloud logs                                            follow the agent's log
+//	ccloud ssh NAME [COMMAND]                              log in to one of your VPSs (ssh.go)
+//	ccloud ssh config NAME                                 a ~/.ssh/config block for plain ssh
 package main
 
 import (
@@ -156,6 +158,8 @@ func main() {
 		c := exec.Command("journalctl", "-u", serviceName, "-n", "100", "-f")
 		c.Stdout, c.Stderr = os.Stdout, os.Stderr
 		c.Run()
+	case "ssh":
+		sshCmd(args)
 	default:
 		fmt.Println(strings.TrimSpace(usage))
 		os.Exit(2)
@@ -169,6 +173,7 @@ ccloud: join this Linux server to the platform's pool.
   ccloud join   [--server URL] [--key KEY] [--name NAME] [--cpu MILLICORES] [--mem MB]
   ccloud join   --builder --key KEY [--server URL] [--name NAME]
   ccloud status | limits --cpu M --mem MB | pause | resume | leave | logs
+  ccloud ssh NAME [COMMAND] | ssh config NAME          your VPSs (after ccloud login)
 `
 
 func login(args []string) {
@@ -211,6 +216,44 @@ func readLine() string {
 	return strings.TrimSpace(s)
 }
 
+// vpsTools installs xfsprogs when it is missing: VPS disks live in an XFS
+// store that can clone them (decision 0021). Without it the server still
+// joins and runs apps, only no VPSs.
+func vpsTools() {
+	if _, err := exec.LookPath("mkfs.xfs"); err == nil {
+		return
+	}
+	var cmd *exec.Cmd
+	switch {
+	case has("apt-get"):
+		cmd = exec.Command("apt-get", "install", "-y", "xfsprogs")
+		cmd.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive")
+	case has("dnf"):
+		cmd = exec.Command("dnf", "install", "-y", "xfsprogs")
+	case has("yum"):
+		cmd = exec.Command("yum", "install", "-y", "xfsprogs")
+	}
+	if cmd != nil {
+		fmt.Println("installing xfsprogs (for VPS disks)…")
+		if out, err := cmd.CombinedOutput(); err == nil {
+			return
+		} else {
+			fmt.Fprintf(os.Stderr, "%s\n", lastLine(string(out)))
+		}
+	}
+	fmt.Fprintln(os.Stderr, "warning: xfsprogs is not installed, so this server can't host VPSs (apps are fine). Install it and restart the agent: apt install xfsprogs, or dnf install xfsprogs")
+}
+
+func has(bin string) bool {
+	_, err := exec.LookPath(bin)
+	return err == nil
+}
+
+func lastLine(s string) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	return lines[len(lines)-1]
+}
+
 func join(args []string) {
 	saved := loadConfig()
 	host, _ := os.Hostname()
@@ -242,6 +285,7 @@ func join(args []string) {
 		if _, err := exec.LookPath("podman"); err != nil {
 			die("podman is not installed: install it first (apt install podman, or dnf install podman)")
 		}
+		vpsTools()
 		*cpu, *mem = askShare(*cpu, *mem)
 	}
 	c := config{Server: strings.TrimSuffix(*server, "/"), Token: saved.Token}

@@ -1,0 +1,782 @@
+package agent
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"fyp/internal/proto"
+	"fyp/internal/vpsdisk"
+)
+
+// VPS manager (decisions 0020 and 0021): keeps this machine's VPSs. Each is a
+// Podman system container (fyp-vps-<id>) whose root is the VPS's own disk: an
+// ext4 image in the machine's VPS store (vpsdisk), mounted at
+// vps-root/<id>. The disk is one file, so it can be photographed in
+// milliseconds and copied to the control plane (copies.go); a VPS that moves
+// to this machine is restored from its newest copy instead of starting afresh.
+//
+// A VPS is not an app copy, and three rules keep its disk safe:
+//
+//  1. It is removed only when the control plane lists it in vps_remove (its
+//     owner deleted it, or it moved away and its old disk's time is up).
+//     Never because the desired state no longer lists it, never on an error,
+//     never on an unknown state.
+//  2. One the desired state no longer lists is stopped, not removed, and only
+//     after this agent has heard from the control plane: a desired state read
+//     back from state.json after a restart, or cleared on the way out, stops
+//     nothing.
+//  3. Its containers carry fyp.vps labels and not fyp.machine, so the app
+//     reconciler, the owner guard and leave() (which remove app containers)
+//     never see them.
+//
+// While the owner pauses sharing, VPSs are stopped, and started again on
+// resume. When the agent hasn't heard from the control plane for vpsFence,
+// they are paused (frozen), so a VPS the control plane may restart elsewhere
+// never runs twice; they carry on the moment it answers again.
+
+const (
+	vpsLabel        = "fyp.vps"
+	vpsMachineLabel = "fyp.vpsmachine"
+	vpsGenLabel     = "fyp.vpsgen"
+	// vpsRetry: after a VPS failed to be made or started, its machine tries
+	// again this long after (sooner when its owner switches it off and on).
+	vpsRetry = time.Minute
+	// vpsInit keeps the container running and stops at once on podman stop.
+	vpsInit = `trap 'exit 0' TERM INT; while :; do sleep 86400 & wait $!; done`
+	// vpsFence: no word from the control plane for this long and VPSs pause.
+	// Well below the 5 minutes after which a VPS with a copy moves elsewhere.
+	vpsFence = 60 * time.Second
+	// vpsPath is the PATH of a VPS's shells: a disk has no image metadata.
+	vpsPath = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+)
+
+func vpsContainer(id string) string { return "fyp-vps-" + id }
+func vpsNetwork(id string) string   { return "fyp-vpsnet-" + id }
+
+// vpsBox is one VPS container as the runtime lists it.
+type vpsBox struct {
+	Name, State string
+	Generation  int64
+}
+
+// vpsDisk is where a VPS's disk and its photos live.
+type vpsDisk struct {
+	dir   string // in the store
+	img   string // the disk
+	base  string // the photo the newest copy was made from
+	next  string // the photo being sent
+	state string // copy.json: which copy base is
+	ready string // made and seeded, or restored, in full
+	mnt   string // where the disk is mounted: the container's root
+}
+
+type vpsManager struct {
+	bin, machine, dir string // dir: host keys
+	stateDir          string
+	storeGB           int
+	notify            func() // something finished: reconcile and report again
+	hub               *hubClient
+
+	mu        sync.Mutex
+	store     *vpsdisk.Store
+	storeErr  string
+	storeAt   time.Time         // the last try at opening the store
+	have      map[string]vpsBox // the last listing, by VPS id
+	listed    bool              // have is from a listing that worked
+	busy      map[string]string // VPS id -> what is under way (creating, starting, stopping, restarting, removing, copying)
+	errs      map[string]string // the last failure
+	failedAt  map[string]time.Time
+	failPower map[string]string // its power when it failed: switching it off and on tries again at once
+	restarted map[string]int64  // the restart count last acted on
+	signers   map[string]ssh.Signer
+	copied    map[string]time.Time // when each VPS's last copy was tried (copies.go)
+	copyErr   map[string]string
+	noUserns  bool // the runtime can't give containers their own user namespace here
+	noInit    bool // the runtime has no init (catatonit) to put in front
+
+	// mountDisk and unmountDisk are vpsdisk's (tests put stand-ins here).
+	mountDisk   func(img, mnt string) error
+	unmountDisk func(mnt string) error
+}
+
+func newVPSManager(bin, machine, stateDir string, storeGB int, notify func()) *vpsManager {
+	return &vpsManager{bin: bin, machine: machine, dir: filepath.Join(stateDir, "vps"), stateDir: stateDir, storeGB: storeGB, notify: notify,
+		have: map[string]vpsBox{}, busy: map[string]string{}, errs: map[string]string{}, failedAt: map[string]time.Time{},
+		failPower: map[string]string{}, restarted: map[string]int64{}, signers: map[string]ssh.Signer{},
+		copied: map[string]time.Time{}, copyErr: map[string]string{},
+		mountDisk: vpsdisk.MountImage, unmountDisk: vpsdisk.Unmount}
+}
+
+func (m *vpsManager) run(args ...string) (string, error) {
+	out, err := exec.Command(m.bin, args...).CombinedOutput()
+	return strings.TrimSpace(string(out)), err
+}
+
+// --- the store
+
+// ensureStore opens the VPS store (once it works, for good; while it fails,
+// again every minute). A store left frozen by an agent that stopped mid-photo
+// is thawed.
+func (m *vpsManager) ensureStore() *vpsdisk.Store {
+	m.mu.Lock()
+	st := m.store
+	due := st == nil && time.Since(m.storeAt) >= time.Minute
+	if due {
+		m.storeAt = time.Now()
+	}
+	m.mu.Unlock()
+	if st != nil || !due {
+		return st
+	}
+	st, err := vpsdisk.OpenStore(m.stateDir, m.storeGB)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err != nil {
+		if m.storeErr != err.Error() {
+			log.Printf("vps: no VPS store here: %v", err)
+		}
+		m.storeErr = err.Error()
+		return nil
+	}
+	m.store, m.storeErr = st, ""
+	if m.notify != nil {
+		go m.notify() // the next host report says this machine can keep VPSs
+	}
+	log.Printf("vps: VPS disks are kept in %s (%d MB free)", st.Dir, st.FreeMB())
+	entries, _ := os.ReadDir(st.Dir)
+	for _, e := range entries {
+		if e.IsDir() {
+			vpsdisk.Thaw(filepath.Join(m.stateDir, "vps-root", e.Name()))
+		}
+	}
+	return st
+}
+
+func (m *vpsManager) disk(id string) (vpsDisk, bool) {
+	m.mu.Lock()
+	st := m.store
+	m.mu.Unlock()
+	if st == nil {
+		return vpsDisk{}, false
+	}
+	dir := filepath.Join(st.Dir, id)
+	return vpsDisk{dir: dir, img: filepath.Join(dir, "disk.img"), base: filepath.Join(dir, "base.img"), next: filepath.Join(dir, "next.img"),
+		state: filepath.Join(dir, "copy.json"), ready: filepath.Join(dir, "ready"), mnt: filepath.Join(m.stateDir, "vps-root", id)}, true
+}
+
+func exists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
+}
+
+// hostInfo is what the host report says about VPS disks here: whether this
+// machine can keep them, and the room left for new ones (its store's free
+// space, less what the disks it has may still grow into).
+func (m *vpsManager) hostInfo() (ok bool, roomMB int, why string) {
+	m.mu.Lock()
+	st, why := m.store, m.storeErr
+	m.mu.Unlock()
+	if st == nil {
+		if why == "" {
+			why = "the VPS store isn't open yet"
+		}
+		return false, 0, why
+	}
+	room := st.FreeMB()
+	entries, _ := os.ReadDir(st.Dir)
+	for _, e := range entries {
+		img := filepath.Join(st.Dir, e.Name(), "disk.img")
+		if fi, err := os.Stat(img); err == nil {
+			room -= max(0, int(fi.Size()>>20)-vpsdisk.UsedMB(img))
+		}
+	}
+	return true, max(0, room), ""
+}
+
+// list reads this machine's VPS containers.
+func (m *vpsManager) list() (map[string]vpsBox, error) {
+	out, err := m.run("ps", "-a", "--filter", "label="+vpsMachineLabel+"="+m.machine, "--format", "json")
+	if err != nil {
+		return nil, fmt.Errorf("%s ps: %v: %s", m.bin, err, lastLines(out, 2))
+	}
+	var raw []struct {
+		Names  []string
+		State  string
+		Labels map[string]string
+	}
+	if out != "" && out != "null" {
+		if err := json.Unmarshal([]byte(out), &raw); err != nil {
+			return nil, fmt.Errorf("parse ps: %v", err)
+		}
+	}
+	have := map[string]vpsBox{}
+	for _, c := range raw {
+		id := c.Labels[vpsLabel]
+		if id == "" || len(c.Names) == 0 {
+			continue
+		}
+		gen, _ := strconv.ParseInt(c.Labels[vpsGenLabel], 10, 64)
+		have[id] = vpsBox{Name: c.Names[0], State: c.State, Generation: gen}
+	}
+	return have, nil
+}
+
+// hasDisk says whether VPS id has a disk here (made, or being made).
+func (m *vpsManager) hasDisk(id string) bool {
+	d, ok := m.disk(id)
+	return ok && exists(d.dir)
+}
+
+// --- keeping VPSs in step
+
+// reconcile makes this machine's VPSs match what the control plane wants.
+// fresh says the desired state came from the control plane since this agent
+// started (rule 2); fenced, that it hasn't answered for vpsFence. Slow steps
+// run in the background, one per VPS at a time.
+func (m *vpsManager) reconcile(specs []proto.VPSSpec, remove []string, fresh, paused, fenced bool) {
+	if len(specs) > 0 || len(remove) > 0 {
+		m.ensureStore()
+	}
+	have, err := m.list()
+	disks := map[string]bool{}
+	for _, id := range remove {
+		disks[id] = m.hasDisk(id)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err != nil {
+		log.Printf("vps: %v", err)
+		m.listed = false
+		return
+	}
+	m.have, m.listed = have, true
+	wanted := map[string]bool{}
+	for _, id := range remove {
+		wanted[id] = true
+		if _, ok := have[id]; (ok || disks[id]) && m.busy[id] == "" {
+			m.do(id, "removing", func() error { return m.remove(id) })
+		}
+	}
+	for _, s := range specs {
+		wanted[s.ID] = true
+		if m.busy[s.ID] != "" {
+			continue
+		}
+		box, ok := have[s.ID]
+		running := ok && (box.State == "running" || box.State == "paused")
+		on := s.Power == proto.VPSOn && !paused
+		if _, seen := m.restarted[s.ID]; !seen {
+			m.restarted[s.ID] = s.Restart // a reboot asked before this agent started is not repeated
+		}
+		// The owner asked for a reboot, or (after a failure) to try again now.
+		asked := s.Restart > m.restarted[s.ID]
+		switch {
+		case !on && running:
+			m.do(s.ID, "stopping", func() error { return m.stop(s.ID) })
+		case !on:
+			delete(m.errs, s.ID) // switched off: a failure to run it no longer stands
+		case fenced && box.State == "running":
+			m.do(s.ID, "pausing", func() error { return m.pause(s.ID, true) })
+		case fenced:
+		case box.State == "paused":
+			m.do(s.ID, "resuming", func() error { return m.pause(s.ID, false) })
+		case !asked && !m.mayTry(s.ID, s.Power):
+		case !ok:
+			m.restarted[s.ID] = s.Restart
+			s := s
+			m.do(s.ID, "creating", func() error { return m.create(s) })
+		case !running:
+			m.restarted[s.ID] = s.Restart
+			m.do(s.ID, "starting", func() error { return m.start(s.ID) })
+		case asked:
+			m.restarted[s.ID] = s.Restart
+			m.do(s.ID, "restarting", func() error { return m.restart(s.ID) })
+		}
+	}
+	// Not listed at all: stop it, keep its disk (rule 2).
+	for id, box := range have {
+		if !wanted[id] && (box.State == "running" || box.State == "paused") && m.busy[id] == "" && (fresh || paused) {
+			log.Printf("vps: %s is no longer listed for this machine: stopping it, keeping its disk", id)
+			m.do(id, "stopping", func() error { return m.stop(id) })
+		}
+	}
+}
+
+// mayTry says whether a VPS that failed may be tried again now. Call with m.mu held.
+func (m *vpsManager) mayTry(id, power string) bool {
+	if m.errs[id] == "" || m.failPower[id] != power {
+		return true
+	}
+	return time.Since(m.failedAt[id]) >= vpsRetry
+}
+
+// do runs step for VPS id in the background. Call with m.mu held.
+func (m *vpsManager) do(id, what string, step func() error) {
+	m.busy[id] = what
+	go func() {
+		err := step()
+		m.mu.Lock()
+		delete(m.busy, id)
+		if err != nil {
+			log.Printf("vps: %s %s failed: %v", id, what, err)
+			m.errs[id], m.failedAt[id] = what+": "+err.Error(), time.Now()
+		} else {
+			delete(m.errs, id)
+		}
+		m.mu.Unlock()
+		if m.notify != nil {
+			m.notify()
+		}
+	}()
+}
+
+// noteFailPower remembers a failed VPS's power when it fails (see mayTry).
+func (m *vpsManager) noteFailPower(specs []proto.VPSSpec) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, s := range specs {
+		if m.errs[s.ID] != "" && m.failPower[s.ID] == "" {
+			m.failPower[s.ID] = s.Power
+		}
+		if m.errs[s.ID] == "" {
+			delete(m.failPower, s.ID)
+		}
+	}
+}
+
+// --- one VPS
+
+// create makes a VPS here and starts it: its disk (restored from its newest
+// copy when it has one, made from its system's image otherwise), then its
+// container. Two of the container's options depend on the host: a user
+// namespace of its own (root inside is then nobody outside) and an init that
+// reaps orphans; when the runtime says a host can't do one, it is left out
+// from then on.
+func (m *vpsManager) create(s proto.VPSSpec) error {
+	if _, err := m.signer(s); err != nil { // its SSH host key, made once
+		return err
+	}
+	d, ok := m.disk(s.ID)
+	if !ok {
+		m.mu.Lock()
+		why := m.storeErr
+		m.mu.Unlock()
+		return fmt.Errorf("this machine has no VPS store: %s", why)
+	}
+	if !exists(d.ready) {
+		if err := m.makeDisk(s, d); err != nil {
+			return err
+		}
+	}
+	if err := m.mountDisk(d.img, d.mnt); err != nil {
+		return err
+	}
+	name := vpsContainer(s.ID)
+	args := []string{"create", "--name", name, "--hostname", s.Name,
+		"--label", vpsLabel + "=" + s.ID, "--label", vpsMachineLabel + "=" + m.machine,
+		"--label", vpsGenLabel + "=" + strconv.FormatInt(s.Generation, 10),
+		"--cpus", fmt.Sprintf("%.3f", float64(s.CPUMilli)/1000),
+		"--memory", fmt.Sprintf("%dm", s.MemMB), "--memory-swap", fmt.Sprintf("%dm", s.MemMB),
+		"--pids-limit", "4096", "--security-opt", "no-new-privileges",
+		// The owner of the machine comes first, as for apps (runtime.go).
+		"--cpu-shares", "2", "--oom-score-adj", "1000",
+		"-e", vpsPath, "-e", "HOME=/root"}
+	if n := m.network(s.ID); n != "" {
+		args = append(args, "--network", n)
+	}
+	for try := 0; try < 3; try++ {
+		m.mu.Lock()
+		userns, init := !m.noUserns && !isDocker(m.bin), !m.noInit
+		m.mu.Unlock()
+		full := append([]string{}, args...)
+		root := d.mnt
+		if userns {
+			// The disk's files belong to root; an idmapped mount shows them to the
+			// container's own root, which is nobody on the machine.
+			full = append(full, "--userns=auto:size=65536")
+			root += ":idmap"
+		}
+		if init {
+			full = append(full, "--init")
+		}
+		full = append(full, "--rootfs", root, "/bin/sh", "-c", vpsInit)
+		out, err := m.run(full...)
+		if err == nil {
+			break
+		}
+		low := strings.ToLower(out)
+		m.mu.Lock()
+		switch {
+		case userns && (strings.Contains(low, "userns") || strings.Contains(low, "subuid") || strings.Contains(low, "subgid") ||
+			strings.Contains(low, "user namespace") || strings.Contains(low, "newuidmap") || strings.Contains(low, "idmap")):
+			m.noUserns = true
+			log.Printf("vps: no user namespaces for containers here (%s): VPSs run without one", lastLines(out, 1))
+		case init && (strings.Contains(low, "catatonit") || strings.Contains(low, "init binary") || strings.Contains(low, "--init")):
+			m.noInit = true
+			log.Printf("vps: the runtime has no init here (%s): VPSs run without one", lastLines(out, 1))
+		default:
+			m.mu.Unlock()
+			return fmt.Errorf("%s", lastLines(out, 3))
+		}
+		m.mu.Unlock()
+		m.run("rm", "-f", name) // in case the refused try left one behind; it was made here, just now
+	}
+	return m.start(s.ID)
+}
+
+// makeDisk makes a VPS's disk: restored from its newest copy when the control
+// plane has one, otherwise a new ext4 image filled from its system's image.
+// Whatever a half-finished earlier try left is thrown away first: nothing in
+// it was ever the VPS's.
+func (m *vpsManager) makeDisk(s proto.VPSSpec, d vpsDisk) error {
+	m.unmountDisk(d.mnt)
+	os.RemoveAll(d.dir)
+	if err := os.MkdirAll(d.dir, 0o700); err != nil {
+		return err
+	}
+	size := s.DiskMB
+	if size == 0 {
+		size = 10 << 10
+	}
+	how := "made from " + s.Image
+	if s.CopySeq > 0 && s.CopyKey != "" && m.hub != nil {
+		seq, err := m.restore(s, d)
+		if err != nil {
+			return fmt.Errorf("restoring its newest copy: %w", err)
+		}
+		how = fmt.Sprintf("restored from copy %d", seq)
+	} else {
+		if err := vpsdisk.CreateImage(d.img, size); err != nil {
+			return err
+		}
+		if err := m.mountDisk(d.img, d.mnt); err != nil {
+			return err
+		}
+		if err := m.seed(s, d); err != nil {
+			return fmt.Errorf("filling its disk from %s: %w", s.Image, err)
+		}
+	}
+	log.Printf("vps: %s's disk %s (%d MB)", s.Name, how, size)
+	return os.WriteFile(d.ready, []byte(how+"\n"), 0o600)
+}
+
+// seed fills a new disk with the system image's files: podman export, into tar.
+func (m *vpsManager) seed(s proto.VPSSpec, d vpsDisk) error {
+	tmp := "fyp-vpsseed-" + s.ID
+	m.run("rm", "-f", tmp)
+	if out, err := m.run("create", "--name", tmp, s.Image); err != nil {
+		return fmt.Errorf("%s", lastLines(out, 3))
+	}
+	defer m.run("rm", "-f", tmp)
+	export := exec.Command(m.bin, "export", tmp)
+	untar := exec.Command("tar", "-x", "-p", "--numeric-owner", "-f", "-", "-C", d.mnt)
+	pipe, err := export.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	untar.Stdin = pipe
+	var exportErr, untarErr strings.Builder
+	export.Stderr, untar.Stderr = &exportErr, &untarErr
+	if err := untar.Start(); err != nil {
+		return err
+	}
+	if err := export.Run(); err != nil {
+		untar.Wait()
+		return fmt.Errorf("export: %v %s", err, lastLines(exportErr.String(), 2))
+	}
+	if err := untar.Wait(); err != nil {
+		return fmt.Errorf("tar: %v %s", err, lastLines(untarErr.String(), 2))
+	}
+	return nil
+}
+
+// network gives a VPS a network of its own, cut off from the machine's other
+// containers (apps, other people's VPSs). With none to be had, it shares the
+// runtime's default network, as apps do.
+func (m *vpsManager) network(id string) string {
+	name := vpsNetwork(id)
+	if _, err := m.run("network", "inspect", name); err == nil {
+		return name
+	}
+	if !isDocker(m.bin) {
+		if _, err := m.run("network", "create", "--opt", "isolate=true", name); err == nil {
+			return name
+		}
+	}
+	if out, err := m.run("network", "create", name); err != nil {
+		log.Printf("vps: no network of its own for %s (%s): it shares the default one", id, lastLines(out, 1))
+		return ""
+	}
+	return name
+}
+
+// start starts a VPS's container, its disk mounted first (a reboot of the
+// machine unmounts it).
+func (m *vpsManager) start(id string) error {
+	if d, ok := m.disk(id); ok && exists(d.img) {
+		if err := m.mountDisk(d.img, d.mnt); err != nil {
+			return err
+		}
+	}
+	if out, err := m.run("start", vpsContainer(id)); err != nil {
+		return fmt.Errorf("%s", lastLines(out, 3))
+	}
+	return nil
+}
+
+// stop gives the VPS 10 s to finish, then stops it; its files stay.
+func (m *vpsManager) stop(id string) error {
+	m.run("unpause", vpsContainer(id)) // a paused one can't be stopped
+	if out, err := m.run("stop", "-t", "10", vpsContainer(id)); err != nil {
+		return fmt.Errorf("%s", lastLines(out, 3))
+	}
+	return nil
+}
+
+func (m *vpsManager) restart(id string) error {
+	if out, err := m.run("restart", "-t", "10", vpsContainer(id)); err != nil {
+		return fmt.Errorf("%s", lastLines(out, 3))
+	}
+	return nil
+}
+
+// pause freezes (or thaws) a VPS's processes where they are.
+func (m *vpsManager) pause(id string, on bool) error {
+	verb := "unpause"
+	if on {
+		verb = "pause"
+		log.Printf("vps: %s paused: no word from the control plane for %s", id, vpsFence)
+	}
+	if out, err := m.run(verb, vpsContainer(id)); err != nil {
+		return fmt.Errorf("%s", lastLines(out, 2))
+	}
+	return nil
+}
+
+// remove deletes a VPS for good: its container, its disk and photos, its
+// network, its host key. Only for a VPS listed in vps_remove (rule 1).
+func (m *vpsManager) remove(id string) error {
+	m.run("unpause", vpsContainer(id))
+	if out, err := m.run("rm", "-f", "-v", "-t", "5", vpsContainer(id)); err != nil && !strings.Contains(strings.ToLower(out), "no such") {
+		return fmt.Errorf("%s", lastLines(out, 3))
+	}
+	if d, ok := m.disk(id); ok {
+		if err := m.unmountDisk(d.mnt); err != nil {
+			return err
+		}
+		os.RemoveAll(d.dir)
+		os.Remove(d.mnt)
+	}
+	m.run("network", "rm", vpsNetwork(id))
+	os.RemoveAll(filepath.Join(m.dir, id))
+	m.mu.Lock()
+	delete(m.signers, id)
+	delete(m.restarted, id)
+	delete(m.copied, id)
+	delete(m.copyErr, id)
+	m.mu.Unlock()
+	log.Printf("vps: %s removed, disk included", id)
+	return nil
+}
+
+// reports says how each listed VPS is, from the last listing.
+func (m *vpsManager) reports(specs []proto.VPSSpec, remove []string) []proto.VPSReport {
+	gone := map[string]bool{}
+	for _, id := range remove {
+		gone[id] = !m.hasDisk(id)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.listed {
+		return nil // nothing known yet: report nothing rather than something wrong
+	}
+	out := []proto.VPSReport{}
+	for _, s := range specs {
+		r := proto.VPSReport{ID: s.ID, Generation: s.Generation}
+		box, ok := m.have[s.ID]
+		switch busy := m.busy[s.ID]; {
+		case busy == "creating":
+			r.State = proto.VPSCreating
+		case m.errs[s.ID] != "" && busy == "":
+			r.State, r.Error = proto.VPSFailed, m.errs[s.ID]
+		case !ok && busy == "":
+			r.State = proto.VPSCreating // about to be made
+			if s.Power != proto.VPSOn {
+				r.State = proto.VPSStopped // never made, and switched off
+			}
+		case box.State == "running" || box.State == "paused" || busy == "stopping" || busy == "restarting" || busy == "pausing":
+			r.State = proto.VPSRunning
+		default:
+			r.State = proto.VPSStopped
+		}
+		if sg := m.signers[s.ID]; sg != nil {
+			r.HostKey = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sg.PublicKey())))
+		} else if sg, err := m.loadSigner(s.ID); err == nil {
+			m.signers[s.ID] = sg
+			r.HostKey = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sg.PublicKey())))
+		}
+		out = append(out, r)
+	}
+	for _, id := range remove {
+		if _, ok := m.have[id]; !ok && m.busy[id] == "" && gone[id] {
+			out = append(out, proto.VPSReport{ID: id, State: proto.VPSRemoved})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// running says whether a VPS's container runs right now (from the last listing).
+func (m *vpsManager) running(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.have[id].State == "running" && m.busy[id] != "stopping"
+}
+
+// --- SSH host keys: one per VPS, so its fingerprint stays the same wherever
+// it is reached from.
+
+func (m *vpsManager) keyPath(id string) string {
+	return filepath.Join(m.dir, id, "ssh_host_ed25519_key")
+}
+
+// hostKeySeed is a VPS's host key seed, from its copy key: HMAC-SHA256 with
+// a label of its own, so it reveals nothing about the key packs are sealed
+// with.
+func hostKeySeed(copyKey []byte, id string) []byte {
+	h := hmac.New(sha256.New, copyKey)
+	h.Write([]byte("meshly-vps-ssh-host-key:" + id))
+	return h.Sum(nil)
+}
+
+func (m *vpsManager) loadSigner(id string) (ssh.Signer, error) {
+	b, err := os.ReadFile(m.keyPath(id))
+	if err != nil {
+		return nil, err
+	}
+	return ssh.ParsePrivateKey(b)
+}
+
+// signer is the VPS's host key, made the first time it is needed. A VPS with
+// copies gets one made from its copy key, so every machine that keeps it
+// (after a move too) has the same key and ssh doesn't warn that it changed;
+// one without copies gets a random key.
+func (m *vpsManager) signer(s proto.VPSSpec) (ssh.Signer, error) {
+	id := s.ID
+	m.mu.Lock()
+	sg := m.signers[id]
+	m.mu.Unlock()
+	if sg != nil {
+		return sg, nil
+	}
+	if sg, err := m.loadSigner(id); err == nil {
+		m.mu.Lock()
+		m.signers[id] = sg
+		m.mu.Unlock()
+		return sg, nil
+	}
+	var priv ed25519.PrivateKey
+	if k, err := copyKey(s); err == nil {
+		priv = ed25519.NewKeyFromSeed(hostKeySeed(k, id))
+	} else if _, priv, err = ed25519.GenerateKey(rand.Reader); err != nil {
+		return nil, err
+	}
+	block, err := ssh.MarshalPrivateKey(priv, "meshly vps "+id)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(m.keyPath(id)), 0o700); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(m.keyPath(id), pem.EncodeToMemory(block), 0o600); err != nil {
+		return nil, err
+	}
+	sg, err = ssh.NewSignerFromKey(priv)
+	if err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	m.signers[id] = sg
+	m.mu.Unlock()
+	return sg, nil
+}
+
+// --- the agent's side
+
+// vpsFenced says the control plane hasn't answered for vpsFence.
+func (a *Agent) vpsFenced() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.lastSyncOK > 0 && time.Since(time.UnixMilli(a.lastSyncOK)) > vpsFence
+}
+
+// vpsLoop keeps the VPSs in step: every 3 s, and at once when the desired
+// state changes or a step finishes.
+func (a *Agent) vpsLoop(ctx context.Context) {
+	t := time.NewTicker(3 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-a.vpsKick:
+		case <-t.C:
+		}
+		a.mu.Lock()
+		specs := append([]proto.VPSSpec(nil), a.desired.VPS...)
+		remove := append([]string(nil), a.desired.VPSRemove...)
+		fresh := a.vpsFresh
+		a.mu.Unlock()
+		if !isDocker(a.cfg.RuntimeBin) {
+			// Opened before any VPS comes: the control plane gives VPSs only to
+			// machines whose host report says they have a store (and its room).
+			// Builders (Docker) host none: VPSs need Podman.
+			a.vps.ensureStore()
+		}
+		a.vps.reconcile(specs, remove, fresh, a.paused.Load(), a.vpsFenced())
+		a.vps.noteFailPower(specs)
+	}
+}
+
+// vpsReports is what the next sync says about this machine's VPSs.
+func (a *Agent) vpsReports() []proto.VPSReport {
+	if a.vps == nil {
+		return nil
+	}
+	a.mu.Lock()
+	specs, remove := a.desired.VPS, a.desired.VPSRemove
+	a.mu.Unlock()
+	return a.vps.reports(specs, remove)
+}
+
+// vpsSpec is a VPS this machine keeps, by id.
+func (a *Agent) vpsSpec(id string) (proto.VPSSpec, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, s := range a.desired.VPS {
+		if s.ID == id {
+			return s, true
+		}
+	}
+	return proto.VPSSpec{}, false
+}
+
+var errFenced = errors.New("another machine keeps this VPS now")

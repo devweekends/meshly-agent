@@ -1,0 +1,436 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"strconv"
+	"time"
+
+	"fyp/internal/proto"
+	"fyp/internal/vpsdisk"
+)
+
+// Copies of VPS disks (decision 0021). Every CopyEvery seconds, for each VPS
+// that has copies, the agent:
+//
+//  1. photographs its disk (vpsdisk.Photo: freeze, clone, thaw) into next.img;
+//  2. finds the blocks that changed since base.img, the photo the newest copy
+//     was made from (none: the whole disk, a "full" copy);
+//  3. packs them, sealed with the VPS's key, and uploads each pack;
+//  4. records the copy, built on the copy base.img is (base): the control
+//     plane takes it only from the machine that keeps the VPS now, and only
+//     on the newest copy;
+//  5. keeps next.img as the new base.img.
+//
+// If anything fails, next.img is dropped and the next round sends everything
+// that changed since base.img, so no change is ever skipped. A machine that
+// gets a VPS which has copies, and no disk for it, restores the newest copy
+// (restore) and keeps it as base.img.
+
+// hubClient is the agent's side of the control plane's copy endpoints.
+type hubClient struct {
+	base, token string
+	http        *http.Client
+}
+
+var errBase = errors.New("the copy it would build on isn't the newest")
+
+func (h *hubClient) do(ctx context.Context, method, path string, body io.Reader, ctype string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, h.base+path, body)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+h.token)
+	if ctype != "" {
+		req.Header.Set("Content-Type", ctype)
+	}
+	return h.http.Do(req)
+}
+
+// answer reads an answer: fenced and base (409) come back as errFenced and
+// errBase, with the control plane's newest copy.
+func answer(resp *http.Response) (proto.VPSCopyAnswer, error) {
+	defer resp.Body.Close()
+	var a proto.VPSCopyAnswer
+	json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&a)
+	switch {
+	case resp.StatusCode == 200:
+		return a, nil
+	case resp.StatusCode == 409 && a.Error == "fenced":
+		return a, errFenced
+	case resp.StatusCode == 409 && a.Error == "base":
+		return a, errBase
+	}
+	return a, fmt.Errorf("the control plane said %s: %s", resp.Status, a.Error)
+}
+
+func (h *hubClient) putPack(ctx context.Context, id string, gen int64, name string, sealed []byte) (int64, error) {
+	resp, err := h.do(ctx, http.MethodPut, fmt.Sprintf(proto.VPSPackPath, id, name)+"?generation="+strconv.FormatInt(gen, 10),
+		bytes.NewReader(sealed), "application/octet-stream")
+	if err != nil {
+		return 0, err
+	}
+	a, err := answer(resp)
+	return a.PackID, err
+}
+
+func (h *hubClient) commit(ctx context.Context, id string, c proto.VPSCopy) (proto.VPSCopyAnswer, error) {
+	b, _ := json.Marshal(c)
+	resp, err := h.do(ctx, http.MethodPost, fmt.Sprintf(proto.VPSCopiesPath, id), bytes.NewReader(b), "application/json")
+	if err != nil {
+		return proto.VPSCopyAnswer{}, err
+	}
+	return answer(resp)
+}
+
+func (h *hubClient) copyMap(ctx context.Context, id string, gen int64) (proto.VPSCopyMap, error) {
+	var mp proto.VPSCopyMap
+	resp, err := h.do(ctx, http.MethodGet, fmt.Sprintf(proto.VPSCopyPath, id)+"?generation="+strconv.FormatInt(gen, 10), nil, "")
+	if err != nil {
+		return mp, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		_, err := answer(resp)
+		return mp, err
+	}
+	return mp, json.NewDecoder(resp.Body).Decode(&mp)
+}
+
+func (h *hubClient) getPack(ctx context.Context, id string, gen, pack int64) ([]byte, error) {
+	resp, err := h.do(ctx, http.MethodGet, fmt.Sprintf(proto.VPSPackPath, id, strconv.FormatInt(pack, 10))+"?generation="+strconv.FormatInt(gen, 10), nil, "")
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != 200 {
+		_, err := answer(resp)
+		return nil, err
+	}
+	defer resp.Body.Close()
+	return io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+}
+
+// packAAD binds a pack to its VPS: it doesn't open as another VPS's.
+func packAAD(id string) string { return "meshly-vps:" + id }
+
+func copyKey(s proto.VPSSpec) ([]byte, error) {
+	k, err := base64.StdEncoding.DecodeString(s.CopyKey)
+	if err != nil || len(k) != 32 {
+		return nil, errors.New("its copy key isn't 32 bytes of base64")
+	}
+	return k, nil
+}
+
+// copyState is which copy base.img is (copy.json).
+type copyState struct {
+	Generation int64 `json:"generation"`
+	Seq        int64 `json:"seq"`
+}
+
+func loadCopyState(path string) (copyState, bool) {
+	var st copyState
+	b, err := os.ReadFile(path)
+	if err != nil || json.Unmarshal(b, &st) != nil {
+		return st, false
+	}
+	return st, true
+}
+
+func saveCopyState(path string, st copyState) error {
+	b, _ := json.Marshal(st)
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// resetBase forgets base.img: the next copy is a full one, built on seq.
+func resetBase(d vpsDisk, gen, seq int64) {
+	os.Remove(d.base)
+	saveCopyState(d.state, copyState{Generation: gen, Seq: seq})
+}
+
+// takeCopy sends one copy of a VPS's disk.
+func (m *vpsManager) takeCopy(ctx context.Context, s proto.VPSSpec, d vpsDisk) error {
+	key, err := copyKey(s)
+	if err != nil {
+		return err
+	}
+	base := s.CopySeq
+	var prev []vpsdisk.Extent
+	if st, ok := loadCopyState(d.state); ok && st.Generation == s.Generation {
+		base = st.Seq // the spec's CopySeq may lag behind the copies this machine sent
+		if exists(d.base) {
+			if prev, err = vpsdisk.Extents(d.base); err != nil {
+				prev = nil
+			}
+		}
+	}
+	full := prev == nil
+	os.Remove(d.next)
+	if err := vpsdisk.Photo(d.img, d.mnt, d.next); err != nil {
+		return err
+	}
+	defer os.Remove(d.next) // unless it became base.img
+	next, err := vpsdisk.Extents(d.next)
+	if err != nil {
+		return err
+	}
+	fi, err := os.Stat(d.next)
+	if err != nil {
+		return err
+	}
+	blocks := vpsdisk.Changed(prev, next, fi.Size())
+	if !full && len(blocks) > 0 {
+		// A block can move on disk and keep its bytes (rewritten with the same
+		// data): only what really differs from base.img is sent.
+		if blocks, err = reallyChanged(d.base, d.next, blocks); err != nil {
+			return err
+		}
+	}
+	if !full && len(blocks) == 0 {
+		a, err := m.hub.commit(ctx, s.ID, proto.VPSCopy{Generation: s.Generation, Seq: base, Base: base, Unchanged: true})
+		if errors.Is(err, errBase) {
+			resetBase(d, s.Generation, a.CopySeq)
+		}
+		return err
+	}
+	f, err := os.Open(d.next)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	seq := base + 1
+	var packs []proto.VPSPackRef
+	var zeros []int64
+	var group []int64
+	var data [][]byte
+	sent := 0
+	flush := func() error {
+		if len(group) == 0 {
+			return nil
+		}
+		sealed, err := vpsdisk.SealPack(key, packAAD(s.ID), data)
+		if err != nil {
+			return err
+		}
+		id, err := m.hub.putPack(ctx, s.ID, s.Generation, fmt.Sprintf("%d-%d", seq, len(packs)), sealed)
+		if err != nil {
+			return err
+		}
+		sent += len(sealed)
+		packs = append(packs, proto.VPSPackRef{Pack: id, Blocks: group})
+		group, data = nil, nil
+		return nil
+	}
+	for _, b := range blocks {
+		buf := make([]byte, vpsdisk.BlockSize)
+		if _, err := f.ReadAt(buf, b*vpsdisk.BlockSize); err != nil && !errors.Is(err, io.EOF) {
+			return err
+		}
+		if vpsdisk.IsZero(buf) {
+			zeros = append(zeros, b)
+			continue
+		}
+		group, data = append(group, b), append(data, buf)
+		if len(group) == vpsdisk.PackBlocks {
+			if err := flush(); err != nil {
+				return err
+			}
+		}
+	}
+	if err := flush(); err != nil {
+		return err
+	}
+	a, err := m.hub.commit(ctx, s.ID, proto.VPSCopy{Generation: s.Generation, Seq: seq, Base: base, Full: full, Packs: packs, Zeros: zeros})
+	if errors.Is(err, errBase) {
+		resetBase(d, s.Generation, a.CopySeq)
+	}
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(d.next, d.base); err != nil {
+		resetBase(d, s.Generation, seq)
+		return err
+	}
+	if err := saveCopyState(d.state, copyState{Generation: s.Generation, Seq: seq}); err != nil {
+		return err
+	}
+	if full || sent > 8<<20 {
+		kind := "copy"
+		if full {
+			kind = "full copy"
+		}
+		log.Printf("vps %s: %s %d sent: %d blocks, %d KB sealed", s.Name, kind, seq, len(blocks), sent>>10)
+	}
+	return nil
+}
+
+// reallyChanged keeps the blocks whose bytes differ between two photos.
+func reallyChanged(basePath, nextPath string, blocks []int64) ([]int64, error) {
+	a, err := os.Open(basePath)
+	if err != nil {
+		return nil, err
+	}
+	defer a.Close()
+	b, err := os.Open(nextPath)
+	if err != nil {
+		return nil, err
+	}
+	defer b.Close()
+	x, y := make([]byte, vpsdisk.BlockSize), make([]byte, vpsdisk.BlockSize)
+	var out []int64
+	for _, blk := range blocks {
+		clear(x)
+		clear(y)
+		if _, err := a.ReadAt(x, blk*vpsdisk.BlockSize); err != nil && !errors.Is(err, io.EOF) {
+			return nil, err
+		}
+		if _, err := b.ReadAt(y, blk*vpsdisk.BlockSize); err != nil && !errors.Is(err, io.EOF) {
+			return nil, err
+		}
+		if !bytes.Equal(x, y) {
+			out = append(out, blk)
+		}
+	}
+	return out, nil
+}
+
+// restore makes a VPS's disk from its newest copy, and keeps that as the base
+// the next copies build on. It returns the copy it restored.
+func (m *vpsManager) restore(s proto.VPSSpec, d vpsDisk) (int64, error) {
+	key, err := copyKey(s)
+	if err != nil {
+		return 0, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Hour)
+	defer cancel()
+	mp, err := m.hub.copyMap(ctx, s.ID, s.Generation)
+	if err != nil {
+		return 0, err
+	}
+	f, err := os.OpenFile(d.img, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	if err := f.Truncate(int64(mp.DiskMB) << 20); err != nil {
+		return 0, err
+	}
+	start, bytes := time.Now(), 0
+	for _, p := range mp.Packs {
+		sealed, err := m.hub.getPack(ctx, s.ID, s.Generation, p.Pack)
+		if err != nil {
+			return 0, err
+		}
+		bytes += len(sealed)
+		plain, err := vpsdisk.OpenPack(key, packAAD(s.ID), sealed)
+		if err != nil {
+			return 0, fmt.Errorf("pack %d: %w", p.Pack, err)
+		}
+		for i, b := range p.Blocks {
+			pos := i
+			if p.Pos != nil {
+				pos = int(p.Pos[i])
+			}
+			off := pos * vpsdisk.BlockSize
+			if off+vpsdisk.BlockSize > len(plain) {
+				return 0, fmt.Errorf("pack %d is shorter than its blocks", p.Pack)
+			}
+			if _, err := f.WriteAt(plain[off:off+vpsdisk.BlockSize], b*vpsdisk.BlockSize); err != nil {
+				return 0, err
+			}
+		}
+	}
+	if err := f.Sync(); err != nil {
+		return 0, err
+	}
+	f.Close()
+	if err := vpsdisk.Clone(d.img, d.base); err != nil {
+		return 0, err
+	}
+	if err := saveCopyState(d.state, copyState{Generation: s.Generation, Seq: mp.Seq}); err != nil {
+		return 0, err
+	}
+	log.Printf("vps %s: copy %d restored: %d packs, %d KB in %s", s.Name, mp.Seq, len(mp.Packs), bytes>>10, time.Since(start).Round(time.Second))
+	return mp.Seq, nil
+}
+
+// copyIfDue sends a copy of a VPS when its time has come.
+func (m *vpsManager) copyIfDue(ctx context.Context, s proto.VPSSpec) {
+	if s.CopyEvery <= 0 || s.CopyKey == "" || m.hub == nil {
+		return
+	}
+	d, ok := m.disk(s.ID)
+	if !ok || !exists(d.ready) {
+		return
+	}
+	m.mu.Lock()
+	due := time.Since(m.copied[s.ID]) >= time.Duration(s.CopyEvery)*time.Second && m.busy[s.ID] == ""
+	if due {
+		m.copied[s.ID] = time.Now()
+	}
+	m.mu.Unlock()
+	if !due {
+		return
+	}
+	err := m.takeCopy(ctx, s, d)
+	msg := ""
+	if err != nil {
+		msg = err.Error()
+	}
+	m.mu.Lock()
+	changed := m.copyErr[s.ID] != msg
+	m.copyErr[s.ID] = msg
+	m.mu.Unlock()
+	switch {
+	case errors.Is(err, errFenced):
+		// Another machine keeps it now: this one stops it, and keeps its disk
+		// until the control plane says to remove it.
+		log.Printf("vps %s: another machine keeps it now: stopping it here", s.Name)
+		m.stop(s.ID)
+	case err != nil && changed:
+		log.Printf("vps %s: copy failed (tried again in %ds): %v", s.Name, s.CopyEvery, err)
+	case err == nil && changed:
+		log.Printf("vps %s: copies work again", s.Name)
+	}
+}
+
+// copyLoop sends VPSs' copies, one VPS at a time, while the control plane
+// can be reached and the owner shares.
+func (a *Agent) copyLoop(ctx context.Context) {
+	t := time.NewTicker(5 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		if a.paused.Load() || a.vpsFenced() {
+			continue
+		}
+		a.mu.Lock()
+		specs := append([]proto.VPSSpec(nil), a.desired.VPS...)
+		fresh := a.vpsFresh
+		a.mu.Unlock()
+		if !fresh {
+			continue
+		}
+		for _, s := range specs {
+			if ctx.Err() != nil {
+				return
+			}
+			a.vps.copyIfDue(ctx, s)
+		}
+	}
+}

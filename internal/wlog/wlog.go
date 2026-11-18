@@ -429,6 +429,30 @@ func (l *Log) Reset(after uint64) error {
 	return l.newSegment()
 }
 
+// Sync makes the whole log durable (a clean stop: then it can be trusted
+// after a restart of the computer too).
+func (l *Log) Sync() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, s := range l.segs {
+		f, err := os.OpenFile(s.path, os.O_RDWR, 0)
+		if err != nil {
+			return err
+		}
+		err = f.Sync()
+		f.Close()
+		if err != nil {
+			return err
+		}
+	}
+	d, err := os.Open(l.dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}
+
 // Close closes the log's file.
 func (l *Log) Close() error {
 	l.mu.Lock()

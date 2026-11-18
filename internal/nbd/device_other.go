@@ -31,3 +31,5 @@ func Attach(Backend, int64, Options) (*Device, error)        { return nil, errNo
 func Reattach(int, Backend, int64, Options) (*Device, error) { return nil, errNotLinux }
 func FindDevice(string) (int, error)                         { return -1, errNotLinux }
 func SetIOFlusher() error                                    { return errNotLinux }
+func Available() error                                       { return errNotLinux }
+func Release(int) error                                      { return errNotLinux }

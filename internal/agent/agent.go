@@ -54,6 +54,9 @@ type Config struct {
 	// VPSStoreGB is the most the VPS store may grow to when it is an XFS
 	// image (vpsdisk.OpenStore); it takes only what its disks use.
 	VPSStoreGB int
+	// VPSWriteLog serves VPS disks through NBD, every write logged and sent
+	// to the hub within seconds (decision 0022), where the machine can.
+	VPSWriteLog bool
 }
 
 type Agent struct {
@@ -141,6 +144,10 @@ func (a *Agent) Run(ctx context.Context) error {
 		signal(a.kick) // report the change at once
 	})
 	a.vps.hub = &hubClient{base: strings.TrimSuffix(a.cfg.CP, "/"), token: a.id.Token, http: &http.Client{Timeout: 10 * time.Minute}}
+	a.vps.writeLog = a.cfg.VPSWriteLog
+	// Stopping, the agent leaves VPS disks' devices to the next one: the
+	// kernel holds their I/O until it takes them over.
+	defer a.vps.stopServers()
 	a.loadState()
 	a.host.Read()
 	time.Sleep(time.Second)
@@ -157,6 +164,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	go a.healthLoop(ctx)
 	go a.vpsLoop(ctx)
 	go a.copyLoop(ctx)
+	go a.logLoop(ctx)
 	go a.tunnelLoop(ctx)
 	if a.cfg.LocalAddr != "" {
 		go a.serveLocal()
@@ -325,7 +333,21 @@ const hostKickEvery = 10 * time.Second
 // reportKey is what the watch loop compares with the last sync, to end the
 // held sync early when something worth reporting changed.
 func (a *Agent) reportKey(insts []proto.InstanceReport) string {
-	vps := a.vpsReports()
+	return reportKeyOf(insts, a.vpsReports(), a)
+}
+
+// reportKeyOf leaves out the VPS figures that move all the time (how far
+// behind its disk is): they go with every sync, at most -hold apart, and a
+// sync cut short each time one moved would never finish, until the VPSs
+// paused for want of word from the control plane. A change of disk mode or
+// of slowing still counts.
+func reportKeyOf(insts []proto.InstanceReport, vps []proto.VPSReport, a *Agent) string {
+	steady := make([]proto.VPSReport, len(vps))
+	for i, r := range vps {
+		r.LagMS, r.BacklogBytes, r.UploadBps = 0, 0, 0
+		steady[i] = r
+	}
+	vps = steady
 	a.mu.Lock()
 	runtimeErr := a.runtimeErr
 	a.mu.Unlock()

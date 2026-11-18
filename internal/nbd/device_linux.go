@@ -245,6 +245,28 @@ func connect(index int, b Backend, size int64, opts Options, reconfigure bool) (
 	return d, nil
 }
 
+// Release lets a device go that no server of this process serves (an
+// operator's last resort for a VPS disk whose agent is gone for good): the
+// kernel fails its pending I/O and removes it. Whatever is mounted on it
+// gets I/O errors.
+func Release(index int) error {
+	fam, err := family()
+	if err != nil {
+		return err
+	}
+	return disconnect(fam, index)
+}
+
+// Available says whether this machine can make devices (root, the nbd
+// module, loaded if need be), or why not.
+func Available() error {
+	if os.Geteuid() != 0 {
+		return errors.New("nbd: needs root")
+	}
+	_, err := family()
+	return err
+}
+
 // FindDevice returns the set-up device whose backend identifier is id, or
 // -1. Its server may be alive or gone (the kernel holding its I/O for a
 // Reattach): the backend file exists as long as the device is set up.

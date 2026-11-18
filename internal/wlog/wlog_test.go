@@ -267,6 +267,42 @@ func TestReset(t *testing.T) {
 	l2.Close()
 }
 
+// A sealed batch opens only with its key and in its place.
+func TestSeal(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, 32)
+	plain := bytes.Repeat([]byte("batch "), 1000)
+	sealed, err := SealBatch(key, AAD("v-1", 11, 20), plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sealed) > len(plain)/4 {
+		t.Fatalf("not compressed: %d bytes from %d", len(sealed), len(plain))
+	}
+	got, err := OpenBatch(key, AAD("v-1", 11, 20), sealed, 1<<20)
+	if err != nil || !bytes.Equal(got, plain) {
+		t.Fatalf("open: %v", err)
+	}
+	for name, try := range map[string]func() error{
+		"another place": func() error { _, err := OpenBatch(key, AAD("v-1", 21, 30), sealed, 1<<20); return err },
+		"another VPS":   func() error { _, err := OpenBatch(key, AAD("v-2", 11, 20), sealed, 1<<20); return err },
+		"another key": func() error {
+			_, err := OpenBatch(bytes.Repeat([]byte{8}, 32), AAD("v-1", 11, 20), sealed, 1<<20)
+			return err
+		},
+		"too large": func() error { _, err := OpenBatch(key, AAD("v-1", 11, 20), sealed, 100); return err },
+		"changed a byte": func() error {
+			s := append([]byte(nil), sealed...)
+			s[len(s)-1] ^= 1
+			_, err := OpenBatch(key, AAD("v-1", 11, 20), s, 1<<20)
+			return err
+		},
+	} {
+		if try() == nil {
+			t.Fatalf("%s: opened", name)
+		}
+	}
+}
+
 // A batch that doesn't fit the disk or is malformed is refused.
 func FuzzDecodeBatch(f *testing.F) {
 	b, _ := Coalesce([]Record{{Seq: 1, Kind: KindWrite, Off: 0, N: BlockSize, Data: make([]byte, BlockSize)},

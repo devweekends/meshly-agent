@@ -7,7 +7,9 @@
 //   - Settings: the account, and Meshly's server addresses.
 //
 // The app is only a front end: the agent enforces every limit, so closing the
-// app changes nothing about what the laptop shares. Consumers use the web app.
+// app changes nothing about what the laptop shares. On Windows it also keeps
+// Ubuntu running while the agent runs, and that outlives the window too
+// (keepAwake in setup_windows.go). Consumers use the web app.
 package main
 
 import (

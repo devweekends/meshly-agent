@@ -3,17 +3,42 @@
 set -euo pipefail
 . /opt/meshly/agent.env
 PIDFILE=/var/lib/meshly-agent/agent.pid
-if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+LOCAL=127.0.0.1:7070 # where Meshly's window reaches the agent
+PID=$(cat "$PIDFILE" 2>/dev/null || true)
+# The PID file outlives the agent when Ubuntu stops, and after a restart its
+# number may belong to another program: only a process running the agent counts.
+agent_alive() { [ -n "$PID" ] && tr '\0' ' ' 2>/dev/null < "/proc/$PID/cmdline" | grep -q '^/opt/meshly/agent '; }
+if agent_alive; then
   echo "The agent is already running."
   exit 0
 fi
+# Another program on the window's address would answer in the agent's place, and
+# the window would show that program's state instead (an old agent's "unknown
+# machine token", so "Join again" forever).
+HOLD=$(command -v ss >/dev/null && ss -Hltnp "sport = :${LOCAL##*:}" | grep -o 'users:(("[^"]*",pid=[0-9]*' | head -1 || true)
+if [ -n "$HOLD" ]; then
+  HOLDER=$(echo "$HOLD" | cut -d'"' -f2)
+  PID=${HOLD##*pid=}
+  if agent_alive; then # the agent itself, and only its PID file was lost
+    echo "$PID" > "$PIDFILE"
+    echo "The agent is already running."
+    exit 0
+  fi
+  echo "Another program ($HOLDER) is using $LOCAL, the address Meshly's window uses to reach its agent, so the agent was not started."
+  if [ "$HOLDER" = ccloud-agent ]; then
+    echo "It is an older Community Cloud agent, installed with 'ccloud join'. Turn it off by running this in PowerShell, then try again in Meshly:"
+    echo "  wsl -d ${WSL_DISTRO_NAME:-Ubuntu} -u root -- systemctl disable --now ccloud-agent"
+  fi
+  exit 1
+fi
 NAME=${NAME:-$(hostname)}
 setsid /opt/meshly/agent -cp "$CP" -piko-url "$PIKO" -key "$KEY" -name "$NAME" \
-  -cpu "${CPU:-2000}" -mem "${MEM:-2048}" -state-dir /var/lib/meshly-agent -local 127.0.0.1:7070 \
+  -cpu "${CPU:-2000}" -mem "${MEM:-2048}" -state-dir /var/lib/meshly-agent -local "$LOCAL" \
   >> /var/log/meshly-agent.log 2>&1 < /dev/null &
-echo $! > "$PIDFILE"
+PID=$!
+echo "$PID" > "$PIDFILE"
 sleep 3
-if kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+if agent_alive; then
   echo "The agent is running as $NAME (log: /var/log/meshly-agent.log)."
 else
   echo "The agent stopped right away:"

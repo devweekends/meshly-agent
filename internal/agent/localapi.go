@@ -90,6 +90,10 @@ func (a *Agent) localStatus() proto.LocalStatus {
 	for _, r := range a.report() {
 		reports[r.ID] = r.State
 	}
+	vpsStates := map[string]string{}
+	for _, r := range a.vpsReports() {
+		vpsStates[r.ID] = r.State
+	}
 	host := a.host.Last()
 	cores := float64(runtime.NumCPU())
 	maxCPU, maxMem := a.host.MaxOffer()
@@ -113,6 +117,14 @@ func (a *Agent) localStatus() proto.LocalStatus {
 			CPUMilli: s.CPUMilli, MemMB: s.MemMB, CPUPct: u.CPUPct / cores, MemUsed: u.MemMB})
 		st.MeshlyCPUPct += u.CPUPct / cores
 		st.MeshlyMemMB += u.MemMB
+	}
+	// VPSs kept here, with the room they hold (vps.go).
+	for _, s := range a.desired.VPS {
+		state := vpsStates[s.ID]
+		if state == "" {
+			state = proto.VPSCreating
+		}
+		st.Instances = append(st.Instances, proto.LocalInstance{ID: s.ID, Kind: "vps", State: state, CPUMilli: s.CPUMilli, MemMB: s.MemMB})
 	}
 	return st
 }

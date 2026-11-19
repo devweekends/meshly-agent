@@ -13,6 +13,13 @@
 # expectation below in the same pull request, so a reviewer sees both.
 set -u
 cd "$(git rev-parse --show-toplevel)" || exit 2
+# Checks 2 and 3 are Python. On Windows, python3 can be the Microsoft Store's
+# stand-in, which runs nothing: the guard then passed without checking the npm
+# scripts or the lock file (seen 2026-11-15). Run the guard in WSL there.
+if [ "$(python3 -c 'print("ok")' 2>/dev/null)" != "ok" ]; then
+	echo "ci-guard: python3 doesn't run here, so the npm checks can't: run this in WSL or Linux (bash scripts/ci-guard.sh)" >&2
+	exit 2
+fi
 failed=0
 problem() {
 	echo "ci-guard: $*" >&2

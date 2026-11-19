@@ -35,10 +35,28 @@ type fakeHub struct {
 	unchanged int
 	fulls     int
 	blocks    []int // blocks sent per copy
+	diskMB    int
+	// the write log (decision 0022), with the control plane's rules
+	logSeq   int64 // the newest record it has
+	photoLog int64 // the newest copy's log_seq
+	batches  []fakeBatch
+	refused  map[string]int // log answers other than 200, by error
+}
+
+type fakeBatch struct {
+	id, from, to int64
+	body         []byte
 }
 
 func newFakeHub(t *testing.T) (*fakeHub, *hubClient) {
-	h := &fakeHub{gen: 1, packs: map[int64][]byte{}}
+	h := &fakeHub{gen: 1, packs: map[int64][]byte{}, diskMB: 256, refused: map[string]int{}}
+	logReply := func(w http.ResponseWriter, code int, a proto.VPSLogAnswer) {
+		if code != 200 {
+			h.refused[a.Error]++
+		}
+		w.WriteHeader(code)
+		json.NewEncoder(w).Encode(a)
+	}
 	mux := http.NewServeMux()
 	reply := func(w http.ResponseWriter, code int, a proto.VPSCopyAnswer) {
 		w.WriteHeader(code)
@@ -88,16 +106,77 @@ func newFakeHub(t *testing.T) (*fakeHub, *hubClient) {
 		h.layers = append(h.layers, m)
 		h.blocks = append(h.blocks, m.Blocks())
 		h.seq = c.Seq
+		h.photoLog = c.LogSeq
+		if c.LogReset {
+			h.logSeq = c.LogSeq
+			var keep []fakeBatch
+			for _, b := range h.batches {
+				if b.to <= c.LogSeq {
+					keep = append(keep, b)
+				}
+			}
+			h.batches = keep
+		} else {
+			h.logSeq = max(h.logSeq, c.LogSeq)
+		}
 		reply(w, 200, proto.VPSCopyAnswer{CopySeq: h.seq})
 	})
 	mux.HandleFunc("GET /agent/v1/vps/{id}/copy", func(w http.ResponseWriter, r *http.Request) {
 		h.mu.Lock()
 		defer h.mu.Unlock()
-		out := proto.VPSCopyMap{Seq: h.seq, DiskMB: 256, BlockSize: vpsdisk.BlockSize}
+		out := proto.VPSCopyMap{Seq: h.seq, DiskMB: h.diskMB, BlockSize: vpsdisk.BlockSize, LogSeq: h.photoLog}
 		for _, p := range vpsdisk.FullManifest(vpsdisk.Merge(h.layers...)).Packs {
 			out.Packs = append(out.Packs, proto.VPSPackRef{Pack: p.Pack, Blocks: p.Blocks, Pos: p.Pos})
 		}
+		end := h.photoLog
+		for _, b := range h.batches { // in the order kept, which is log order
+			if b.to <= end {
+				continue
+			}
+			if b.from > end+1 {
+				break
+			}
+			out.Log = append(out.Log, proto.VPSLogRef{ID: b.id, From: b.from, To: b.to})
+			end = b.to
+		}
 		json.NewEncoder(w).Encode(out)
+	})
+	mux.HandleFunc("POST /agent/v1/vps/{id}/log", func(w http.ResponseWriter, r *http.Request) {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		q := r.URL.Query()
+		from, _ := strconv.ParseInt(q.Get("from"), 10, 64)
+		to, _ := strconv.ParseInt(q.Get("to"), 10, 64)
+		switch {
+		case fenced(r):
+			logReply(w, 409, proto.VPSLogAnswer{Error: "fenced"})
+			return
+		case h.seq == 0:
+			logReply(w, 409, proto.VPSLogAnswer{Error: "base", LogSeq: h.logSeq})
+			return
+		case to <= h.logSeq:
+			logReply(w, 200, proto.VPSLogAnswer{LogSeq: h.logSeq})
+			return
+		case from > h.logSeq+1:
+			logReply(w, 409, proto.VPSLogAnswer{Error: "gap", LogSeq: h.logSeq})
+			return
+		}
+		b, _ := io.ReadAll(r.Body)
+		h.batches = append(h.batches, fakeBatch{id: int64(len(h.batches) + 1000), from: from, to: to, body: b})
+		h.logSeq = to
+		logReply(w, 200, proto.VPSLogAnswer{LogSeq: to})
+	})
+	mux.HandleFunc("GET /agent/v1/vps/{id}/log/{batch}", func(w http.ResponseWriter, r *http.Request) {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		id, _ := strconv.ParseInt(r.PathValue("batch"), 10, 64)
+		for _, b := range h.batches {
+			if b.id == id {
+				w.Write(b.body)
+				return
+			}
+		}
+		http.NotFound(w, r)
 	})
 	mux.HandleFunc("GET /agent/v1/vps/{id}/packs/{pack}", func(w http.ResponseWriter, r *http.Request) {
 		h.mu.Lock()

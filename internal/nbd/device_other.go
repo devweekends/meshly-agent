@@ -1,0 +1,35 @@
+//go:build !linux
+
+package nbd
+
+import (
+	"errors"
+	"time"
+)
+
+var errNotLinux = errors.New("nbd: block devices need Linux")
+
+type Options struct {
+	Identifier      string
+	BlockSize       int64
+	DeadConnTimeout time.Duration
+	Timeout         time.Duration
+}
+
+type Device struct {
+	Index int
+	Path  string
+	Stats *Stats
+}
+
+func (d *Device) Done() <-chan struct{} { return nil }
+func (d *Device) Err() error            { return errNotLinux }
+func (d *Device) Stop()                 {}
+func (d *Device) Disconnect() error     { return errNotLinux }
+
+func Attach(Backend, int64, Options) (*Device, error)        { return nil, errNotLinux }
+func Reattach(int, Backend, int64, Options) (*Device, error) { return nil, errNotLinux }
+func FindDevice(string) (int, error)                         { return -1, errNotLinux }
+func SetIOFlusher() error                                    { return errNotLinux }
+func Available() error                                       { return errNotLinux }
+func Release(int) error                                      { return errNotLinux }

@@ -18,10 +18,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/ssh"
 
+	"fyp/internal/nbd"
 	"fyp/internal/proto"
 	"fyp/internal/vpsdisk"
 )
@@ -112,6 +114,14 @@ type vpsManager struct {
 	noUserns  bool // the runtime can't give containers their own user namespace here
 	noInit    bool // the runtime has no init (catatonit) to put in front
 
+	// The write log (decision 0022): writeLog asks for it; useNBD says this
+	// machine can serve disks through NBD (decided when the store opens);
+	// servers are the disks served now.
+	writeLog bool
+	useNBD   bool
+	servers  map[string]*diskServer
+	stopping atomic.Bool // the agent is stopping: devices stay for the next one
+
 	// mountDisk and unmountDisk are vpsdisk's (tests put stand-ins here).
 	mountDisk   func(img, mnt string) error
 	unmountDisk func(mnt string) error
@@ -121,7 +131,7 @@ func newVPSManager(bin, machine, stateDir string, storeGB int, notify func()) *v
 	return &vpsManager{bin: bin, machine: machine, dir: filepath.Join(stateDir, "vps"), stateDir: stateDir, storeGB: storeGB, notify: notify,
 		have: map[string]vpsBox{}, busy: map[string]string{}, errs: map[string]string{}, failedAt: map[string]time.Time{},
 		failPower: map[string]string{}, restarted: map[string]int64{}, signers: map[string]ssh.Signer{},
-		copied: map[string]time.Time{}, copyErr: map[string]string{},
+		copied: map[string]time.Time{}, copyErr: map[string]string{}, servers: map[string]*diskServer{},
 		mountDisk: vpsdisk.MountImage, unmountDisk: vpsdisk.Unmount}
 }
 
@@ -147,6 +157,20 @@ func (m *vpsManager) ensureStore() *vpsdisk.Store {
 		return st
 	}
 	st, err := vpsdisk.OpenStore(m.stateDir, m.storeGB)
+	// The write log needs disks served through NBD (decision 0022); without
+	// it, VPSs run the way they did before, copied by photos.
+	useNBD := false
+	if err == nil && m.writeLog {
+		if nerr := nbd.Available(); nerr != nil {
+			log.Printf("vps: no NBD here (%v): VPS disks are copied by photos only", nerr)
+		} else {
+			useNBD = true
+			if ferr := nbd.SetIOFlusher(); ferr != nil {
+				log.Printf("vps: PR_SET_IO_FLUSHER: %v", ferr)
+			}
+			log.Printf("vps: VPS disks are served through NBD, every write logged and sent within seconds")
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err != nil {
@@ -156,7 +180,7 @@ func (m *vpsManager) ensureStore() *vpsdisk.Store {
 		m.storeErr = err.Error()
 		return nil
 	}
-	m.store, m.storeErr = st, ""
+	m.store, m.storeErr, m.useNBD = st, "", useNBD
 	if m.notify != nil {
 		go m.notify() // the next host report says this machine can keep VPSs
 	}
@@ -260,8 +284,24 @@ func (m *vpsManager) reconcile(specs []proto.VPSSpec, remove []string, fresh, pa
 	for _, id := range remove {
 		disks[id] = m.hasDisk(id)
 	}
+	// A disk served through NBD whose server is gone (this agent restarted):
+	// its VPS's I/O waits in the kernel, so it is taken over before anything.
+	orphans := map[string]vpsDisk{}
+	if m.nbdOn() {
+		for _, s := range specs {
+			if d, ok := m.disk(s.ID); ok && m.server(s.ID) == nil && loadDiskState(d).Mode == "nbd" && vpsdisk.Mounted(d.mnt) {
+				orphans[s.ID] = d
+			}
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	for _, s := range specs {
+		if d, ok := orphans[s.ID]; ok && m.busy[s.ID] == "" {
+			s, d := s, d
+			m.do(s.ID, "attaching", func() error { _, err := m.attach(s, d); return err })
+		}
+	}
 	if err != nil {
 		log.Printf("vps: %v", err)
 		m.listed = false
@@ -305,7 +345,8 @@ func (m *vpsManager) reconcile(specs []proto.VPSSpec, remove []string, fresh, pa
 			m.do(s.ID, "creating", func() error { return m.create(s) })
 		case !running:
 			m.restarted[s.ID] = s.Restart
-			m.do(s.ID, "starting", func() error { return m.start(s.ID) })
+			s := s
+			m.do(s.ID, "starting", func() error { return m.start(s) })
 		case asked:
 			m.restarted[s.ID] = s.Restart
 			m.do(s.ID, "restarting", func() error { return m.restart(s.ID) })
@@ -386,7 +427,7 @@ func (m *vpsManager) create(s proto.VPSSpec) error {
 			return err
 		}
 	}
-	if err := m.mountDisk(d.img, d.mnt); err != nil {
+	if err := m.openDisk(s, d); err != nil {
 		return err
 	}
 	name := vpsContainer(s.ID)
@@ -439,7 +480,7 @@ func (m *vpsManager) create(s proto.VPSSpec) error {
 		m.mu.Unlock()
 		m.run("rm", "-f", name) // in case the refused try left one behind; it was made here, just now
 	}
-	return m.start(s.ID)
+	return m.start(s)
 }
 
 // makeDisk makes a VPS's disk: restored from its newest copy when the control
@@ -472,6 +513,12 @@ func (m *vpsManager) makeDisk(s proto.VPSSpec, d vpsDisk) error {
 		}
 		if err := m.seed(s, d); err != nil {
 			return fmt.Errorf("filling its disk from %s: %w", s.Image, err)
+		}
+		if m.nbdOn() {
+			// Filled through a loop device; served through NBD from now on.
+			if err := m.unmountDisk(d.mnt); err != nil {
+				return err
+			}
 		}
 	}
 	log.Printf("vps: %s's disk %s (%d MB)", s.Name, how, size)
@@ -528,25 +575,31 @@ func (m *vpsManager) network(id string) string {
 	return name
 }
 
-// start starts a VPS's container, its disk mounted first (a reboot of the
+// start starts a VPS's container, its disk opened first (a reboot of the
 // machine unmounts it).
-func (m *vpsManager) start(id string) error {
-	if d, ok := m.disk(id); ok && exists(d.img) {
-		if err := m.mountDisk(d.img, d.mnt); err != nil {
+func (m *vpsManager) start(s proto.VPSSpec) error {
+	if d, ok := m.disk(s.ID); ok && exists(d.img) {
+		if err := m.openDisk(s, d); err != nil {
 			return err
 		}
 	}
-	if out, err := m.run("start", vpsContainer(id)); err != nil {
+	if out, err := m.run("start", vpsContainer(s.ID)); err != nil {
 		return fmt.Errorf("%s", lastLines(out, 3))
 	}
 	return nil
 }
 
-// stop gives the VPS 10 s to finish, then stops it; its files stay.
+// stop gives the VPS 10 s to finish, then stops it; its files stay. A disk
+// served through NBD is closed cleanly: its log synced, its device let go.
 func (m *vpsManager) stop(id string) error {
 	m.run("unpause", vpsContainer(id)) // a paused one can't be stopped
 	if out, err := m.run("stop", "-t", "10", vpsContainer(id)); err != nil {
 		return fmt.Errorf("%s", lastLines(out, 3))
+	}
+	if d, ok := m.disk(id); ok {
+		if err := m.closeDisk(id, d); err != nil {
+			return fmt.Errorf("closing its disk: %w", err)
+		}
 	}
 	return nil
 }
@@ -579,6 +632,9 @@ func (m *vpsManager) remove(id string) error {
 		return fmt.Errorf("%s", lastLines(out, 3))
 	}
 	if d, ok := m.disk(id); ok {
+		if err := m.closeDisk(id, d); err != nil {
+			return err
+		}
 		if err := m.unmountDisk(d.mnt); err != nil {
 			return err
 		}
@@ -632,6 +688,16 @@ func (m *vpsManager) reports(specs []proto.VPSSpec, remove []string) []proto.VPS
 		} else if sg, err := m.loadSigner(s.ID); err == nil {
 			m.signers[s.ID] = sg
 			r.HostKey = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sg.PublicKey())))
+		}
+		// How far behind the hub its disk is (decision 0022).
+		if srv := m.servers[s.ID]; srv != nil {
+			needCopy, lag, backlog, rate, throttled := srv.state()
+			r.DiskMode, r.LagMS, r.BacklogBytes, r.UploadBps, r.Throttled = proto.DiskLog, lag.Milliseconds(), backlog, int64(rate), throttled
+			if needCopy {
+				r.DiskMode = proto.DiskPhotos
+			}
+		} else if ok && s.CopyKey != "" {
+			r.DiskMode = proto.DiskPhotos
 		}
 		out = append(out, r)
 	}

@@ -14,8 +14,10 @@ import (
 	"strconv"
 	"time"
 
+	"fyp/internal/nbd"
 	"fyp/internal/proto"
 	"fyp/internal/vpsdisk"
+	"fyp/internal/wlog"
 )
 
 // Copies of VPS disks (decision 0021). Every CopyEvery seconds, for each VPS
@@ -144,13 +146,11 @@ func loadCopyState(path string) (copyState, bool) {
 	return st, true
 }
 
+// saveCopyState writes copy.json so that a power cut leaves the old or the
+// new one, whole.
 func saveCopyState(path string, st copyState) error {
 	b, _ := json.Marshal(st)
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return writeDurably(path, b)
 }
 
 // resetBase forgets base.img: the next copy is a full one, built on seq.
@@ -177,7 +177,18 @@ func (m *vpsManager) takeCopy(ctx context.Context, s proto.VPSSpec, d vpsDisk) e
 	}
 	full := prev == nil
 	os.Remove(d.next)
-	if err := vpsdisk.Photo(d.img, d.mnt, d.next); err != nil {
+	// With a disk server (decision 0022) the photo is taken between two of
+	// its writes, and holds every log record up to logSeq; logReset says the
+	// log starts over after it. Without one, the filesystem is frozen for
+	// it, and the photo holds everything: the hub need keep no batch.
+	srv := m.server(s.ID)
+	var logSeq uint64
+	logReset := s.LogSeq > 0
+	if srv != nil {
+		if logSeq, logReset, err = srv.photo(d.next); err != nil {
+			return err
+		}
+	} else if err := vpsdisk.Photo(d.img, d.mnt, d.next); err != nil {
 		return err
 	}
 	defer os.Remove(d.next) // unless it became base.img
@@ -197,7 +208,11 @@ func (m *vpsManager) takeCopy(ctx context.Context, s proto.VPSSpec, d vpsDisk) e
 			return err
 		}
 	}
-	if !full && len(blocks) == 0 {
+	// Nothing changed: the copy still matches. Not after a log reset, which
+	// the hub must hear of (it is sent as an empty copy instead); and the
+	// log's records aren't marked as held: the hub's batches since the copy
+	// may need them (a block written and written back).
+	if !full && len(blocks) == 0 && !logReset {
 		a, err := m.hub.commit(ctx, s.ID, proto.VPSCopy{Generation: s.Generation, Seq: base, Base: base, Unchanged: true})
 		if errors.Is(err, errBase) {
 			resetBase(d, s.Generation, a.CopySeq)
@@ -251,7 +266,17 @@ func (m *vpsManager) takeCopy(ctx context.Context, s proto.VPSSpec, d vpsDisk) e
 	if err := flush(); err != nil {
 		return err
 	}
-	a, err := m.hub.commit(ctx, s.ID, proto.VPSCopy{Generation: s.Generation, Seq: seq, Base: base, Full: full, Packs: packs, Zeros: zeros})
+	// The photo's extents must be on disk before the hub builds on it: after
+	// a power cut, base.img and copy.json may then be one step apart (a
+	// newer base.img than copy.json says), which the hub refuses ("base")
+	// and the next copy heals as a full one; never an older base.img than
+	// copy.json says, which would hide a block written and written back.
+	if pf, err := os.Open(d.next); err == nil {
+		pf.Sync()
+		pf.Close()
+	}
+	a, err := m.hub.commit(ctx, s.ID, proto.VPSCopy{Generation: s.Generation, Seq: seq, Base: base, Full: full, Packs: packs, Zeros: zeros,
+		LogSeq: int64(logSeq), LogReset: logReset})
 	if errors.Is(err, errBase) {
 		resetBase(d, s.Generation, a.CopySeq)
 	}
@@ -262,8 +287,12 @@ func (m *vpsManager) takeCopy(ctx context.Context, s proto.VPSSpec, d vpsDisk) e
 		resetBase(d, s.Generation, seq)
 		return err
 	}
+	syncDir(d.dir)
 	if err := saveCopyState(d.state, copyState{Generation: s.Generation, Seq: seq}); err != nil {
 		return err
+	}
+	if srv != nil {
+		srv.copied(logSeq)
 	}
 	if full || sent > 8<<20 {
 		kind := "copy"
@@ -354,16 +383,107 @@ func (m *vpsManager) restore(s proto.VPSSpec, d vpsDisk) (int64, error) {
 	if err := f.Sync(); err != nil {
 		return 0, err
 	}
-	f.Close()
+	// base.img is the copy itself, before the log batches: the next copies
+	// are what changed since it, as the hub's chain of copies has it.
 	if err := vpsdisk.Clone(d.img, d.base); err != nil {
 		return 0, err
 	}
 	if err := saveCopyState(d.state, copyState{Generation: s.Generation, Seq: mp.Seq}); err != nil {
 		return 0, err
 	}
-	log.Printf("vps %s: copy %d restored: %d packs, %d KB in %s", s.Name, mp.Seq, len(mp.Packs), bytes>>10, time.Since(start).Round(time.Second))
+	// Then the write log's batches after the copy (decision 0022).
+	logSeq := uint64(max(mp.LogSeq, 0))
+	if len(mp.Log) > 0 {
+		if logSeq, err = m.replayLog(ctx, s, f, key, mp); err != nil {
+			return 0, err
+		}
+		if err := f.Sync(); err != nil {
+			return 0, err
+		}
+	}
+	f.Close()
+	// Its log, served through NBD here, goes on after what was restored; on a
+	// loop device, the next copy tells the hub it has no log any more.
+	mode := "loop"
+	if m.nbdOn() {
+		mode = "nbd"
+	}
+	if err := saveDiskState(d, diskState{Mode: mode, Clean: true, LogAfter: logSeq}); err != nil {
+		return 0, err
+	}
+	log.Printf("vps %s: copy %d restored: %d packs, %d KB, then %d log batches to record %d, in %s", s.Name, mp.Seq, len(mp.Packs),
+		bytes>>10, len(mp.Log), logSeq, time.Since(start).Round(time.Second))
 	return mp.Seq, nil
 }
+
+// replayLog applies the hub's log batches after a restored copy, in order
+// (fetched a few at a time), and returns the newest record they reach.
+func (m *vpsManager) replayLog(ctx context.Context, s proto.VPSSpec, f *os.File, key []byte, mp proto.VPSCopyMap) (uint64, error) {
+	size := int64(mp.DiskMB) << 20
+	type fetched struct {
+		b   []byte
+		err error
+	}
+	results := make([]chan fetched, len(mp.Log))
+	for i := range results {
+		results[i] = make(chan fetched, 1)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	sem := make(chan struct{}, 4)
+	go func() {
+		for i, ref := range mp.Log {
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			go func(i int, ref proto.VPSLogRef) {
+				b, err := m.hub.getLogBatch(ctx, s.ID, s.Generation, ref.ID)
+				results[i] <- fetched{b, err}
+			}(i, ref)
+		}
+	}()
+	file := nbd.NewFile(f)
+	disk := zeroer{f, file}
+	upTo := uint64(max(mp.LogSeq, 0))
+	for i, ref := range mp.Log {
+		var r fetched
+		select {
+		case r = <-results[i]:
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+		<-sem
+		if r.err != nil {
+			return 0, fmt.Errorf("log batch %d-%d: %w", ref.From, ref.To, r.err)
+		}
+		if ref.From < 1 || uint64(ref.From) > upTo+1 || ref.To < ref.From {
+			return 0, fmt.Errorf("the hub's log batches don't follow on at %d-%d (after %d)", ref.From, ref.To, upTo)
+		}
+		plain, err := wlog.OpenBatch(key, wlog.AAD(s.ID, uint64(ref.From), uint64(ref.To)), r.b, 2*bundleMax)
+		if err != nil {
+			return 0, fmt.Errorf("log batch %d-%d: %w", ref.From, ref.To, err)
+		}
+		b, err := wlog.DecodeBatch(plain, size)
+		if err != nil || b.From != uint64(ref.From) || b.To != uint64(ref.To) {
+			return 0, fmt.Errorf("log batch %d-%d doesn't check out: %v", ref.From, ref.To, err)
+		}
+		if err := b.Apply(disk); err != nil {
+			return 0, err
+		}
+		upTo = max(upTo, b.To)
+	}
+	return upTo, nil
+}
+
+// zeroer is a disk image a log batch is applied to.
+type zeroer struct {
+	*os.File
+	file *nbd.File
+}
+
+func (z zeroer) Zero(off, n int64) error { return z.file.WriteZeroes(off, n) }
 
 // copyIfDue sends a copy of a VPS when its time has come.
 func (m *vpsManager) copyIfDue(ctx context.Context, s proto.VPSSpec) {
@@ -374,8 +494,21 @@ func (m *vpsManager) copyIfDue(ctx context.Context, s proto.VPSSpec) {
 	if !ok || !exists(d.ready) {
 		return
 	}
+	// With its log carrying every write (decision 0022), photos go to the
+	// hub only now and then, to keep restores short; at once when the log
+	// can't go on, before its first copy, or after much went in batches.
+	every := time.Duration(s.CopyEvery) * time.Second
+	if srv := m.server(s.ID); srv != nil {
+		srv.mu.Lock()
+		urgent := srv.needCopy || !srv.hasCopy || srv.sinceCopy >= copyAfterBytes
+		srv.mu.Unlock()
+		every = copyEveryLog
+		if urgent {
+			every = 0
+		}
+	}
 	m.mu.Lock()
-	due := time.Since(m.copied[s.ID]) >= time.Duration(s.CopyEvery)*time.Second && m.busy[s.ID] == ""
+	due := time.Since(m.copied[s.ID]) >= every && m.busy[s.ID] == ""
 	if due {
 		m.copied[s.ID] = time.Now()
 	}

@@ -23,12 +23,14 @@ import (
 
 // fakeVPSRuntime is a stand-in for podman: it records every call in calls, prints
 // ps.json for `ps`, fails `create` with failCreate's text while that file holds
-// a word found in the call, and runs `exec`'s command on this machine.
+// a word found in the call, runs `exec`'s command on this machine, and answers
+// `container inspect` with the file inspect (no such container without it).
 const fakeVPSRuntime = `#!/bin/bash
 D=$(dirname "$0")
 echo "$*" >> "$D/calls"
 case "$1" in
   ps) cat "$D/ps.json" 2>/dev/null || echo "[]" ;;
+  container) [ "$2" = inspect ] && { cat "$D/inspect" 2>/dev/null || exit 125; } ;;
   create)
     if [ -f "$D/failCreate" ]; then
       w=$(head -1 "$D/failCreate"); msg=$(tail -1 "$D/failCreate")
@@ -116,6 +118,7 @@ func reportOf(rs []proto.VPSReport, id string) (proto.VPSReport, bool) {
 func newTestVPSManager(t *testing.T, f *fakeRT) *vpsManager {
 	m := newVPSManager(f.bin, "m-1", t.TempDir(), 1, nil)
 	m.store = &vpsdisk.Store{Dir: t.TempDir()}
+	m.reserveMB = 0 // a test folder's disk may be small: set-aside disks stay until a test says
 	m.mountDisk = func(img, mnt string) error { return os.MkdirAll(mnt, 0o700) }
 	m.unmountDisk = func(string) error { return nil }
 	return m

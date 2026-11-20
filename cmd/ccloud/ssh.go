@@ -162,14 +162,23 @@ func proxyCommand(name string) string {
 	return self + " ssh --stdio " + name
 }
 
+// quoted puts a path with spaces (C:\Users\Zain Awan\…) in double quotes for
+// ssh's options and config, which split on spaces.
+func quoted(path string) string {
+	if strings.ContainsAny(path, " \t") {
+		return `"` + path + `"`
+	}
+	return path
+}
+
 func sshOptions(name, kh string) []string {
 	return []string{"-o", "ProxyCommand=" + proxyCommand(name), "-o", "HostKeyAlias=" + alias(name),
-		"-o", "UserKnownHostsFile=" + kh, "-o", "StrictHostKeyChecking=accept-new", "-o", "ServerAliveInterval=30"}
+		"-o", "UserKnownHostsFile=" + quoted(kh), "-o", "StrictHostKeyChecking=accept-new", "-o", "ServerAliveInterval=30"}
 }
 
 func sshConfigBlock(name, kh string) string {
 	return fmt.Sprintf("Host %s\n  User root\n  HostKeyAlias %s\n  ProxyCommand %s\n  UserKnownHostsFile %s\n  ServerAliveInterval 30\n",
-		alias(name), alias(name), proxyCommand(name), kh)
+		alias(name), alias(name), proxyCommand(name), quoted(kh))
 }
 
 // sshStdio carries one SSH connection between stdin/stdout (ssh's end) and the

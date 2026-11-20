@@ -201,12 +201,179 @@ func realStoreManager(t *testing.T, hub *hubClient) *vpsManager {
 	}
 	m := newVPSManager("podman", "m-1", t.TempDir(), 2, nil)
 	m.hub = hub
+	m.reserveMB = 0 // a 2 GB store is always "short": set-aside disks stay until a test says
 	st := m.ensureStore()
 	if st == nil {
 		t.Fatalf("store: %s", m.storeErr)
 	}
 	t.Cleanup(func() { vpsdisk.Unmount(st.Dir) })
 	return m
+}
+
+// Decision 0023 on real disks. laptop-1 keeps the disk of the placement that
+// saved last, with a file it never sent: when the VPS comes back, it
+// continues from that disk and keeps the file, its copies going on as
+// changes. Then laptop-2 runs it and saves; when it comes back to laptop-1
+// once more, laptop-1's disk is older: it is set aside (its unsent file kept
+// there) and the VPS is restored from the newest copy, laptop-2's work in it.
+func TestOlderDiskContinuedOrSetAside(t *testing.T) {
+	hub, client := newFakeHub(t)
+	m := realStoreManager(t, client)
+	key := make([]byte, 32)
+	rand.Read(key)
+	spec := proto.VPSSpec{ID: "v-1", Name: "box", Generation: 1, DiskMB: 256, CopyEvery: 1, CopyKey: base64.StdEncoding.EncodeToString(key)}
+	d, _ := m.disk(spec.ID)
+	os.MkdirAll(d.dir, 0o700)
+	if err := vpsdisk.CreateImage(d.img, 256); err != nil {
+		t.Fatal(err)
+	}
+	saveDiskOwner(d, 1, "m-1")
+	os.WriteFile(d.ready, []byte("made\n"), 0o600)
+	files := func(dd vpsDisk, write map[string]string, want map[string]bool) {
+		t.Helper()
+		if err := vpsdisk.MountImage(dd.img, dd.mnt); err != nil {
+			t.Fatal(err)
+		}
+		defer vpsdisk.Unmount(dd.mnt)
+		for name, body := range write {
+			if err := os.WriteFile(filepath.Join(dd.mnt, name), []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for name, there := range want {
+			if _, err := os.Stat(filepath.Join(dd.mnt, name)); (err == nil) != there {
+				t.Fatalf("%s: there %v, want %v", name, err == nil, there)
+			}
+		}
+	}
+	ctx := context.Background()
+	files(d, map[string]string{"saved": "in copy 1"}, nil)
+	if err := m.takeCopy(ctx, spec, d); err != nil || hub.seq != 1 {
+		t.Fatalf("first copy: %v (hub at %d)", err, hub.seq)
+	}
+	files(d, map[string]string{"unsent": "laptop-1 went offline before sending this"}, nil)
+
+	// The VPS went to laptop-2 (2), which saved nothing, and is back (3).
+	hub.gen = 3
+	back := spec
+	back.Generation, back.CopySeq, back.AdoptGen = 3, 1, 1
+	if v, gen := diskVerdict(back, d); v != diskAdopt || gen != 1 {
+		t.Fatalf("laptop-1's disk, the newest: %s %d", v, gen)
+	}
+	if err := m.adoptDisk(back, d, 1); err != nil {
+		t.Fatal(err)
+	}
+	files(d, map[string]string{"more": "after coming back"}, map[string]bool{"saved": true, "unsent": true})
+	if err := m.takeCopy(ctx, back, d); err != nil || hub.seq != 2 || hub.fulls != 1 {
+		t.Fatalf("its next copy: %v (hub at %d, %d full): changes only, on the same chain", err, hub.seq, hub.fulls)
+	}
+
+	// laptop-2 gets it (4), restores, and saves its own work.
+	m2 := realStoreManager(t, client)
+	hub.gen = 4
+	l2 := spec
+	l2.Generation, l2.CopySeq, l2.AdoptGen = 4, 2, 3
+	d2, _ := m2.disk(spec.ID)
+	if err := m2.makeDisk(l2, d2); err != nil {
+		t.Fatalf("laptop-2's restore: %v", err)
+	}
+	files(d2, map[string]string{"laptop-2": "work on laptop-2"}, map[string]bool{"unsent": true, "more": true})
+	if err := m2.takeCopy(ctx, l2, d2); err != nil || hub.seq != 3 {
+		t.Fatalf("laptop-2's copy: %v (hub at %d)", err, hub.seq)
+	}
+
+	// Back on laptop-1 (5): its disk is older now. Set aside, then restored.
+	files(d, map[string]string{"unsent-2": "laptop-1 never sent this either"}, nil)
+	hub.gen = 5
+	again := spec
+	again.Generation, again.CopySeq, again.AdoptGen = 5, 3, 4
+	v, gen := diskVerdict(again, d)
+	if v != diskOld || gen != 3 {
+		t.Fatalf("laptop-1's disk, older now: %s %d", v, gen)
+	}
+	if err := m.takeCopy(ctx, again, d); !errors.Is(err, errNotOwnDisk) {
+		t.Fatalf("a copy from the older disk: %v", err)
+	}
+	if err := m.setAside(again.ID, d, gen, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.makeDisk(again, d); err != nil {
+		t.Fatalf("the restore: %v", err)
+	}
+	files(d, nil, map[string]bool{"saved": true, "unsent": true, "more": true, "laptop-2": true, "unsent-2": false})
+	aside := m.asideDirs(again.ID)
+	if len(aside) != 1 {
+		t.Fatalf("set aside: %v", aside)
+	}
+	old := vpsDisk{img: filepath.Join(aside[0], "disk.img"), mnt: filepath.Join(t.TempDir(), "old")}
+	files(old, nil, map[string]bool{"unsent-2": true, "laptop-2": false})
+}
+
+// A planned move's last copy (decision 0024) holds everything the stopped
+// disk saved, even what never went in a batch; the hub's log starts over
+// after it, so no older batch is applied on top of it in the restore.
+func TestDrainSendsEverything(t *testing.T) {
+	hub, client := newFakeHub(t)
+	m := realStoreManager(t, client)
+	key := make([]byte, 32)
+	rand.Read(key)
+	spec := proto.VPSSpec{ID: "v-1", Name: "box", Generation: 1, DiskMB: 256, CopyEvery: 1, CopyKey: base64.StdEncoding.EncodeToString(key)}
+	d, _ := m.disk(spec.ID)
+	os.MkdirAll(d.dir, 0o700)
+	if err := vpsdisk.CreateImage(d.img, 256); err != nil {
+		t.Fatal(err)
+	}
+	saveDiskOwner(d, 1, "m-1")
+	os.WriteFile(d.ready, []byte("made\n"), 0o600)
+	write := func(name, body string) {
+		t.Helper()
+		if err := vpsdisk.MountImage(d.img, d.mnt); err != nil {
+			t.Fatal(err)
+		}
+		defer vpsdisk.Unmount(d.mnt)
+		if err := os.WriteFile(filepath.Join(d.mnt, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("first", "in copy 1")
+	if err := m.takeCopy(context.Background(), spec, d); err != nil {
+		t.Fatal(err)
+	}
+	write("first", "rewritten, and only in a batch (as if): an old batch must not undo the last copy")
+	write("unsent", "never in a batch")
+	// As if its disk had been served through NBD: the hub has a batch.
+	saveDiskState(d, diskState{Mode: "nbd", Clean: true, LogAfter: 7})
+	hub.mu.Lock()
+	hub.batches = append(hub.batches, fakeBatch{id: 1000, from: 1, to: 7, body: []byte("old")})
+	hub.logSeq = 7
+	hub.mu.Unlock()
+
+	spec.Drain, spec.CopySeq = true, 1
+	if err := m.drain(spec); err != nil {
+		t.Fatal(err)
+	}
+	if dm := m.drained["v-1"]; dm.gen != 1 || dm.seq != 2 || hub.seq != 2 || len(hub.batches) != 0 || hub.logSeq != 0 {
+		t.Fatalf("drained %+v; hub at copy %d, %d batches, log %d", dm, hub.seq, len(hub.batches), hub.logSeq)
+	}
+	// The other machine restores it: every file, as it was when it stopped.
+	m2 := realStoreManager(t, client)
+	hub.gen = 2
+	moved := spec
+	moved.Generation, moved.CopySeq, moved.Drain = 2, 2, false
+	d2, _ := m2.disk(spec.ID)
+	if err := m2.makeDisk(moved, d2); err != nil {
+		t.Fatal(err)
+	}
+	if err := vpsdisk.MountImage(d2.img, d2.mnt); err != nil {
+		t.Fatal(err)
+	}
+	defer vpsdisk.Unmount(d2.mnt)
+	for name, want := range map[string]string{"first": "rewritten, and only in a batch (as if): an old batch must not undo the last copy",
+		"unsent": "never in a batch"} {
+		if b, err := os.ReadFile(filepath.Join(d2.mnt, name)); err != nil || string(b) != want {
+			t.Fatalf("%s after the move: %v %q", name, err, b)
+		}
+	}
 }
 
 // A VPS's disk goes to the control plane as a full copy, then as what

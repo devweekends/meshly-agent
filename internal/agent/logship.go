@@ -362,6 +362,11 @@ const logBatchLimit = 48 << 20
 // shipIfDue sends a VPS's next batch when one is due: what its log holds
 // that a flush covered and the hub doesn't have, merged, sealed.
 func (m *vpsManager) shipIfDue(ctx context.Context, s proto.VPSSpec, srv *diskServer) error {
+	// Only this placement's own disk sends batches: an older placement's log
+	// would undo what a newer one saved (decision 0023).
+	if d, ok := m.disk(s.ID); !ok || !diskFor(s, d) {
+		return nil
+	}
 	srv.hubHas(uint64(max(s.LogSeq, 0)), 0)
 	srv.mu.Lock()
 	srv.budget = time.Duration(s.LagBudget) * time.Second

@@ -34,6 +34,7 @@ func (a *Agent) syncOnce(ctx context.Context, leaving bool) (proto.SyncResponse,
 	host := a.host.Last()
 	if a.vps != nil {
 		host.VPSStore, host.VPSRoomMB, host.VPSStoreError = a.vps.hostInfo()
+		host.VPSSetAside = host.VPSStore // decision 0023: an older disk of a VPS is set aside, never taken for its own
 	}
 	a.mu.Lock()
 	have := a.desired.Version

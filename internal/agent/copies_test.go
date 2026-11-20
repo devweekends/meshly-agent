@@ -209,6 +209,105 @@ func realStoreManager(t *testing.T, hub *hubClient) *vpsManager {
 	return m
 }
 
+// Decision 0023 on real disks. laptop-1 keeps the disk of the placement that
+// saved last, with a file it never sent: when the VPS comes back, it
+// continues from that disk and keeps the file, its copies going on as
+// changes. Then laptop-2 runs it and saves; when it comes back to laptop-1
+// once more, laptop-1's disk is older: it is set aside (its unsent file kept
+// there) and the VPS is restored from the newest copy, laptop-2's work in it.
+func TestOlderDiskContinuedOrSetAside(t *testing.T) {
+	hub, client := newFakeHub(t)
+	m := realStoreManager(t, client)
+	key := make([]byte, 32)
+	rand.Read(key)
+	spec := proto.VPSSpec{ID: "v-1", Name: "box", Generation: 1, DiskMB: 256, CopyEvery: 1, CopyKey: base64.StdEncoding.EncodeToString(key)}
+	d, _ := m.disk(spec.ID)
+	os.MkdirAll(d.dir, 0o700)
+	if err := vpsdisk.CreateImage(d.img, 256); err != nil {
+		t.Fatal(err)
+	}
+	saveDiskOwner(d, 1, "m-1")
+	os.WriteFile(d.ready, []byte("made\n"), 0o600)
+	files := func(dd vpsDisk, write map[string]string, want map[string]bool) {
+		t.Helper()
+		if err := vpsdisk.MountImage(dd.img, dd.mnt); err != nil {
+			t.Fatal(err)
+		}
+		defer vpsdisk.Unmount(dd.mnt)
+		for name, body := range write {
+			if err := os.WriteFile(filepath.Join(dd.mnt, name), []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for name, there := range want {
+			if _, err := os.Stat(filepath.Join(dd.mnt, name)); (err == nil) != there {
+				t.Fatalf("%s: there %v, want %v", name, err == nil, there)
+			}
+		}
+	}
+	ctx := context.Background()
+	files(d, map[string]string{"saved": "in copy 1"}, nil)
+	if err := m.takeCopy(ctx, spec, d); err != nil || hub.seq != 1 {
+		t.Fatalf("first copy: %v (hub at %d)", err, hub.seq)
+	}
+	files(d, map[string]string{"unsent": "laptop-1 went offline before sending this"}, nil)
+
+	// The VPS went to laptop-2 (2), which saved nothing, and is back (3).
+	hub.gen = 3
+	back := spec
+	back.Generation, back.CopySeq, back.AdoptGen = 3, 1, 1
+	if v, gen := diskVerdict(back, d); v != diskAdopt || gen != 1 {
+		t.Fatalf("laptop-1's disk, the newest: %s %d", v, gen)
+	}
+	if err := m.adoptDisk(back, d, 1); err != nil {
+		t.Fatal(err)
+	}
+	files(d, map[string]string{"more": "after coming back"}, map[string]bool{"saved": true, "unsent": true})
+	if err := m.takeCopy(ctx, back, d); err != nil || hub.seq != 2 || hub.fulls != 1 {
+		t.Fatalf("its next copy: %v (hub at %d, %d full): changes only, on the same chain", err, hub.seq, hub.fulls)
+	}
+
+	// laptop-2 gets it (4), restores, and saves its own work.
+	m2 := realStoreManager(t, client)
+	hub.gen = 4
+	l2 := spec
+	l2.Generation, l2.CopySeq, l2.AdoptGen = 4, 2, 3
+	d2, _ := m2.disk(spec.ID)
+	if err := m2.makeDisk(l2, d2); err != nil {
+		t.Fatalf("laptop-2's restore: %v", err)
+	}
+	files(d2, map[string]string{"laptop-2": "work on laptop-2"}, map[string]bool{"unsent": true, "more": true})
+	if err := m2.takeCopy(ctx, l2, d2); err != nil || hub.seq != 3 {
+		t.Fatalf("laptop-2's copy: %v (hub at %d)", err, hub.seq)
+	}
+
+	// Back on laptop-1 (5): its disk is older now. Set aside, then restored.
+	files(d, map[string]string{"unsent-2": "laptop-1 never sent this either"}, nil)
+	hub.gen = 5
+	again := spec
+	again.Generation, again.CopySeq, again.AdoptGen = 5, 3, 4
+	v, gen := diskVerdict(again, d)
+	if v != diskOld || gen != 3 {
+		t.Fatalf("laptop-1's disk, older now: %s %d", v, gen)
+	}
+	if err := m.takeCopy(ctx, again, d); !errors.Is(err, errNotOwnDisk) {
+		t.Fatalf("a copy from the older disk: %v", err)
+	}
+	if err := m.setAside(again.ID, d, gen, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.makeDisk(again, d); err != nil {
+		t.Fatalf("the restore: %v", err)
+	}
+	files(d, nil, map[string]bool{"saved": true, "unsent": true, "more": true, "laptop-2": true, "unsent-2": false})
+	aside := m.asideDirs(again.ID)
+	if len(aside) != 1 {
+		t.Fatalf("set aside: %v", aside)
+	}
+	old := vpsDisk{img: filepath.Join(aside[0], "disk.img"), mnt: filepath.Join(t.TempDir(), "old")}
+	files(old, nil, map[string]bool{"unsent-2": true, "laptop-2": false})
+}
+
 // A VPS's disk goes to the control plane as a full copy, then as what
 // changed; a machine that gets it restores the very same files, and goes on
 // from that copy. An old machine is fenced off, and a broken chain heals with

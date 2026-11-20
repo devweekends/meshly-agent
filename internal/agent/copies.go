@@ -159,8 +159,15 @@ func resetBase(d vpsDisk, gen, seq int64) {
 	saveCopyState(d.state, copyState{Generation: gen, Seq: seq})
 }
 
+// errNotOwnDisk: the disk here belongs to an older placement of the VPS: no
+// copy is sent from it (decision 0023).
+var errNotOwnDisk = errors.New("its disk here belongs to an older placement: no copy is sent from it")
+
 // takeCopy sends one copy of a VPS's disk.
 func (m *vpsManager) takeCopy(ctx context.Context, s proto.VPSSpec, d vpsDisk) error {
+	if !diskFor(s, d) {
+		return errNotOwnDisk
+	}
 	key, err := copyKey(s)
 	if err != nil {
 		return err
@@ -491,8 +498,8 @@ func (m *vpsManager) copyIfDue(ctx context.Context, s proto.VPSSpec) {
 		return
 	}
 	d, ok := m.disk(s.ID)
-	if !ok || !exists(d.ready) {
-		return
+	if !ok || !exists(d.ready) || !diskFor(s, d) {
+		return // none yet, or an older placement's (create sets it aside or adopts it first)
 	}
 	// With its log carrying every write (decision 0022), photos go to the
 	// hub only now and then, to keep restores short; at once when the log

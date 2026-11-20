@@ -309,6 +309,73 @@ func TestOlderDiskContinuedOrSetAside(t *testing.T) {
 	files(old, nil, map[string]bool{"unsent-2": true, "laptop-2": false})
 }
 
+// A planned move's last copy (decision 0024) holds everything the stopped
+// disk saved, even what never went in a batch; the hub's log starts over
+// after it, so no older batch is applied on top of it in the restore.
+func TestDrainSendsEverything(t *testing.T) {
+	hub, client := newFakeHub(t)
+	m := realStoreManager(t, client)
+	key := make([]byte, 32)
+	rand.Read(key)
+	spec := proto.VPSSpec{ID: "v-1", Name: "box", Generation: 1, DiskMB: 256, CopyEvery: 1, CopyKey: base64.StdEncoding.EncodeToString(key)}
+	d, _ := m.disk(spec.ID)
+	os.MkdirAll(d.dir, 0o700)
+	if err := vpsdisk.CreateImage(d.img, 256); err != nil {
+		t.Fatal(err)
+	}
+	saveDiskOwner(d, 1, "m-1")
+	os.WriteFile(d.ready, []byte("made\n"), 0o600)
+	write := func(name, body string) {
+		t.Helper()
+		if err := vpsdisk.MountImage(d.img, d.mnt); err != nil {
+			t.Fatal(err)
+		}
+		defer vpsdisk.Unmount(d.mnt)
+		if err := os.WriteFile(filepath.Join(d.mnt, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("first", "in copy 1")
+	if err := m.takeCopy(context.Background(), spec, d); err != nil {
+		t.Fatal(err)
+	}
+	write("first", "rewritten, and only in a batch (as if): an old batch must not undo the last copy")
+	write("unsent", "never in a batch")
+	// As if its disk had been served through NBD: the hub has a batch.
+	saveDiskState(d, diskState{Mode: "nbd", Clean: true, LogAfter: 7})
+	hub.mu.Lock()
+	hub.batches = append(hub.batches, fakeBatch{id: 1000, from: 1, to: 7, body: []byte("old")})
+	hub.logSeq = 7
+	hub.mu.Unlock()
+
+	spec.Drain, spec.CopySeq = true, 1
+	if err := m.drain(spec); err != nil {
+		t.Fatal(err)
+	}
+	if dm := m.drained["v-1"]; dm.gen != 1 || dm.seq != 2 || hub.seq != 2 || len(hub.batches) != 0 || hub.logSeq != 0 {
+		t.Fatalf("drained %+v; hub at copy %d, %d batches, log %d", dm, hub.seq, len(hub.batches), hub.logSeq)
+	}
+	// The other machine restores it: every file, as it was when it stopped.
+	m2 := realStoreManager(t, client)
+	hub.gen = 2
+	moved := spec
+	moved.Generation, moved.CopySeq, moved.Drain = 2, 2, false
+	d2, _ := m2.disk(spec.ID)
+	if err := m2.makeDisk(moved, d2); err != nil {
+		t.Fatal(err)
+	}
+	if err := vpsdisk.MountImage(d2.img, d2.mnt); err != nil {
+		t.Fatal(err)
+	}
+	defer vpsdisk.Unmount(d2.mnt)
+	for name, want := range map[string]string{"first": "rewritten, and only in a batch (as if): an old batch must not undo the last copy",
+		"unsent": "never in a batch"} {
+		if b, err := os.ReadFile(filepath.Join(d2.mnt, name)); err != nil || string(b) != want {
+			t.Fatalf("%s after the move: %v %q", name, err, b)
+		}
+	}
+}
+
 // A VPS's disk goes to the control plane as a full copy, then as what
 // changed; a machine that gets it restores the very same files, and goes on
 // from that copy. An old machine is fenced off, and a broken chain heals with

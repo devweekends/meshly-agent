@@ -117,8 +117,9 @@ type vpsManager struct {
 	signers    map[string]ssh.Signer
 	copied     map[string]time.Time // when each VPS's last copy was tried (copies.go)
 	copyErr    map[string]string
-	noUserns   bool // the runtime can't give containers their own user namespace here
-	noInit     bool // the runtime has no init (catatonit) to put in front
+	drained    map[string]drainMark // VPSs stopped for a planned move, with the copy that holds everything (vpsdrain.go)
+	noUserns   bool                 // the runtime can't give containers their own user namespace here
+	noInit     bool                 // the runtime has no init (catatonit) to put in front
 
 	// The write log (decision 0022): writeLog asks for it; useNBD says this
 	// machine can serve disks through NBD (decided when the store opens);
@@ -137,7 +138,7 @@ func newVPSManager(bin, machine, stateDir string, storeGB int, notify func()) *v
 	return &vpsManager{bin: bin, machine: machine, dir: filepath.Join(stateDir, "vps"), stateDir: stateDir, storeGB: storeGB, notify: notify,
 		have: map[string]vpsBox{}, busy: map[string]string{}, errs: map[string]string{}, failedAt: map[string]time.Time{},
 		failPower: map[string]string{}, restarted: map[string]int64{}, signers: map[string]ssh.Signer{},
-		copied: map[string]time.Time{}, copyErr: map[string]string{}, servers: map[string]*diskServer{},
+		copied: map[string]time.Time{}, copyErr: map[string]string{}, servers: map[string]*diskServer{}, drained: map[string]drainMark{},
 		reserveMB: reclaimBelowMB, mountDisk: vpsdisk.MountImage, unmountDisk: vpsdisk.Unmount}
 }
 
@@ -403,7 +404,18 @@ func (m *vpsManager) reconcile(specs []proto.VPSSpec, remove []string, fresh, pa
 			continue
 		}
 		running := ok && (box.State == "running" || box.State == "paused")
-		on := s.Power == proto.VPSOn && !paused
+		// A planned move (decision 0024): it is kept stopped, and once it is,
+		// a last copy goes that holds everything it saved.
+		on := s.Power == proto.VPSOn && !paused && !s.Drain
+		if !s.Drain {
+			delete(m.drained, s.ID)
+		} else if ok && !running && !fenced && m.drained[s.ID].gen != s.Generation {
+			if m.mayTry(s.ID, s.Power) { // a last copy that failed is tried again after vpsRetry
+				s := s
+				m.do(s.ID, "draining", func() error { return m.drain(s) })
+			}
+			continue
+		}
 		if _, seen := m.restarted[s.ID]; !seen {
 			m.restarted[s.ID] = s.Restart // a reboot asked before this agent started is not repeated
 		}
@@ -794,6 +806,7 @@ func (m *vpsManager) remove(id string) error {
 	delete(m.restarted, id)
 	delete(m.copied, id)
 	delete(m.copyErr, id)
+	delete(m.drained, id)
 	m.mu.Unlock()
 	log.Printf("vps: %s removed, disk included", id)
 	return nil
@@ -821,13 +834,16 @@ func (m *vpsManager) reports(specs []proto.VPSSpec, remove []string) []proto.VPS
 			r.State, r.Error = proto.VPSFailed, m.errs[s.ID]
 		case !ok:
 			r.State = proto.VPSCreating // about to be made (an older placement's container may be stopping first)
-			if s.Power != proto.VPSOn {
-				r.State = proto.VPSStopped // never made, and switched off
+			if s.Power != proto.VPSOn || s.Drain {
+				r.State = proto.VPSStopped // never made, and switched off (or moving away)
 			}
 		case box.State == "running" || box.State == "paused" || busy == "stopping" || busy == "restarting" || busy == "pausing":
 			r.State = proto.VPSRunning
 		default:
 			r.State = proto.VPSStopped
+		}
+		if dm := m.drained[s.ID]; s.Drain && dm.gen == s.Generation && r.State == proto.VPSStopped {
+			r.Drained, r.DrainedSeq = true, dm.seq
 		}
 		if sg := m.signers[s.ID]; sg != nil {
 			r.HostKey = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sg.PublicKey())))

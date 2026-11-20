@@ -218,6 +218,50 @@ func TestVPSOldDisksMakeRoom(t *testing.T) {
 	}
 }
 
+// A planned move (decision 0024): a VPS whose spec says Drain is stopped and
+// kept so, its last copy is tried (and tried again only after a while), and
+// once drained its report says so; with Drain gone, it starts again.
+func TestVPSManagerDrains(t *testing.T) {
+	f := newFakeRT(t)
+	m := newTestVPSManager(t, f)
+	ownedDisk(t, m, "v-1", 1, 3)
+	spec := proto.VPSSpec{ID: "v-1", Name: "box", Image: "docker.io/library/ubuntu:24.04", CPUMilli: 500, MemMB: 512,
+		Power: proto.VPSOn, Generation: 1, CopySeq: 3, Drain: true}
+	f.hasGen("m-1", "v-1", "running", 1)
+	m.reconcile([]proto.VPSSpec{spec}, nil, true, false, false)
+	settle(t, m)
+	if c := f.calls(); !strings.Contains(c, "stop -t 10 fyp-vps-v-1") {
+		t.Fatalf("not stopped for its move:\n%s", c)
+	}
+	f.hasGen("m-1", "v-1", "exited", 1)
+	f.clear()
+	m.reconcile([]proto.VPSSpec{spec}, nil, true, false, false)
+	settle(t, m)
+	m.noteFailPower([]proto.VPSSpec{spec})
+	if !strings.Contains(m.errs["v-1"], "draining") || strings.Contains(f.calls(), "start fyp-vps-v-1") {
+		t.Fatalf("no hub here: its last copy should fail, and it should stay stopped: %q\n%s", m.errs["v-1"], f.calls())
+	}
+	m.reconcile([]proto.VPSSpec{spec}, nil, true, false, false) // not tried again at once
+	settle(t, m)
+	if m.busy["v-1"] != "" || strings.Contains(f.calls(), "start fyp-vps-v-1") {
+		t.Fatal("tried again at once, or started")
+	}
+	m.mu.Lock()
+	delete(m.errs, "v-1")
+	m.drained["v-1"] = drainMark{gen: 1, seq: 4}
+	m.mu.Unlock()
+	if r, _ := reportOf(m.reports([]proto.VPSSpec{spec}, nil), "v-1"); r.State != proto.VPSStopped || !r.Drained || r.DrainedSeq != 4 {
+		t.Fatalf("drained report: %+v", r)
+	}
+	// The move is cancelled: it starts again.
+	spec.Drain = false
+	m.reconcile([]proto.VPSSpec{spec}, nil, true, false, false)
+	settle(t, m)
+	if r, _ := reportOf(m.reports([]proto.VPSSpec{spec}, nil), "v-1"); r.Drained || !strings.Contains(f.calls(), "start fyp-vps-v-1") {
+		t.Fatalf("cancelled: %+v\n%s", r, f.calls())
+	}
+}
+
 // vps_remove never takes a VPS that is listed to run here, and remove leaves
 // a container another machine on this computer made; set-aside disks of a
 // removed VPS go with it.

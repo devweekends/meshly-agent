@@ -494,8 +494,8 @@ func (z zeroer) Zero(off, n int64) error { return z.file.WriteZeroes(off, n) }
 
 // copyIfDue sends a copy of a VPS when its time has come.
 func (m *vpsManager) copyIfDue(ctx context.Context, s proto.VPSSpec) {
-	if s.CopyEvery <= 0 || s.CopyKey == "" || m.hub == nil {
-		return
+	if s.CopyEvery <= 0 || s.CopyKey == "" || m.hub == nil || s.Drain {
+		return // moving away: its last copy is the drain's (vpsdrain.go)
 	}
 	d, ok := m.disk(s.ID)
 	if !ok || !exists(d.ready) || !diskFor(s, d) {

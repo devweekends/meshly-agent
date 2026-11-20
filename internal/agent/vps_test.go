@@ -118,6 +118,7 @@ func reportOf(rs []proto.VPSReport, id string) (proto.VPSReport, bool) {
 func newTestVPSManager(t *testing.T, f *fakeRT) *vpsManager {
 	m := newVPSManager(f.bin, "m-1", t.TempDir(), 1, nil)
 	m.store = &vpsdisk.Store{Dir: t.TempDir()}
+	m.reserveMB = 0 // a test folder's disk may be small: set-aside disks stay until a test says
 	m.mountDisk = func(img, mnt string) error { return os.MkdirAll(mnt, 0o700) }
 	m.unmountDisk = func(string) error { return nil }
 	return m

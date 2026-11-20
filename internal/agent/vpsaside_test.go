@@ -177,6 +177,47 @@ func TestVPSManagerOlderDisks(t *testing.T) {
 	})
 }
 
+// An older disk kept here never grows, so the room reported for new disks
+// keeps none for it to grow into (only the disks of VPSs running here do);
+// when the store runs short, set-aside disks go before their day is up, and
+// a leftover (maybe the newest disk of its VPS) is never touched.
+func TestVPSOldDisksMakeRoom(t *testing.T) {
+	f := newFakeRT(t)
+	m := newTestVPSManager(t, f)
+	st := m.store
+	disk := func(name string) string {
+		dir := filepath.Join(st.Dir, name)
+		os.MkdirAll(dir, 0o700)
+		fh, _ := os.Create(filepath.Join(dir, "disk.img"))
+		fh.Truncate(256 << 20) // sparse: it may grow into 256 MB
+		fh.Close()
+		return dir
+	}
+	disk("v-run")
+	left := disk("v-left")
+	old1 := disk(fmt.Sprintf("v-x%s1-%d", asideMark, time.Now().Add(-2*time.Hour).Unix()))
+	old2 := disk(fmt.Sprintf("v-x%s2-%d", asideMark, time.Now().Add(-time.Hour).Unix()))
+
+	// Until the control plane has said what runs here, every disk may grow.
+	_, before, _ := m.hostInfo()
+	m.reconcile([]proto.VPSSpec{{ID: "v-run", Name: "run", Power: proto.VPSOff, Generation: 1}}, nil, true, false, false)
+	settle(t, m)
+	_, after, _ := m.hostInfo()
+	if d := after - before; d < 200 || d > 312 {
+		t.Fatalf("room %d MB, then %d MB: the leftover's 256 MB should come back", before, after)
+	}
+
+	m.reclaim(1) // room enough: nothing goes
+	if !exists(old1) || !exists(old2) {
+		t.Fatal("set-aside disks went with room to spare")
+	}
+	m.reclaim(st.FreeMB() + 1<<20) // never enough: every set-aside disk goes, oldest first
+	if exists(old1) || exists(old2) || !exists(left) || !exists(filepath.Join(st.Dir, "v-run")) {
+		t.Fatalf("short of room: set aside %v %v (want gone), leftover %v, running %v (want kept)",
+			exists(old1), exists(old2), exists(left), exists(filepath.Join(st.Dir, "v-run")))
+	}
+}
+
 // vps_remove never takes a VPS that is listed to run here, and remove leaves
 // a container another machine on this computer made; set-aside disks of a
 // removed VPS go with it.

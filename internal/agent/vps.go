@@ -103,6 +103,10 @@ type vpsManager struct {
 	storeAt    time.Time         // the last try at opening the store
 	storeCheck time.Time         // the last check that the open store is still there
 	sweptAt    time.Time         // the last sweep of set-aside disks (vpsaside.go)
+	reclaimAt  time.Time         // the last check for room running out (vpsaside.go)
+	live       map[string]bool   // the VPSs the control plane last listed to run here
+	liveKnown  bool              // live is from a fresh desired state
+	reserveMB  int               // below this much free room, set-aside disks go early (reclaimBelowMB)
 	have       map[string]vpsBox // the last listing, by VPS id
 	listed     bool              // have is from a listing that worked
 	busy       map[string]string // VPS id -> what is under way (creating, starting, stopping, restarting, removing, copying)
@@ -134,7 +138,7 @@ func newVPSManager(bin, machine, stateDir string, storeGB int, notify func()) *v
 		have: map[string]vpsBox{}, busy: map[string]string{}, errs: map[string]string{}, failedAt: map[string]time.Time{},
 		failPower: map[string]string{}, restarted: map[string]int64{}, signers: map[string]ssh.Signer{},
 		copied: map[string]time.Time{}, copyErr: map[string]string{}, servers: map[string]*diskServer{},
-		mountDisk: vpsdisk.MountImage, unmountDisk: vpsdisk.Unmount}
+		reserveMB: reclaimBelowMB, mountDisk: vpsdisk.MountImage, unmountDisk: vpsdisk.Unmount}
 }
 
 func (m *vpsManager) run(args ...string) (string, error) {
@@ -246,10 +250,13 @@ func exists(p string) bool {
 
 // hostInfo is what the host report says about VPS disks here: whether this
 // machine can keep them, and the room left for new ones (its store's free
-// space, less what the disks it has may still grow into).
+// space, less what the disks of VPSs running here may still grow into). An
+// older disk kept here (set aside, or a leftover of a VPS that moved away)
+// never grows: what it holds is in the free space already (decision 0023).
 func (m *vpsManager) hostInfo() (ok bool, roomMB int, why string) {
 	m.mu.Lock()
 	st, why := m.store, m.storeErr
+	live, liveKnown := m.live, m.liveKnown
 	m.mu.Unlock()
 	if st == nil {
 		if why == "" {
@@ -260,8 +267,8 @@ func (m *vpsManager) hostInfo() (ok bool, roomMB int, why string) {
 	room := st.FreeMB()
 	entries, _ := os.ReadDir(st.Dir)
 	for _, e := range entries {
-		if strings.Contains(e.Name(), asideMark) {
-			continue // a set-aside disk never grows: what it holds is counted in the free space already
+		if strings.Contains(e.Name(), asideMark) || (liveKnown && !live[e.Name()]) {
+			continue
 		}
 		img := filepath.Join(st.Dir, e.Name(), "disk.img")
 		if fi, err := os.Stat(img); err == nil {
@@ -359,6 +366,9 @@ func (m *vpsManager) reconcile(specs []proto.VPSSpec, remove []string, fresh, pa
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if fresh {
+		m.live, m.liveKnown = listed, true
+	}
 	for _, s := range specs {
 		if d, ok := orphans[s.ID]; ok && m.busy[s.ID] == "" {
 			s, d := s, d
@@ -443,16 +453,24 @@ func boxFor(have map[string]vpsBox, s proto.VPSSpec) (vpsBox, bool) {
 	return box, ok
 }
 
-// sweepIfDue deletes set-aside disks past their time, every 10 minutes.
+// sweepIfDue deletes set-aside disks past their time, every 10 minutes, and
+// sooner, oldest first, when the store runs out of room (every minute).
 func (m *vpsManager) sweepIfDue() {
 	m.mu.Lock()
 	due := time.Since(m.sweptAt) >= 10*time.Minute
 	if due {
 		m.sweptAt = time.Now()
 	}
+	low := time.Since(m.reclaimAt) >= time.Minute
+	if low {
+		m.reclaimAt = time.Now()
+	}
 	m.mu.Unlock()
 	if due {
 		m.sweepAside(time.Now())
+	}
+	if low {
+		m.reclaim(m.reserveMB)
 	}
 }
 
@@ -603,6 +621,7 @@ func (m *vpsManager) create(s proto.VPSSpec) error {
 func (m *vpsManager) makeDisk(s proto.VPSSpec, d vpsDisk) error {
 	m.unmountDisk(d.mnt)
 	os.RemoveAll(d.dir)
+	m.reclaim(m.reserveMB) // set-aside disks give way first if room is short
 	if err := os.MkdirAll(d.dir, 0o700); err != nil {
 		return err
 	}

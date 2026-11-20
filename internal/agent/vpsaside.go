@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -203,6 +204,40 @@ func asideSince(dir string) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	return time.Unix(sec, 0), true
+}
+
+// reclaimBelowMB: with less room than this free in the store, set-aside
+// disks are deleted before their day is up, oldest first.
+const reclaimBelowMB = 5 << 10
+
+// reclaim deletes set-aside disks, oldest first, while the store has less
+// than needMB free. A leftover (the disk of a VPS that moved away) is never
+// touched here: it may be the newest disk its VPS has, and the control plane
+// says when it goes.
+func (m *vpsManager) reclaim(needMB int) {
+	m.mu.Lock()
+	st := m.store
+	m.mu.Unlock()
+	if st == nil || needMB <= 0 || st.FreeMB() >= needMB {
+		return
+	}
+	dirs := m.asideDirs("")
+	sort.Slice(dirs, func(i, j int) bool {
+		a, _ := asideSince(dirs[i])
+		b, _ := asideSince(dirs[j])
+		return a.Before(b)
+	})
+	for _, dir := range dirs {
+		free := st.FreeMB()
+		if free >= needMB {
+			return
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			log.Printf("vps: deleting the set-aside disk %s: %v", filepath.Base(dir), err)
+			continue
+		}
+		log.Printf("vps: the store is short of room (%d MB free): the set-aside disk %s is deleted before its time", free, filepath.Base(dir))
+	}
 }
 
 // sweepAside deletes set-aside disks older than setAsideKeep.

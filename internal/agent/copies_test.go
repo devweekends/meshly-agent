@@ -201,6 +201,7 @@ func realStoreManager(t *testing.T, hub *hubClient) *vpsManager {
 	}
 	m := newVPSManager("podman", "m-1", t.TempDir(), 2, nil)
 	m.hub = hub
+	m.reserveMB = 0 // a 2 GB store is always "short": set-aside disks stay until a test says
 	st := m.ensureStore()
 	if st == nil {
 		t.Fatalf("store: %s", m.storeErr)

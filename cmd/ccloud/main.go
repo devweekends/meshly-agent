@@ -1,6 +1,7 @@
 // Command ccloud is the provider CLI for Linux servers: it joins a server to
 // the platform's pool (community cloud or an organization's) and manages the
-// agent it installs as a systemd service.
+// agent it installs as a systemd service. On any computer (Linux, macOS,
+// Windows) it also logs people in to their VPSs: login and ssh.
 //
 //	ccloud login  --server URL --email you@org.com        save a session (asks for the password)
 //	ccloud join   [--server URL] [--key KEY] [--name N] [--cpu M] [--mem MB]
@@ -32,6 +33,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -139,6 +141,12 @@ func main() {
 	}
 	cmd, args := os.Args[1], os.Args[2:]
 	switch cmd {
+	case "join", "status", "limits", "pause", "resume", "leave", "logs":
+		if runtime.GOOS != "linux" {
+			die("ccloud %s is for Linux servers, which join the pool. On this computer, ccloud logs you in to your VPSs: ccloud login, then ccloud ssh NAME", cmd)
+		}
+	}
+	switch cmd {
 	case "login":
 		login(args)
 	case "join":
@@ -167,7 +175,8 @@ func main() {
 }
 
 const usage = `
-ccloud: join this Linux server to the platform's pool.
+ccloud: join this Linux server to the platform's pool, and reach your VPSs
+from any computer (Linux, macOS, Windows: login and ssh).
 
   ccloud login  --server URL --email you@org.com
   ccloud join   [--server URL] [--key KEY] [--name NAME] [--cpu MILLICORES] [--mem MB]
@@ -185,7 +194,7 @@ func login(args []string) {
 		die("login needs --server and --email")
 	}
 	fmt.Print("password: ")
-	pw := readLine()
+	pw := readPassword()
 	c := config{Server: strings.TrimSuffix(*server, "/"), Email: *email}
 	var reply struct {
 		Token string `json:"token"`
@@ -208,11 +217,26 @@ func login(args []string) {
 	fmt.Printf("logged in as %s (%s, %s)\n", *email, reply.User.Role, cloud)
 }
 
-// readLine reads a line from the terminal without echoing it when it can.
-func readLine() string {
-	exec.Command("stty", "-echo").Run()
-	defer func() { exec.Command("stty", "echo").Run(); fmt.Println() }()
+// readPassword reads a line without showing it as it is typed (the
+// terminal's echo is off meanwhile, and on again even after Ctrl+C). It
+// used to run stty without the terminal as its input, which failed
+// silently: the password showed.
+func readPassword() string {
+	restore := noEcho()
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt)
+	go func() {
+		if _, ok := <-stop; ok {
+			restore()
+			fmt.Println()
+			os.Exit(130)
+		}
+	}()
 	s, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+	signal.Stop(stop)
+	close(stop)
+	restore()
+	fmt.Println()
 	return strings.TrimSpace(s)
 }
 

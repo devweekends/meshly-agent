@@ -17,10 +17,57 @@ import (
 
 // This-laptop setup on Windows: the agent runs inside WSL (Ubuntu). The app finds
 // the distro, runs the bundled installer there (once, or again to rejoin after
-// the laptop was removed), and starts the agent when it is not running. The
-// installer and binaries ship in the "agent" folder next to Meshly.exe.
+// the laptop was removed), starts the agent when it is not running, and keeps
+// Ubuntu running while the agent runs (keepAwake). The installer and binaries
+// ship in the "agent" folder next to Meshly.exe.
 
 const createNoWindow = 0x08000000
+
+// Keeping Ubuntu awake (docs/decisions/0027-keep-wsl-awake.md). Windows stops a
+// WSL distro a few seconds after the last wsl.exe command ends. With systemd on,
+// which new Ubuntu installs have, that happens even while programs run inside
+// it, and the agent stops with it. An open wsl.exe counts as someone using the
+// distro, so while the agent answers, Meshly holds one that only sleeps.
+//
+// The holder is not tied to the window: closing Meshly does not stop sharing
+// (Pause sharing does). flock keeps it to one per distro however often Meshly
+// is opened: another one ends at once, and the first keeps holding. It ends
+// when Ubuntu stops (wsl --shutdown, or Windows restarting).
+const (
+	awakeLock  = "/run/meshly-awake.lock"
+	awakeCheck = 10 * time.Second // also how soon a holder that went away is replaced
+)
+
+var awake = make(chan struct{}, 1)
+
+// wake has keepAwake look now: the agent has just started, and Ubuntu stops
+// within seconds of the command that started it unless something holds it.
+func wake() {
+	select {
+	case awake <- struct{}{}:
+	default:
+	}
+}
+
+func keepAwake() {
+	distro := ""
+	for {
+		// Asking the agent never starts Ubuntu: when it is stopped, nothing answers.
+		if agentRunning() {
+			if distro == "" {
+				distro = findDistro()
+			}
+			if distro != "" {
+				// Returns when Ubuntu stops, or at once while another holder runs.
+				wsl("-d", distro, "-u", "root", "--exec", "flock", "-n", awakeLock, "sleep", "infinity").Run()
+			}
+		}
+		select {
+		case <-awake:
+		case <-time.After(awakeCheck):
+		}
+	}
+}
 
 var setup struct {
 	mu   sync.Mutex
@@ -88,6 +135,11 @@ func agentRunning() bool {
 	return resp.StatusCode == 200
 }
 
+func fileExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
+}
+
 func tail(path string, n int) string {
 	b, _ := os.ReadFile(path)
 	if len(b) > n {
@@ -112,6 +164,7 @@ func runLogged(cmd *exec.Cmd) error {
 }
 
 func setupRoutes(mux *http.ServeMux) {
+	go keepAwake()
 	mux.HandleFunc("GET /api/setup/status", func(w http.ResponseWriter, r *http.Request) {
 		distro := findDistro()
 		installed := false
@@ -163,6 +216,8 @@ func setupRoutes(mux *http.ServeMux) {
 			msg := "\nDone. This laptop is sharing.\n"
 			if err != nil {
 				msg = "\nSetup failed: " + err.Error() + "\n"
+			} else {
+				wake()
 			}
 			f, _ := os.OpenFile(setupLogPath(), os.O_APPEND|os.O_WRONLY, 0o644)
 			f.WriteString(msg)
@@ -176,10 +231,17 @@ func setupRoutes(mux *http.ServeMux) {
 			writeJSON(w, 400, map[string]string{"error": "WSL with Ubuntu is not installed"})
 			return
 		}
-		if err := runLogged(wsl("-d", distro, "-u", "root", "--", "bash", "/opt/meshly/start-agent.sh")); err != nil {
+		// The start script that came with this Meshly when it is there: the one an
+		// older Meshly installed may trust a stale PID file and never start.
+		script := "/opt/meshly/start-agent.sh"
+		if p := filepath.Join(exeDir(), "agent", "start-agent.sh"); fileExists(p) {
+			script = toWSLPath(p)
+		}
+		if err := runLogged(wsl("-d", distro, "-u", "root", "--exec", "bash", script)); err != nil {
 			writeJSON(w, 500, map[string]string{"error": "the agent did not start; see the setup log"})
 			return
 		}
+		wake()
 		writeJSON(w, 200, map[string]string{"started": "agent"})
 	})
 }

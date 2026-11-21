@@ -8,9 +8,5 @@ PIKO=$2
 ENV=/opt/meshly/agent.env
 [ -f "$ENV" ] || { echo "the agent is not installed"; exit 1; }
 sed -i "s|^CP=.*|CP=$CP|; s|^PIKO=.*|PIKO=$PIKO|" "$ENV"
-PIDFILE=/var/lib/meshly-agent/agent.pid
-if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
-  kill -TERM -- "-$(cat "$PIDFILE")" 2>/dev/null || kill -TERM "$(cat "$PIDFILE")"
-  sleep 3
-fi
+bash /opt/meshly/stop-agent.sh # and wait until it has gone, or it would still look running
 bash /opt/meshly/start-agent.sh

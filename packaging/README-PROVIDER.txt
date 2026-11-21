@@ -19,6 +19,10 @@ credits for every hour your laptop helps. Your own programs always come first.
      (a minute or two the first time).
    - After that you can pause sharing or change how much CPU and memory you
      share at any time, and watch what Meshly uses in the live graphs.
+   - While sharing, Meshly keeps Ubuntu running (Windows would otherwise stop
+     it a few seconds after use, and the agent with it). Closing Meshly's
+     window does not stop sharing: use "Pause sharing" for that.
+   - After restarting Windows, open Meshly and press "Start sharing".
 
 4. "Earnings" shows your credits: one credit for every CPU core apps use on your
    laptop for an hour.
@@ -26,5 +30,8 @@ credits for every hour your laptop helps. Your own programs always come first.
 Notes
 - Shared apps run in containers inside WSL, with CPU and memory limits, at the
   lowest CPU priority, and are stopped as soon as you need the memory.
+- If Meshly says another program is using 127.0.0.1:7070, an older agent
+  (for example one installed with "ccloud join") is still running in Ubuntu.
+  The setup log shows the command that turns it off.
 - This is a student project (MVP), not a hardened sandbox: share with a
   community you trust.

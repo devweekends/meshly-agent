@@ -33,11 +33,7 @@ fi
 
 echo "[3/4] Installing the Meshly agent..."
 STATE=/var/lib/meshly-agent
-PIDFILE=$STATE/agent.pid
-if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
-  kill -TERM -- "-$(cat "$PIDFILE")" 2>/dev/null || kill -TERM "$(cat "$PIDFILE")" || true
-  sleep 3
-fi
+bash "$HERE/stop-agent.sh" # and wait until it has gone, or it would still look running below
 # Join afresh with the new key: forget the old identity and what it ran.
 OLD=$(sed -n 's/.*"machine_id":"\([^"]*\)".*/\1/p' "$STATE/identity.json" 2>/dev/null || true)
 [ -n "$OLD" ] && podman ps -aq --filter "label=fyp.machine=$OLD" | xargs -r podman rm -f >/dev/null || true
@@ -46,6 +42,7 @@ mkdir -p /opt/meshly "$STATE"
 install -m 0755 "$HERE/meshly-agent" /opt/meshly/agent
 rm -f /opt/meshly/piko # tunnels now open inside the agent (Piko's Go library)
 install -m 0755 "$HERE/start-agent.sh" /opt/meshly/start-agent.sh
+install -m 0755 "$HERE/stop-agent.sh" /opt/meshly/stop-agent.sh
 install -m 0755 "$HERE/update-agent.sh" /opt/meshly/update-agent.sh
 umask 077
 cat > /opt/meshly/agent.env <<EOF

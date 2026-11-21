@@ -1,6 +1,7 @@
 // Command ccloud is the provider CLI for Linux servers: it joins a server to
 // the platform's pool (community cloud or an organization's) and manages the
-// agent it installs as a systemd service.
+// agent it installs as a systemd service. On any computer (Linux, macOS,
+// Windows) it also logs people in to their VPSs: login and ssh.
 //
 //	ccloud login  --server URL --email you@org.com        save a session (asks for the password)
 //	ccloud join   [--server URL] [--key KEY] [--name N] [--cpu M] [--mem MB]
@@ -16,6 +17,8 @@
 //	ccloud pause | resume                                  stop / start taking work
 //	ccloud leave                                           stop and remove the agent service
 //	ccloud logs                                            follow the agent's log
+//	ccloud ssh NAME [COMMAND]                              log in to one of your VPSs (ssh.go)
+//	ccloud ssh config NAME                                 a ~/.ssh/config block for plain ssh
 package main
 
 import (
@@ -30,6 +33,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -137,6 +141,12 @@ func main() {
 	}
 	cmd, args := os.Args[1], os.Args[2:]
 	switch cmd {
+	case "join", "status", "limits", "pause", "resume", "leave", "logs":
+		if runtime.GOOS != "linux" {
+			die("ccloud %s is for Linux servers, which join the pool. On this computer, ccloud logs you in to your VPSs: ccloud login, then ccloud ssh NAME", cmd)
+		}
+	}
+	switch cmd {
 	case "login":
 		login(args)
 	case "join":
@@ -156,6 +166,8 @@ func main() {
 		c := exec.Command("journalctl", "-u", serviceName, "-n", "100", "-f")
 		c.Stdout, c.Stderr = os.Stdout, os.Stderr
 		c.Run()
+	case "ssh":
+		sshCmd(args)
 	default:
 		fmt.Println(strings.TrimSpace(usage))
 		os.Exit(2)
@@ -163,12 +175,14 @@ func main() {
 }
 
 const usage = `
-ccloud: join this Linux server to the platform's pool.
+ccloud: join this Linux server to the platform's pool, and reach your VPSs
+from any computer (Linux, macOS, Windows: login and ssh).
 
   ccloud login  --server URL --email you@org.com
   ccloud join   [--server URL] [--key KEY] [--name NAME] [--cpu MILLICORES] [--mem MB]
   ccloud join   --builder --key KEY [--server URL] [--name NAME]
   ccloud status | limits --cpu M --mem MB | pause | resume | leave | logs
+  ccloud ssh NAME [COMMAND] | ssh config NAME          your VPSs (after ccloud login)
 `
 
 func login(args []string) {
@@ -180,7 +194,7 @@ func login(args []string) {
 		die("login needs --server and --email")
 	}
 	fmt.Print("password: ")
-	pw := readLine()
+	pw := readPassword()
 	c := config{Server: strings.TrimSuffix(*server, "/"), Email: *email}
 	var reply struct {
 		Token string `json:"token"`
@@ -203,12 +217,65 @@ func login(args []string) {
 	fmt.Printf("logged in as %s (%s, %s)\n", *email, reply.User.Role, cloud)
 }
 
-// readLine reads a line from the terminal without echoing it when it can.
-func readLine() string {
-	exec.Command("stty", "-echo").Run()
-	defer func() { exec.Command("stty", "echo").Run(); fmt.Println() }()
+// readPassword reads a line without showing it as it is typed (the
+// terminal's echo is off meanwhile, and on again even after Ctrl+C). It
+// used to run stty without the terminal as its input, which failed
+// silently: the password showed.
+func readPassword() string {
+	restore := noEcho()
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt)
+	go func() {
+		if _, ok := <-stop; ok {
+			restore()
+			fmt.Println()
+			os.Exit(130)
+		}
+	}()
 	s, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+	signal.Stop(stop)
+	close(stop)
+	restore()
+	fmt.Println()
 	return strings.TrimSpace(s)
+}
+
+// vpsTools installs xfsprogs when it is missing: VPS disks live in an XFS
+// store that can clone them (decision 0021). Without it the server still
+// joins and runs apps, only no VPSs.
+func vpsTools() {
+	if _, err := exec.LookPath("mkfs.xfs"); err == nil {
+		return
+	}
+	var cmd *exec.Cmd
+	switch {
+	case has("apt-get"):
+		cmd = exec.Command("apt-get", "install", "-y", "xfsprogs")
+		cmd.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive")
+	case has("dnf"):
+		cmd = exec.Command("dnf", "install", "-y", "xfsprogs")
+	case has("yum"):
+		cmd = exec.Command("yum", "install", "-y", "xfsprogs")
+	}
+	if cmd != nil {
+		fmt.Println("installing xfsprogs (for VPS disks)…")
+		if out, err := cmd.CombinedOutput(); err == nil {
+			return
+		} else {
+			fmt.Fprintf(os.Stderr, "%s\n", lastLine(string(out)))
+		}
+	}
+	fmt.Fprintln(os.Stderr, "warning: xfsprogs is not installed, so this server can't host VPSs (apps are fine). Install it and restart the agent: apt install xfsprogs, or dnf install xfsprogs")
+}
+
+func has(bin string) bool {
+	_, err := exec.LookPath(bin)
+	return err == nil
+}
+
+func lastLine(s string) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	return lines[len(lines)-1]
 }
 
 func join(args []string) {
@@ -242,6 +309,7 @@ func join(args []string) {
 		if _, err := exec.LookPath("podman"); err != nil {
 			die("podman is not installed: install it first (apt install podman, or dnf install podman)")
 		}
+		vpsTools()
 		*cpu, *mem = askShare(*cpu, *mem)
 	}
 	c := config{Server: strings.TrimSuffix(*server, "/"), Token: saved.Token}

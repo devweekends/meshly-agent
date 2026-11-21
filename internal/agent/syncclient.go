@@ -32,6 +32,10 @@ func (a *Agent) syncOnce(ctx context.Context, leaving bool) (proto.SyncResponse,
 	insts := a.report()
 	key := a.reportKey(insts)
 	host := a.host.Last()
+	if a.vps != nil {
+		host.VPSStore, host.VPSRoomMB, host.VPSStoreError = a.vps.hostInfo()
+		host.VPSSetAside = host.VPSStore // decision 0023: an older disk of a VPS is set aside, never taken for its own
+	}
 	a.mu.Lock()
 	have := a.desired.Version
 	a.lastSent, a.lastSentHost = key, host
@@ -58,7 +62,8 @@ func (a *Agent) syncOnce(ctx context.Context, leaving bool) (proto.SyncResponse,
 	builds, buildLines := a.buildReports()
 
 	body, _ := json.Marshal(proto.SyncRequest{HaveVersion: have, Leaving: leaving, Instances: insts, Host: host,
-		OfferCPUMilli: offerCPU, OfferMemMB: offerMem, RuntimeError: runtimeErr, Samples: samples, Builds: builds})
+		OfferCPUMilli: offerCPU, OfferMemMB: offerMem, RuntimeError: runtimeErr, Samples: samples, Builds: builds,
+		VPS: a.vpsReports()})
 	reqCtx, cancel := context.WithTimeout(ctx, 35*time.Second) // the server holds at most -hold (10 s by default)
 	defer cancel()
 	var kicked atomic.Bool

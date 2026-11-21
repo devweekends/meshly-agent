@@ -23,7 +23,7 @@ import (
 
 const createNoWindow = 0x08000000
 
-// Keeping Ubuntu awake (docs/decisions/0022-keep-wsl-awake.md). Windows stops a
+// Keeping Ubuntu awake (docs/decisions/0027-keep-wsl-awake.md). Windows stops a
 // WSL distro a few seconds after the last wsl.exe command ends. With systemd on,
 // which new Ubuntu installs have, that happens even while programs run inside
 // it, and the agent stops with it. An open wsl.exe counts as someone using the

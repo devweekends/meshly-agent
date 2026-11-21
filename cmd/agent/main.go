@@ -9,6 +9,7 @@ import (
 	"syscall"
 
 	"fyp/internal/agent"
+	"fyp/internal/nbd"
 )
 
 func main() {
@@ -31,8 +32,18 @@ func main() {
 		buildkit = "docker-container://buildkit"
 	}
 	flag.StringVar(&c.BuildKitHost, "buildkit-host", buildkit, "builder machines: the BuildKit Railpack builds on (env BUILDKIT_HOST)")
+	flag.IntVar(&c.VPSStoreGB, "vps-store-gb", 200, "the most the VPS store may grow to, in GB, when it is an XFS image (it takes only what its disks use)")
+	flag.BoolVar(&c.VPSWriteLog, "vps-write-log", true, "serve VPS disks through NBD and send every write to the hub within seconds, where this machine can (false: photos every minute only)")
+	release := flag.Int("release-nbd", -1, "let /dev/nbdN go and exit: a VPS disk no agent will serve again (whatever is mounted on it gets I/O errors)")
 	flag.Parse()
 	log.SetPrefix("[" + c.Name + "] ")
+	if *release >= 0 {
+		if err := nbd.Release(*release); err != nil {
+			log.Fatal(err)
+		}
+		log.Printf("nbd%d released", *release)
+		return
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

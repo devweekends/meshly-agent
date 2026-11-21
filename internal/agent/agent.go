@@ -29,6 +29,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -50,6 +51,12 @@ type Config struct {
 	// Builder machines (builder.go): Railpack, and the BuildKit it builds on.
 	RailpackBin  string
 	BuildKitHost string // e.g. docker-container://buildkit
+	// VPSStoreGB is the most the VPS store may grow to when it is an XFS
+	// image (vpsdisk.OpenStore); it takes only what its disks use.
+	VPSStoreGB int
+	// VPSWriteLog serves VPS disks through NBD, every write logged and sent
+	// to the hub within seconds (decision 0022), where the machine can.
+	VPSWriteLog bool
 }
 
 type Agent struct {
@@ -83,11 +90,16 @@ type Agent struct {
 	builds        map[string]*buildRun     // builder machines: the builds given (builder.go)
 	registry      string                   // the control plane's registry this machine has a login for
 	lastBuildKick time.Time
+	vps           *vpsManager // this machine's VPSs (vps.go)
+	// vpsFresh: the desired state came from the control plane since this agent
+	// started, so a VPS it no longer lists may be stopped (vps.go, rule 2).
+	vpsFresh bool
 
 	paused    atomic.Bool
 	resume    chan struct{}
 	kick      chan struct{} // ends the held sync early to report a change
 	reconcile chan struct{}
+	vpsKick   chan struct{} // the VPS manager looks again at once
 }
 
 func New(cfg Config) *Agent {
@@ -107,6 +119,7 @@ func New(cfg Config) *Agent {
 		resume:     make(chan struct{}, 1),
 		kick:       make(chan struct{}, 1),
 		reconcile:  make(chan struct{}, 1),
+		vpsKick:    make(chan struct{}, 1),
 		tun:        &Tunnels{URL: cfg.PikoURL},
 	}
 }
@@ -123,6 +136,18 @@ func (a *Agent) Run(ctx context.Context) error {
 		return err
 	}
 	a.rt = &Podman{Bin: a.cfg.RuntimeBin, Machine: a.id.MachineID, EnvDir: filepath.Join(a.cfg.StateDir, "env")}
+	if a.cfg.VPSStoreGB <= 0 {
+		a.cfg.VPSStoreGB = 200
+	}
+	a.vps = newVPSManager(a.cfg.RuntimeBin, a.id.MachineID, a.cfg.StateDir, a.cfg.VPSStoreGB, func() {
+		signal(a.vpsKick)
+		signal(a.kick) // report the change at once
+	})
+	a.vps.hub = &hubClient{base: strings.TrimSuffix(a.cfg.CP, "/"), token: a.id.Token, http: &http.Client{Timeout: 10 * time.Minute}}
+	a.vps.writeLog = a.cfg.VPSWriteLog
+	// Stopping, the agent leaves VPS disks' devices to the next one: the
+	// kernel holds their I/O until it takes them over.
+	defer a.vps.stopServers()
 	a.loadState()
 	a.host.Read()
 	time.Sleep(time.Second)
@@ -137,6 +162,10 @@ func (a *Agent) Run(ctx context.Context) error {
 	go a.watchLoop(ctx)
 	go a.metricsLoop(ctx)
 	go a.healthLoop(ctx)
+	go a.vpsLoop(ctx)
+	go a.copyLoop(ctx)
+	go a.logLoop(ctx)
+	go a.tunnelLoop(ctx)
 	if a.cfg.LocalAddr != "" {
 		go a.serveLocal()
 	}
@@ -184,6 +213,7 @@ func (a *Agent) apply(resp proto.SyncResponse) {
 	a.mu.Lock()
 	changed := resp.Version != a.desired.Version
 	a.desired = resp
+	a.vpsFresh = true
 	a.lastSyncOK, a.lastErr = time.Now().UnixMilli(), ""
 	if changed {
 		a.saveState()
@@ -201,9 +231,10 @@ func (a *Agent) apply(resp proto.SyncResponse) {
 		a.loginRegistry(resp.Registry)
 	}
 	if changed {
-		log.Printf("desired state version %d: %d instance(s)", resp.Version, len(resp.Instances))
+		log.Printf("desired state version %d: %d instance(s), %d VPS", resp.Version, len(resp.Instances), len(resp.VPS))
 	}
 	signal(a.reconcile)
+	signal(a.vpsKick)
 }
 
 // report describes every desired instance as the machine sees it right now.
@@ -302,13 +333,29 @@ const hostKickEvery = 10 * time.Second
 // reportKey is what the watch loop compares with the last sync, to end the
 // held sync early when something worth reporting changed.
 func (a *Agent) reportKey(insts []proto.InstanceReport) string {
+	return reportKeyOf(insts, a.vpsReports(), a)
+}
+
+// reportKeyOf leaves out the VPS figures that move all the time (how far
+// behind its disk is): they go with every sync, at most -hold apart, and a
+// sync cut short each time one moved would never finish, until the VPSs
+// paused for want of word from the control plane. A change of disk mode or
+// of slowing still counts.
+func reportKeyOf(insts []proto.InstanceReport, vps []proto.VPSReport, a *Agent) string {
+	steady := make([]proto.VPSReport, len(vps))
+	for i, r := range vps {
+		r.LagMS, r.BacklogBytes, r.UploadBps = 0, 0, 0
+		steady[i] = r
+	}
+	vps = steady
 	a.mu.Lock()
 	runtimeErr := a.runtimeErr
 	a.mu.Unlock()
 	b, _ := json.Marshal(struct {
 		I []proto.InstanceReport
+		V []proto.VPSReport
 		R string
-	}{insts, runtimeErr})
+	}{insts, vps, runtimeErr})
 	return string(b)
 }
 
@@ -335,7 +382,12 @@ func (a *Agent) leave(why string) {
 		}
 	}
 	a.mu.Lock()
+	// VPSs are left as they are (vps.go): on a pause the VPS manager stops them,
+	// and an agent that is only restarting leaves them running. Clearing the
+	// desired state stops nothing, since it no longer counts as fresh.
 	a.desired = proto.SyncResponse{Version: a.desired.Version, Mode: a.desired.Mode}
+	a.vpsFresh = false
 	a.saveState()
 	a.mu.Unlock()
+	signal(a.vpsKick)
 }

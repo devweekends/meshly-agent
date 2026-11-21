@@ -17,6 +17,13 @@ if ! command -v podman >/dev/null; then
   apt-get install -y -qq podman crun >/dev/null
 fi
 podman --version
+# VPS disks live in an XFS store that can clone them (decision 0021). Without
+# xfsprogs the laptop still shares, only it hosts no VPSs.
+if ! command -v mkfs.xfs >/dev/null; then
+  export DEBIAN_FRONTEND=noninteractive
+  { apt-get install -y -qq xfsprogs >/dev/null 2>&1 || { apt-get update -qq && apt-get install -y -qq xfsprogs >/dev/null; }; } \
+    || echo "warning: xfsprogs could not be installed: this laptop won't host VPSs"
+fi
 
 echo "[2/4] Configuring Podman..."
 mkdir -p /etc/containers

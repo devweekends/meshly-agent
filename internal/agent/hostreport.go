@@ -27,6 +27,18 @@ type HostReporter struct {
 	device    proto.DeviceReport
 }
 
+// kvmWorks says whether /dev/kvm opens here, read once per agent start: a
+// microVM tier of VPS needs it, and some Windows builds have stopped offering
+// nested virtualization to WSL, so it is asked again each time the agent starts.
+var kvmWorks = sync.OnceValue(func() bool {
+	f, err := os.OpenFile("/dev/kvm", os.O_RDWR, 0)
+	if err != nil {
+		return false
+	}
+	f.Close()
+	return true
+})
+
 // deviceFresh is how long the desktop app's last device report counts.
 const deviceFresh = 15 * time.Second
 
@@ -67,6 +79,7 @@ func (h *HostReporter) Read() proto.HostReport {
 	h.lastBusy, h.lastTotal = busy, all
 	cores := runtime.NumCPU()
 	r.HWCPUMilli, r.HWMemMB = cores*1000, total
+	r.KVM = kvmWorks()
 	reserveCPU := cores * 100 // keep 10% of the CPU for the owner
 	r.FreeCPUMilli = max(0, int((100-r.CPUBusyPct)/100*float64(cores*1000))-reserveCPU)
 	r.FreeMemMB = max(0, avail-h.Reserve(total))

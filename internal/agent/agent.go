@@ -69,6 +69,7 @@ type Agent struct {
 
 	mu            sync.Mutex
 	desired       proto.SyncResponse
+	trafficCarry  map[string]proto.Traffic // by endpoint, until a copy's reading carries it (metrics.go)
 	starting      map[string]bool
 	startErr      map[string]string
 	evicted       map[string]string

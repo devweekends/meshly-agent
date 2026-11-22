@@ -104,7 +104,7 @@ func (a *Agent) reconcileOnce() {
 	targets := map[string]healthTarget{}
 	for _, s := range desired.Instances {
 		if c, ok := have[s.ID]; ok && s.Health != nil && s.Kind == proto.KindService && c.State == "running" && c.HostPort > 0 {
-			targets[s.ID] = healthTarget{id: s.ID, container: c.Name, port: c.HostPort, check: fillHealth(*s.Health)}
+			targets[s.ID] = healthTarget{id: s.ID, container: c.Name, port: c.HostPort, appPort: s.Port, check: fillHealth(*s.Health)}
 		}
 	}
 	wanted := map[string]bool{}

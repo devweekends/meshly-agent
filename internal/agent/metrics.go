@@ -74,13 +74,52 @@ func (a *Agent) sample() {
 	samples = append(samples, dev, proto.Sample{At: now, Instance: "*", CPUPct: meshlyPct / cores,
 		CPUMilli: int(meshlyPct*10 + 0.5), MemMB: meshlyMem, MemTotalMB: dev.MemTotalMB})
 
+	traffic := a.tun.TakeTraffic()
 	a.mu.Lock()
+	a.attachTraffic(samples, traffic)
 	a.usage = usage
 	a.samples = append(a.samples, samples...)
 	if over := len(a.samples) - maxSamples; over > 0 {
 		a.samples = a.samples[over:]
 	}
 	a.mu.Unlock()
+}
+
+// attachTraffic puts what visitors asked each app (by endpoint) on the reading
+// of its copy here: a machine runs at most one copy of an app. A copy with no
+// reading this time (its stats failed) keeps it for the next one; an app no
+// longer here is dropped. a.mu held.
+func (a *Agent) attachTraffic(samples []proto.Sample, traffic map[string]proto.Traffic) {
+	if a.trafficCarry == nil {
+		a.trafficCarry = map[string]proto.Traffic{}
+	}
+	for ep, t := range traffic {
+		c := a.trafficCarry[ep]
+		c.Add(t)
+		a.trafficCarry[ep] = c
+	}
+	if len(a.trafficCarry) == 0 {
+		return
+	}
+	endpointOf, here := map[string]string{}, map[string]bool{}
+	for _, s := range a.desired.Instances {
+		if s.Endpoint != "" {
+			endpointOf[s.ID] = s.Endpoint
+			here[s.Endpoint] = true
+		}
+	}
+	for i := range samples {
+		ep := endpointOf[samples[i].Instance]
+		if t, ok := a.trafficCarry[ep]; ok && ep != "" {
+			samples[i].Traffic = &t
+			delete(a.trafficCarry, ep)
+		}
+	}
+	for ep := range a.trafficCarry {
+		if !here[ep] {
+			delete(a.trafficCarry, ep)
+		}
+	}
 }
 
 // sentUpTo drops the readings a sync delivered: everything up to and including at.

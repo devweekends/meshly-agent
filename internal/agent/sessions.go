@@ -36,7 +36,7 @@ import (
 // for each session:
 //
 //	pty  the dashboard's terminal: frames of typing, output and resizes
-//	ssh  an SSH connection (`ccloud ssh`): the agent is the SSH server, and
+//	ssh  an SSH connection (`meshly ssh`): the agent is the SSH server, and
 //	     lets in the VPS owner's keys only
 //
 // Either way the session is `podman exec` in the VPS's container, on a

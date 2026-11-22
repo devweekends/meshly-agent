@@ -31,7 +31,7 @@ Notes
 - Shared apps run in containers inside WSL, with CPU and memory limits, at the
   lowest CPU priority, and are stopped as soon as you need the memory.
 - If Meshly says another program is using 127.0.0.1:7070, an older agent
-  (for example one installed with "ccloud join") is still running in Ubuntu.
+  (for example one installed with "meshly join", or "ccloud join" before) is still running in Ubuntu.
   The setup log shows the command that turns it off.
 - This is a student project (MVP), not a hardened sandbox: share with a
   community you trust.

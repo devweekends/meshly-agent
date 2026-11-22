@@ -1,24 +1,24 @@
-// Command ccloud is the provider CLI for Linux servers: it joins a server to
+// Command meshly is the provider CLI for Linux servers: it joins a server to
 // the platform's pool (community cloud or an organization's) and manages the
 // agent it installs as a systemd service. On any computer (Linux, macOS,
 // Windows) it also logs people in to their VPSs: login and ssh.
 //
-//	ccloud login  --server URL --email you@org.com        save a session (asks for the password)
-//	ccloud join   [--server URL] [--key KEY] [--name N] [--cpu M] [--mem MB]
+//	meshly login  --server URL --email you@org.com        save a session (asks for the password)
+//	meshly join   [--server URL] [--key KEY] [--name N] [--cpu M] [--mem MB]
 //	              KEY is your server key in an organization (your Servers page)
 //	              or a join key from the dashboard; without --key, the saved
 //	              session promises capacity first. Asks how much CPU and memory
 //	              to share unless --cpu and --mem say.
-//	ccloud join   --builder --key KEY [--server URL] [--name N]
+//	meshly join   --builder --key KEY [--server URL] [--name N]
 //	              a builder, with its key from Admin > Builders: builds apps
 //	              from source with Docker and Railpack, runs no apps
-//	ccloud status                                          what the local agent says
-//	ccloud limits --cpu M --mem MB                         change what is shared
-//	ccloud pause | resume                                  stop / start taking work
-//	ccloud leave                                           stop and remove the agent service
-//	ccloud logs                                            follow the agent's log
-//	ccloud ssh NAME [COMMAND]                              log in to one of your VPSs (ssh.go)
-//	ccloud ssh config NAME                                 a ~/.ssh/config block for plain ssh
+//	meshly status                                          what the local agent says
+//	meshly limits --cpu M --mem MB                         change what is shared
+//	meshly pause | resume                                  stop / start taking work
+//	meshly leave                                           stop and remove the agent service
+//	meshly logs                                            follow the agent's log
+//	meshly ssh NAME [COMMAND]                              log in to one of your VPSs (ssh.go)
+//	meshly ssh config NAME                                 a ~/.ssh/config block for plain ssh
 package main
 
 import (
@@ -42,15 +42,38 @@ import (
 )
 
 const (
-	agentBin    = "/usr/local/bin/ccloud-agent"
-	agentEnv    = "/etc/ccloud/agent.env"
-	unitFile    = "/etc/systemd/system/ccloud-agent.service"
-	stateDir    = "/var/lib/ccloud-agent"
-	localAPI    = "http://127.0.0.1:7070"
-	serviceName = "ccloud-agent"
+	localAPI = "http://127.0.0.1:7070"
 	// buildkitImage runs the BuildKit that Railpack builds on, on a builder.
 	buildkitImage = "moby/buildkit:v0.34.1"
 )
+
+// layout is where a server's agent lives. The CLI was called ccloud until
+// 2026-11-23 (decision 0033): a server that joined then keeps its agent where
+// ccloud put it, and meshly manages it there; a server that joins now gets the
+// new names. The state folder isn't /var/lib/meshly-agent: the desktop app's
+// agent in WSL keeps its identity there.
+type layout struct{ bin, env, unit, state, service string }
+
+var (
+	newLayout = layout{"/usr/local/bin/meshly-agent", "/etc/meshly-agent/agent.env",
+		"/etc/systemd/system/meshly-agent.service", "/var/lib/meshly-server", "meshly-agent"}
+	oldLayout = layout{"/usr/local/bin/ccloud-agent", "/etc/ccloud/agent.env",
+		"/etc/systemd/system/ccloud-agent.service", "/var/lib/ccloud-agent", "ccloud-agent"}
+	installed = whichLayout()
+
+	agentBin, agentEnv, unitFile = installed.bin, installed.env, installed.unit
+	stateDir, serviceName        = installed.state, installed.service
+)
+
+// whichLayout: the new one, unless this server's agent was installed by ccloud.
+func whichLayout() layout {
+	if _, err := os.Stat(newLayout.unit); err != nil {
+		if _, err := os.Stat(oldLayout.unit); err == nil {
+			return oldLayout
+		}
+	}
+	return newLayout
+}
 
 type config struct {
 	Server string `json:"server"`
@@ -63,12 +86,18 @@ func configPath() string {
 	if err != nil {
 		dir = "/root/.config"
 	}
-	return filepath.Join(dir, "ccloud", "config.json")
+	return filepath.Join(dir, "meshly", "config.json")
 }
 
+// loadConfig reads the saved session, or the one ccloud saved before the
+// rename (the next save writes it under meshly).
 func loadConfig() config {
 	var c config
-	if b, err := os.ReadFile(configPath()); err == nil {
+	b, err := os.ReadFile(configPath())
+	if err != nil {
+		b, err = os.ReadFile(filepath.Join(filepath.Dir(filepath.Dir(configPath())), "ccloud", "config.json"))
+	}
+	if err == nil {
 		json.Unmarshal(b, &c)
 	}
 	return c
@@ -81,7 +110,7 @@ func saveConfig(c config) error {
 }
 
 func die(format string, a ...any) {
-	fmt.Fprintf(os.Stderr, "ccloud: "+format+"\n", a...)
+	fmt.Fprintf(os.Stderr, "meshly: "+format+"\n", a...)
 	os.Exit(1)
 }
 
@@ -143,7 +172,7 @@ func main() {
 	switch cmd {
 	case "join", "status", "limits", "pause", "resume", "leave", "logs":
 		if runtime.GOOS != "linux" {
-			die("ccloud %s is for Linux servers, which join the pool. On this computer, ccloud logs you in to your VPSs: ccloud login, then ccloud ssh NAME", cmd)
+			die("meshly %s is for Linux servers, which join the pool. On this computer, meshly logs you in to your VPSs: meshly login, then meshly ssh NAME", cmd)
 		}
 	}
 	switch cmd {
@@ -175,14 +204,14 @@ func main() {
 }
 
 const usage = `
-ccloud: join this Linux server to the platform's pool, and reach your VPSs
+meshly: join this Linux server to the platform's pool, and reach your VPSs
 from any computer (Linux, macOS, Windows: login and ssh).
 
-  ccloud login  --server URL --email you@org.com
-  ccloud join   [--server URL] [--key KEY] [--name NAME] [--cpu MILLICORES] [--mem MB]
-  ccloud join   --builder --key KEY [--server URL] [--name NAME]
-  ccloud status | limits --cpu M --mem MB | pause | resume | leave | logs
-  ccloud ssh NAME [COMMAND] | ssh config NAME          your VPSs (after ccloud login)
+  meshly login  --server URL --email you@org.com
+  meshly join   [--server URL] [--key KEY] [--name NAME] [--cpu MILLICORES] [--mem MB]
+  meshly join   --builder --key KEY [--server URL] [--name NAME]
+  meshly status | limits --cpu M --mem MB | pause | resume | leave | logs
+  meshly ssh NAME [COMMAND] | ssh config NAME          your VPSs (after meshly login)
 `
 
 func login(args []string) {
@@ -293,7 +322,7 @@ func join(args []string) {
 		die("join installs a system service: run it with sudo")
 	}
 	if *server == "" {
-		die("join needs --server (or ccloud login first)")
+		die("join needs --server (or meshly login first)")
 	}
 	if _, err := exec.LookPath("systemctl"); err != nil {
 		die("this server has no systemd: the agent runs as a systemd service")
@@ -315,7 +344,7 @@ func join(args []string) {
 	c := config{Server: strings.TrimSuffix(*server, "/"), Token: saved.Token}
 	if *key == "" {
 		if c.Token == "" {
-			die("no --key and not logged in: run ccloud login, or copy a join key from the dashboard")
+			die("no --key and not logged in: run meshly login, or copy a join key from the dashboard")
 		}
 		var out struct {
 			Join struct {
@@ -350,7 +379,7 @@ func join(args []string) {
 		flags = " -runtime docker -railpack " + railpack
 	}
 	unit := `[Unit]
-Description=Community Cloud agent: ` + what + `
+Description=Meshly agent: ` + what + `
 After=` + after + `
 Wants=network-online.target
 
@@ -379,7 +408,7 @@ WantedBy=multi-user.target
 			return
 		}
 	}
-	fmt.Println("the agent is running but has not synced yet: see ccloud logs")
+	fmt.Println("the agent is running but has not synced yet: see meshly logs")
 }
 
 // most is the most this server can share: all but the system's reserve (a

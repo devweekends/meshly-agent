@@ -25,9 +25,9 @@ if [ -n "$HOLD" ]; then
     exit 0
   fi
   echo "Another program ($HOLDER) is using $LOCAL, the address Meshly's window uses to reach its agent, so the agent was not started."
-  if [ "$HOLDER" = ccloud-agent ]; then
-    echo "It is an older Community Cloud agent, installed with 'ccloud join'. Turn it off by running this in PowerShell, then try again in Meshly:"
-    echo "  wsl -d ${WSL_DISTRO_NAME:-Ubuntu} -u root -- systemctl disable --now ccloud-agent"
+  if [ "$HOLDER" = ccloud-agent ] || [ "$HOLDER" = meshly-agent ]; then
+    echo "It is a server agent, installed with 'meshly join' (or 'ccloud join', its old name). Turn it off by running this in PowerShell, then try again in Meshly:"
+    echo "  wsl -d ${WSL_DISTRO_NAME:-Ubuntu} -u root -- systemctl disable --now $HOLDER"
   fi
   exit 1
 fi

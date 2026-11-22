@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/andydunstall/piko/client"
+
+	"fyp/internal/proto"
 )
 
 // Tunnels keeps one Piko tunnel per app this machine serves (a primary copy of
@@ -61,6 +63,8 @@ import (
 // the Shutdown, is cut.
 type Tunnels struct {
 	URL string // Piko upstream URL, e.g. https://tunnel.example.com
+
+	traffic trafficMeter // what visitors asked each app, between readings (traffic.go)
 
 	mu sync.Mutex
 	m  map[string]*tunnel // the current tunnel of each app; a renewed one's old tunnel is not here
@@ -262,7 +266,7 @@ func (ts *Tunnels) start(ep string, port int, token string, exp int64) *tunnel {
 			tn.active.Add(1)
 			go func() {
 				defer tn.active.Add(-1)
-				forward(stream, addr)
+				forward(stream, addr, ep, &ts.traffic)
 			}()
 		}
 	}()
@@ -273,25 +277,42 @@ func (ts *Tunnels) start(ep string, port int, token string, exp int64) *tunnel {
 // app's port and back, until either side closes. It then closes both, as Piko's
 // own forwarder does: an exchange ends when one side closes, and the other
 // must not be left hanging. If the app's port does not answer, the stream is
-// closed and Piko answers the visitor with a 502.
-func forward(stream net.Conn, addr string) {
+// closed and Piko answers the visitor with a 502. Both directions are also
+// read on the side, to count requests (traffic.go); the bytes pass unchanged.
+func forward(stream net.Conn, addr, ep string, m *trafficMeter) {
 	defer stream.Close()
 	app, err := net.DialTimeout("tcp", addr, dialApp)
 	if err != nil {
+		if m != nil {
+			m.refused(ep)
+		}
 		return
 	}
 	defer app.Close()
+	asked, answers := newTap(), newTap()
+	if m != nil {
+		go meterHTTP(m, ep, asked.reader(), answers.reader())
+	} else {
+		asked.close()
+		answers.close()
+	}
 	ended := make(chan struct{}, 2) // room for both copies, so the later one never blocks
 	go func() {
-		io.Copy(app, stream) // the request, and anything else the visitor sends
+		io.Copy(app, io.TeeReader(stream, asked)) // the request, and anything else the visitor sends
+		asked.close()
 		ended <- struct{}{}
 	}()
 	go func() {
-		io.Copy(stream, app) // the answer
+		io.Copy(stream, io.TeeReader(app, answers)) // the answer
+		answers.close()
 		ended <- struct{}{}
 	}()
 	<-ended // the deferred closes then end the other copy too
 }
+
+// TakeTraffic hands over what visitors asked each app (by endpoint) since the
+// last call.
+func (ts *Tunnels) TakeTraffic() map[string]proto.Traffic { return ts.traffic.take() }
 
 // Up reports whether the app's tunnel is connected: visitors can reach it.
 // While Piko's library reconnects after network trouble, it still says so.

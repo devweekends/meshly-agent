@@ -104,20 +104,20 @@ func TestProbeHTTP(t *testing.T) {
 	hc := fillHealth(proto.HealthCheck{Type: proto.CheckHTTP, Path: "/healthz", TimeoutS: 1})
 	ctx := context.Background()
 
-	if err := probe(ctx, hc, port); err != nil {
+	if err := probe(ctx, hc, port, 0); err != nil {
 		t.Fatalf("200: %v", err)
 	}
 	code.Store(500)
-	if err := probe(ctx, hc, port); err == nil || err.Error() != "GET /healthz: 500" {
+	if err := probe(ctx, hc, port, 0); err == nil || err.Error() != "GET /healthz: 500" {
 		t.Fatalf("500: want \"GET /healthz: 500\", got %v", err)
 	}
 	hc.Path = "/moved"
-	if err := probe(ctx, hc, port); err != nil {
+	if err := probe(ctx, hc, port, 0); err != nil {
 		t.Fatalf("a redirect is an answer: %v", err)
 	}
 	hc.Path = "/hang"
 	start := time.Now()
-	if err := probe(ctx, hc, port); err == nil || !strings.Contains(err.Error(), "no answer in time") {
+	if err := probe(ctx, hc, port, 0); err == nil || !strings.Contains(err.Error(), "no answer in time") {
 		t.Fatalf("a hung app: want a timeout, got %v", err)
 	}
 	if d := time.Since(start); d > 1500*time.Millisecond {
@@ -143,7 +143,7 @@ func TestProbeTCP(t *testing.T) {
 		}
 	}()
 	defer ln.Close()
-	if err := probe(ctx, hc, ln.Addr().(*net.TCPAddr).Port); err != nil {
+	if err := probe(ctx, hc, ln.Addr().(*net.TCPAddr).Port, 0); err != nil {
 		t.Fatalf("a listening app failed: %v", err)
 	}
 
@@ -159,7 +159,7 @@ func TestProbeTCP(t *testing.T) {
 		}
 	}()
 	defer px.Close()
-	if err := probe(ctx, hc, px.Addr().(*net.TCPAddr).Port); err == nil || !strings.Contains(err.Error(), "closes connections at once") {
+	if err := probe(ctx, hc, px.Addr().(*net.TCPAddr).Port, 0); err == nil || !strings.Contains(err.Error(), "closes connections at once") {
 		t.Fatalf("accept-then-close passed: %v", err)
 	}
 
@@ -167,9 +167,18 @@ func TestProbeTCP(t *testing.T) {
 	gone, _ := net.Listen("tcp", "127.0.0.1:0")
 	port := gone.Addr().(*net.TCPAddr).Port
 	gone.Close()
-	if err := probe(ctx, hc, port); err == nil || !strings.Contains(err.Error(), "refuses") {
+	if err := probe(ctx, hc, port, 0); err == nil || !strings.Contains(err.Error(), "refuses") {
 		t.Fatalf("a closed port passed: %v", err)
 	}
+	// A failure names the app's own port, not the host port its owner never set.
+	if err := probe(ctx, hc, port, 80); err == nil || err.Error() != "port 80 refuses connections: nothing in the container listens on it" {
+		t.Fatalf("the message should name port 80: %v", err)
+	}
+}
+
+func portOf(addr string) string {
+	_, p, _ := net.SplitHostPort(addr)
+	return p
 }
 
 // The whole loop on one agent: a copy gets no tunnel until it passes; when it

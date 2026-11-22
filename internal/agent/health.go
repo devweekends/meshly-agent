@@ -122,10 +122,12 @@ func fillHealth(hc proto.HealthCheck) proto.HealthCheck {
 	return hc
 }
 
-// healthTarget is a copy the reconciler saw running, to be checked.
+// healthTarget is a copy the reconciler saw running, to be checked: on port,
+// the host port its container publishes, for appPort, the port the app was
+// set to listen on inside it (what a failure names).
 type healthTarget struct {
 	id, container string
-	port          int
+	port, appPort int
 	check         proto.HealthCheck
 }
 
@@ -200,7 +202,7 @@ func (a *Agent) healthLoop(ctx context.Context) {
 
 // checkOnce runs one check of one copy and acts on its result.
 func (a *Agent) checkOnce(ctx context.Context, t healthTarget) {
-	err := probe(ctx, t.check, t.port)
+	err := probe(ctx, t.check, t.port, t.appPort)
 	now := time.Now()
 	a.mu.Lock()
 	h, ok := a.health[t.id]
@@ -251,8 +253,11 @@ func (a *Agent) checkOnce(ctx context.Context, t healthTarget) {
 	signal(a.kick)
 }
 
-// probe checks a copy once, on the host port its container publishes.
-func probe(ctx context.Context, hc proto.HealthCheck, port int) error {
+// probe checks a copy once, on the host port its container publishes. A
+// failure names appPort, the port the app was set to: the host port means
+// nothing to its owner, and changed with every restart, so the same fault
+// read as a new one each time.
+func probe(ctx context.Context, hc proto.HealthCheck, port, appPort int) error {
 	timeout := time.Duration(hc.TimeoutS) * time.Second
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -260,7 +265,10 @@ func probe(ctx context.Context, hc proto.HealthCheck, port int) error {
 	if hc.Type == proto.CheckHTTP {
 		return probeHTTP(ctx, addr, hc.Path)
 	}
-	return probeTCP(ctx, addr)
+	if appPort <= 0 {
+		appPort = port
+	}
+	return probeTCP(ctx, addr, appPort)
 }
 
 // healthClient follows no redirects (a 3xx passes as it is: the app answered)
@@ -300,11 +308,11 @@ const tcpSettle = 300 * time.Millisecond
 // port proxy accepts every connection on the host side and closes it straight
 // away when nothing listens in the container, so "connected" would pass an app
 // that crashed.
-func probeTCP(ctx context.Context, addr string) error {
+func probeTCP(ctx context.Context, addr string, appPort int) error {
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "tcp", addr)
 	if err != nil {
-		return fmt.Errorf("port %s refuses connections", portOf(addr))
+		return fmt.Errorf("port %d refuses connections: nothing in the container listens on it", appPort)
 	}
 	defer conn.Close()
 	deadline := time.Now().Add(tcpSettle)
@@ -320,13 +328,8 @@ func probeTCP(ctx context.Context, addr string) error {
 	case errors.As(err, &ne) && ne.Timeout():
 		return nil // held open, waiting for us to speak: something listens
 	default:
-		return fmt.Errorf("port %s closes connections at once (nothing listens behind it)", portOf(addr))
+		return fmt.Errorf("port %d closes connections at once: nothing in the container listens on it", appPort)
 	}
-}
-
-func portOf(addr string) string {
-	_, p, _ := net.SplitHostPort(addr)
-	return p
 }
 
 // shortNetErr keeps an error message stable between checks (no random ports),

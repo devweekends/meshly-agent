@@ -41,6 +41,7 @@ type Container struct {
 	State    string // running, exited, created, ...
 	ExitCode int
 	HostPort int
+	Pid      int // its main process on this machine, while it runs (0: unknown)
 }
 
 // Podman drives a Docker-compatible CLI (podman by default; docker also works).
@@ -76,6 +77,7 @@ func (p *Podman) List() ([]Container, error) {
 		Names    []string
 		State    string
 		ExitCode int
+		Pid      int
 		Labels   map[string]string
 	}
 	if out != "" && out != "null" {
@@ -91,7 +93,7 @@ func (p *Podman) List() ([]Container, error) {
 		}
 		port, _ := strconv.Atoi(c.Labels["fyp.hostport"])
 		cs = append(cs, Container{Name: name, Instance: c.Labels["fyp.instance"], Kind: c.Labels["fyp.kind"],
-			State: c.State, ExitCode: c.ExitCode, HostPort: port})
+			State: c.State, ExitCode: c.ExitCode, HostPort: port, Pid: c.Pid})
 	}
 	return cs, nil
 }

@@ -266,6 +266,11 @@ func (a *Agent) report() []proto.InstanceReport {
 		case ok && c.State == "running":
 			r.State = proto.StateRunning
 			r.Tunnel = s.Endpoint != "" && a.tun.Up(s.Endpoint)
+			if s.Kind == proto.KindService && c.Pid > 0 {
+				if ports, err := listening(c.Pid); err == nil {
+					r.Listening = ports // what the app really listens on (listening.go)
+				}
+			}
 			if s.Health != nil {
 				r.Health, r.HealthError, r.Restarts = a.healthOf(s.ID)
 			}

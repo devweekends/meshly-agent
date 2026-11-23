@@ -17,31 +17,31 @@ import (
 	"fyp/internal/tunnel"
 )
 
-// ccloud ssh: log in to a VPS (decision 0020). A VPS has no address of its
+// meshly ssh: log in to a VPS (decision 0020). A VPS has no address of its
 // own (it runs on a machine behind someone's router), so ssh reaches it
-// through the control plane: `ccloud ssh --stdio NAME` is ssh's ProxyCommand,
+// through the control plane: `meshly ssh --stdio NAME` is ssh's ProxyCommand,
 // and carries the SSH connection over a WebSocket on port 443, with the saved
 // session. The SSH server at the far end is the machine's agent, which lets in
 // the keys on your account.
 //
-//	ccloud ssh NAME [COMMAND]   log in (or run COMMAND), with your own ssh
-//	ccloud ssh config NAME      a ~/.ssh/config block, for plain ssh, scp and editors
-//	ccloud ssh --stdio NAME     what ssh runs as its ProxyCommand
+//	meshly ssh NAME [COMMAND]   log in (or run COMMAND), with your own ssh
+//	meshly ssh config NAME      a ~/.ssh/config block, for plain ssh, scp and editors
+//	meshly ssh --stdio NAME     what ssh runs as its ProxyCommand
 
 func sshCmd(args []string) {
 	if len(args) == 0 {
-		die("usage: ccloud ssh NAME [COMMAND] | ccloud ssh config NAME")
+		die("usage: meshly ssh NAME [COMMAND] | meshly ssh config NAME")
 	}
 	switch args[0] {
 	case "--stdio":
 		if len(args) < 2 {
-			die("usage: ccloud ssh --stdio NAME")
+			die("usage: meshly ssh --stdio NAME")
 		}
 		sshStdio(args[1])
 		return
 	case "config":
 		if len(args) < 2 {
-			die("usage: ccloud ssh config NAME")
+			die("usage: meshly ssh config NAME")
 		}
 		v := vpsInfo(args[1])
 		kh := pinHostKey(v)
@@ -54,7 +54,7 @@ func sshCmd(args []string) {
 		die("%s is %s: it can be reached once it runs and its machine is online", v.Name, strings.ReplaceAll(v.Status, "_", " "))
 	}
 	if v.SSH.Keys == 0 {
-		fmt.Fprintln(os.Stderr, "ccloud: your account has no SSH keys: add your public key on the dashboard (VPS > SSH keys), or use its terminal")
+		fmt.Fprintln(os.Stderr, "meshly: your account has no SSH keys: add your public key on the dashboard (VPS > SSH keys), or use its terminal")
 	}
 	kh := pinHostKey(v)
 	// ssh's own options (-t, -i KEY, -o …) come right after the name, before
@@ -107,7 +107,7 @@ type vpsDetails struct {
 func signedIn() config {
 	c := loadConfig()
 	if c.Server == "" || c.Token == "" {
-		die("log in first: ccloud login --server URL --email you@example.com")
+		die("log in first: meshly login")
 	}
 	return c
 }
@@ -122,11 +122,11 @@ func vpsInfo(name string) vpsDetails {
 
 func alias(name string) string { return name + ".meshly" }
 
-// knownHosts is ccloud's own known_hosts file, holding the host key of each VPS
+// knownHosts is meshly's own known_hosts file, holding the host key of each VPS
 // as the control plane reports it.
 func knownHosts() string { return filepath.Join(filepath.Dir(configPath()), "known_hosts") }
 
-// pinHostKey writes the VPS's host key into ccloud's known_hosts (replacing an
+// pinHostKey writes the VPS's host key into meshly's known_hosts (replacing an
 // older one under the same name: a VPS made again gets a new key) and returns
 // the file.
 func pinHostKey(v vpsDetails) string {
@@ -154,7 +154,7 @@ func pinHostKey(v vpsDetails) string {
 func proxyCommand(name string) string {
 	self, err := os.Executable()
 	if err != nil {
-		self = "ccloud"
+		self = "meshly"
 	}
 	if strings.ContainsAny(self, " \t") {
 		self = `"` + self + `"`

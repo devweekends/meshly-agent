@@ -107,7 +107,7 @@ type vpsDetails struct {
 func signedIn() config {
 	c := loadConfig()
 	if c.Server == "" || c.Token == "" {
-		die("log in first: meshly login --server URL --email you@example.com")
+		die("log in first: meshly login")
 	}
 	return c
 }

@@ -3,7 +3,8 @@
 // agent it installs as a systemd service. On any computer (Linux, macOS,
 // Windows) it also logs people in to their VPSs: login and ssh.
 //
-//	meshly login  --server URL --email you@org.com        save a session (asks for the password)
+//	meshly login  [--server URL]                           save a session, allowed in the browser (device.go)
+//	meshly login  --email you@org.com                      or with a password
 //	meshly join   [--server URL] [--key KEY] [--name N] [--cpu M] [--mem MB]
 //	              KEY is your server key in an organization (your Servers page)
 //	              or a join key from the dashboard; without --key, the saved
@@ -207,8 +208,10 @@ const usage = `
 meshly: join this Linux server to the platform's pool, and reach your VPSs
 from any computer (Linux, macOS, Windows: login and ssh).
 
-  meshly login  --server URL --email you@org.com
+  meshly login  [--server URL]                          sign in in the browser
+  meshly login  --email you@org.com                     or with a password
   meshly join   [--server URL] [--key KEY] [--name NAME] [--cpu MILLICORES] [--mem MB]
+                without --key, allow this computer in the browser
   meshly join   --builder --key KEY [--server URL] [--name NAME]
   meshly status | limits --cpu M --mem MB | pause | resume | leave | logs
   meshly ssh NAME [COMMAND] | ssh config NAME          your VPSs (after meshly login)
@@ -216,11 +219,27 @@ from any computer (Linux, macOS, Windows: login and ssh).
 
 func login(args []string) {
 	fs := flag.NewFlagSet("login", flag.ExitOnError)
-	server := fs.String("server", loadConfig().Server, "the platform's address, e.g. https://meshly.vendorzone.tech")
-	email := fs.String("email", "", "your account's email")
+	server := fs.String("server", "", "the platform's address (default "+defaultServer+")")
+	email := fs.String("email", "", "sign in with this account's password instead of in the browser")
 	fs.Parse(args)
-	if *server == "" || *email == "" {
-		die("login needs --server and --email")
+	*server = serverOr(*server, loadConfig().Server)
+	if *email == "" {
+		// In the browser (device.go): any way the account signs in works there.
+		out := allowInBrowser(*server, map[string]any{"purpose": "login", "os": osName()})
+		token, _ := out["token"].(string)
+		c := config{Server: *server, Email: fmt.Sprint(out["email"]), Token: token}
+		if token == "" {
+			die("the platform sent no session")
+		}
+		if err := saveConfig(c); err != nil {
+			die("%v", err)
+		}
+		cloud, _ := out["org_name"].(string)
+		if cloud == "" {
+			cloud = "the community cloud"
+		}
+		fmt.Printf("logged in as %s (%s)\n", c.Email, cloud)
+		return
 	}
 	fmt.Print("password: ")
 	pw := readPassword()
@@ -311,8 +330,8 @@ func join(args []string) {
 	saved := loadConfig()
 	host, _ := os.Hostname()
 	fs := flag.NewFlagSet("join", flag.ExitOnError)
-	server := fs.String("server", saved.Server, "the platform's address")
-	key := fs.String("key", "", "your server key in an organization, or a join key from the dashboard (without it, the saved login promises capacity)")
+	server := fs.String("server", "", "the platform's address (default "+defaultServer+")")
+	key := fs.String("key", "", "your server key in an organization, or a join key from the dashboard (without it, you allow this computer in the browser)")
 	name := fs.String("name", host, "this server's name in the dashboard")
 	cpu := fs.Int("cpu", 0, "CPU to share, in millicores (1000 = one core); asked when not given")
 	mem := fs.Int("mem", 0, "memory to share, in MB; asked when not given")
@@ -321,9 +340,7 @@ func join(args []string) {
 	if os.Geteuid() != 0 {
 		die("join installs a system service: run it with sudo")
 	}
-	if *server == "" {
-		die("join needs --server (or meshly login first)")
-	}
+	*server = serverOr(*server, saved.Server)
 	if _, err := exec.LookPath("systemctl"); err != nil {
 		die("this server has no systemd: the agent runs as a systemd service")
 	}
@@ -341,11 +358,20 @@ func join(args []string) {
 		vpsTools()
 		*cpu, *mem = askShare(*cpu, *mem)
 	}
-	c := config{Server: strings.TrimSuffix(*server, "/"), Token: saved.Token}
-	if *key == "" {
-		if c.Token == "" {
-			die("no --key and not logged in: run meshly login, or copy a join key from the dashboard")
+	c := config{Server: *server, Token: saved.Token}
+	if saved.Server != "" && strings.TrimSuffix(saved.Server, "/") != *server {
+		c.Token = "" // a session for another platform
+	}
+	if *key == "" && c.Token == "" {
+		// Allowed in the browser (device.go): the page shows this computer's
+		// name and what it shares, and gives a key once the person allows it.
+		out := allowInBrowser(*server, map[string]any{"purpose": "join", "name": *name, "cpu_milli": *cpu, "mem_mb": *mem, "os": osName()})
+		*key, _ = out["key"].(string)
+		if *key == "" {
+			die("the platform sent no key")
 		}
+	}
+	if *key == "" {
 		var out struct {
 			Join struct {
 				Key string `json:"key"`

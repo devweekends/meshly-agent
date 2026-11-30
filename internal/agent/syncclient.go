@@ -37,7 +37,8 @@ func (a *Agent) syncOnce(ctx context.Context, leaving bool) (proto.SyncResponse,
 		host.VPSSetAside = host.VPSStore                     // decision 0023: an older disk of a VPS is set aside, never taken for its own
 		host.VPSSystemd = host.VPSStore && a.vps.systemdHost // decision 0035
 		if host.VPSStore {
-			host.VPSCan = []string{proto.VPSCanRescue, proto.VPSCanSetup, proto.VPSCanMetadata} // decision 0037
+			host.VPSCan = []string{proto.VPSCanRescue, proto.VPSCanSetup, proto.VPSCanMetadata, // decision 0037
+				proto.VPSCanSnapshot} // decision 0039
 		}
 	}
 	a.mu.Lock()

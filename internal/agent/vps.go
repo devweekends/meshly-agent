@@ -151,6 +151,9 @@ type vpsManager struct {
 	// container (sizeKey).
 	setup map[string]setupInfo
 	sized map[string]string
+	// copyNowDone is, by VPS, the copy-now request (Spec.CopyNow) its last
+	// copy answered (decision 0039, copies.go).
+	copyNowDone map[string]int64
 
 	// The write log (decision 0022): writeLog asks for it; useNBD says this
 	// machine can serve disks through NBD (decided when the store opens);
@@ -173,7 +176,8 @@ func newVPSManager(bin, machine, stateDir string, storeGB int, notify func()) *v
 		reserveMB: reclaimBelowMB, mountDisk: vpsdisk.MountImage, unmountDisk: vpsdisk.Unmount,
 		systemdHost: !isDocker(bin) && cgroup2(), prepSystemd: true, bootSteps: true,
 		systemdAsked: map[string]int64{}, startupDone: map[string]string{}, failedUnits: map[string][]string{}, notes: map[string]string{},
-		nft: "nft", bridges: map[string]string{}, pids: map[string]vpsPID{}, setup: map[string]setupInfo{}, sized: map[string]string{}}
+		nft: "nft", bridges: map[string]string{}, pids: map[string]vpsPID{}, setup: map[string]setupInfo{}, sized: map[string]string{},
+		copyNowDone: map[string]int64{}}
 }
 
 // guardIDs are the VPSs whose networks the guardrails cover: those listed to
@@ -1004,6 +1008,7 @@ func (m *vpsManager) remove(id string) error {
 	delete(m.pids, id)
 	delete(m.setup, id)
 	delete(m.sized, id)
+	delete(m.copyNowDone, id)
 	m.mu.Unlock()
 	log.Printf("vps: %s removed, disk included", id)
 	return nil

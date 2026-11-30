@@ -41,6 +41,7 @@ type fakeHub struct {
 	photoLog int64 // the newest copy's log_seq
 	batches  []fakeBatch
 	refused  map[string]int // log answers other than 200, by error
+	nows     []int64        // each copy's (or unchanged copy's) Now (decision 0039)
 }
 
 type fakeBatch struct {
@@ -83,6 +84,7 @@ func newFakeHub(t *testing.T) (*fakeHub, *hubClient) {
 		defer h.mu.Unlock()
 		var c proto.VPSCopy
 		json.NewDecoder(r.Body).Decode(&c)
+		h.nows = append(h.nows, c.Now)
 		switch {
 		case c.Generation != h.gen:
 			reply(w, 409, proto.VPSCopyAnswer{Error: "fenced", CopySeq: h.seq})
@@ -380,6 +382,49 @@ func TestDrainSendsEverything(t *testing.T) {
 // changed; a machine that gets it restores the very same files, and goes on
 // from that copy. An old machine is fenced off, and a broken chain heals with
 // a full copy.
+// A snapshot waits for a copy (decision 0039): one goes at once, whatever
+// the usual time, says which request it answers, and isn't sent again.
+func TestCopyNow(t *testing.T) {
+	hub, client := newFakeHub(t)
+	m := realStoreManager(t, client)
+	key := make([]byte, 32)
+	rand.Read(key)
+	spec := proto.VPSSpec{ID: "v-1", Name: "box", Generation: 1, DiskMB: 256, CopyEvery: 3600, CopyKey: base64.StdEncoding.EncodeToString(key)}
+	d, _ := m.disk(spec.ID)
+	os.MkdirAll(d.dir, 0o700)
+	if err := vpsdisk.CreateImage(d.img, 256); err != nil {
+		t.Fatal(err)
+	}
+	if err := vpsdisk.MountImage(d.img, d.mnt); err != nil {
+		t.Fatal(err)
+	}
+	defer vpsdisk.Unmount(d.mnt)
+	os.WriteFile(d.ready, []byte("test\n"), 0o600)
+	saveDiskOwner(d, 1, m.machine)
+	ctx := context.Background()
+	m.copyIfDue(ctx, spec) // its first copy: due
+	m.copyIfDue(ctx, spec) // the next isn't, for an hour
+	if hub.seq != 1 || len(hub.nows) != 1 || hub.nows[0] != 0 {
+		t.Fatalf("usual copies: seq %d, nows %v", hub.seq, hub.nows)
+	}
+	os.WriteFile(filepath.Join(d.mnt, "after"), []byte("written after the request\n"), 0o644)
+	spec.CopyNow = 1
+	m.copyIfDue(ctx, spec)
+	if len(hub.nows) != 2 || hub.nows[1] != 1 || hub.seq != 2 {
+		t.Fatalf("a copy now: seq %d, nows %v", hub.seq, hub.nows)
+	}
+	m.copyIfDue(ctx, spec) // answered: not again
+	if len(hub.nows) != 2 {
+		t.Fatalf("answered twice: %v", hub.nows)
+	}
+	// Nothing written since: an unchanged copy answers too.
+	spec.CopyNow = 2
+	m.copyIfDue(ctx, spec)
+	if len(hub.nows) != 3 || hub.nows[2] != 2 {
+		t.Fatalf("an unchanged copy now: %v (unchanged %d)", hub.nows, hub.unchanged)
+	}
+}
+
 func TestCopiesAndRestore(t *testing.T) {
 	hub, client := newFakeHub(t)
 	m1 := realStoreManager(t, client)

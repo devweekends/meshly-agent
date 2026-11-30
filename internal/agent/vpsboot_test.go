@@ -224,7 +224,8 @@ func TestVPSStartupCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := f.calls()
-	if !strings.Contains(calls, "exec fyp-vps-v-1 /bin/sh -c") || !strings.HasSuffix(strings.TrimSpace(calls), " systemd") {
+	// The mode, then the setup script's file (none: an empty argument), unit and helper.
+	if !strings.Contains(calls, "exec fyp-vps-v-1 /bin/sh -c") || !strings.Contains(calls, " systemd  "+b64(setupUnit)+" "+b64(runSetup)) {
 		t.Fatalf("exec:\n%s", calls)
 	}
 	file := base64.StdEncoding.EncodeToString([]byte(startupFile(spec.Startup)))
@@ -249,7 +250,7 @@ func TestVPSStartupCommand(t *testing.T) {
 	m.reconcile([]proto.VPSSpec{spec}, nil, true, false, false)
 	settle(t, m)
 	calls = f.calls()
-	if !strings.Contains(calls, "exec fyp-vps-v-1 /bin/sh -c") || !strings.HasSuffix(strings.TrimSpace(calls), " basic") {
+	if !strings.Contains(calls, "exec fyp-vps-v-1 /bin/sh -c") || !strings.Contains(calls, " basic  "+b64(setupUnit)) {
 		t.Fatalf("a changed command wasn't put in place:\n%s", calls)
 	}
 	if len(m.failedUnits["v-1"]) != 0 {

@@ -146,6 +146,11 @@ type vpsManager struct {
 	// pids are running VPSs' first programs, to reach their ports
 	// (vpsports.go).
 	pids map[string]vpsPID
+	// setup is how each VPS's setup script goes, as last read inside it
+	// (vpsinside.go); sized, the CPU and memory last given to each one's
+	// container (sizeKey).
+	setup map[string]setupInfo
+	sized map[string]string
 
 	// The write log (decision 0022): writeLog asks for it; useNBD says this
 	// machine can serve disks through NBD (decided when the store opens);
@@ -168,7 +173,7 @@ func newVPSManager(bin, machine, stateDir string, storeGB int, notify func()) *v
 		reserveMB: reclaimBelowMB, mountDisk: vpsdisk.MountImage, unmountDisk: vpsdisk.Unmount,
 		systemdHost: !isDocker(bin) && cgroup2(), prepSystemd: true, bootSteps: true,
 		systemdAsked: map[string]int64{}, startupDone: map[string]string{}, failedUnits: map[string][]string{}, notes: map[string]string{},
-		nft: "nft", bridges: map[string]string{}, pids: map[string]vpsPID{}}
+		nft: "nft", bridges: map[string]string{}, pids: map[string]vpsPID{}, setup: map[string]setupInfo{}, sized: map[string]string{}}
 }
 
 // guardIDs are the VPSs whose networks the guardrails cover: those listed to
@@ -355,7 +360,7 @@ func (m *vpsManager) list() (map[string]vpsBox, error) {
 		}
 		gen, _ := strconv.ParseInt(c.Labels[vpsGenLabel], 10, 64)
 		boot := c.Labels[vpsBootLabel]
-		if boot != proto.BootSystemd {
+		if boot != proto.BootSystemd && boot != proto.BootRescue {
 			boot = proto.BootBasic
 		}
 		have[id] = vpsBox{Name: c.Names[0], State: c.State, Generation: gen, Boot: boot}
@@ -421,6 +426,13 @@ func (m *vpsManager) reconcile(specs []proto.VPSSpec, remove []string, fresh, pa
 					saveDiskOwner(d, s.Generation, m.machine)
 				}
 			}
+		}
+	}
+	// What each VPS can read about itself (vpsinside.go): written before
+	// anything starts, so a new container has it from its first moment.
+	for _, s := range specs {
+		if err := m.writeMetadata(s); err != nil {
+			log.Printf("vps: %s's metadata file: %v", s.Name, err)
 		}
 	}
 	// A disk served through NBD whose server is gone (this agent restarted):
@@ -496,11 +508,17 @@ func (m *vpsManager) reconcile(specs []proto.VPSSpec, remove []string, fresh, pa
 		}
 		turnOn := s.Systemd > m.systemdAsked[s.ID] && ok && !fenced
 		done, known := m.startupDone[s.ID]
+		// Rescue mode turned on or off (decision 0037): its container is made
+		// again, the way it is wanted now.
+		remake := ok && !fenced && (box.Boot == proto.BootRescue) != s.Rescue && m.mayTry(s.ID, s.Power)
 		switch {
 		case turnOn:
 			m.systemdAsked[s.ID] = s.Systemd
 			s := s
 			m.do(s.ID, proto.DoingSystemd, func() error { return m.turnOnSystemd(s) })
+		case remake:
+			s, on := s, on
+			m.do(s.ID, "remaking", func() error { return m.remake(s, on) })
 		case !on && running:
 			m.do(s.ID, "stopping", func() error { return m.stop(s.ID) })
 		case !on:
@@ -523,11 +541,21 @@ func (m *vpsManager) reconcile(specs []proto.VPSSpec, remove []string, fresh, pa
 			m.restarted[s.ID] = s.Restart
 			s := s
 			m.do(s.ID, "restarting", func() error { return m.restart(s) })
-		case m.bootSteps && box.State == "running" && (!known || done != s.Startup):
-			// Its startup command changed while it runs, or this agent started
-			// after it did: put it in place (nothing restarts if it is the same).
+		case m.sized[s.ID] != sizeKey(s):
+			// It runs, with a new size (decision 0038), or one not applied since
+			// this agent started: changed in place.
+			s, on := s, on
+			m.do(s.ID, "resizing", func() error { return m.resize(s, on) })
+		case m.bootSteps && box.State == "running" && box.Boot != proto.BootRescue && (!known || done != configKey(s)):
+			// Its startup command or setup script changed while it runs, or this
+			// agent started after it did: put them in place (nothing restarts if
+			// they are the same).
 			s, mode := s, box.Boot
 			m.do(s.ID, "configuring", func() error { return m.configureVPS(s, mode) })
+		case m.bootSteps && box.State == "running" && box.Boot != proto.BootRescue && m.setupDue(s.ID):
+			// Its setup script waits or runs: how it goes, for its page.
+			id := s.ID
+			m.do(id, "checking", func() error { return m.checkSetup(id) })
 		}
 	}
 	// Not listed at all: stop it, keep its disk (rule 2).
@@ -661,8 +689,15 @@ func (m *vpsManager) create(s proto.VPSSpec) error {
 	// systemd as its first program when its disk has it and this machine can
 	// (decision 0035); Meshly's own init otherwise.
 	mode, systemd, note := m.bootMode(d)
-	if note != "" || mode == proto.BootSystemd {
+	switch {
+	case s.Rescue:
+		mode, systemd = proto.BootRescue, "" // nothing of its own starts (decision 0037)
+	case note != "" || mode == proto.BootSystemd:
 		m.setNote(s.ID, note) // a basic one keeps the note on why systemd isn't installed
+	}
+	// What it can read about itself, at /run/meshly (vpsinside.go).
+	if err := m.writeMetadata(s); err != nil {
+		return fmt.Errorf("its metadata file: %w", err)
 	}
 	name := vpsContainer(s.ID)
 	// No "no new privileges", unlike apps: sudo and people's crontabs need
@@ -675,7 +710,8 @@ func (m *vpsManager) create(s proto.VPSSpec) error {
 		"--pids-limit", "4096",
 		// The owner of the machine comes first, as for apps (runtime.go).
 		"--cpu-shares", "2", "--oom-score-adj", "1000",
-		"-e", vpsPath, "-e", "HOME=/root"}
+		"-e", vpsPath, "-e", "HOME=/root",
+		"-v", m.metaDir(s.ID) + ":/run/meshly:ro"}
 	if n := m.network(s.ID); n != "" {
 		args = append(args, "--network", n)
 	}
@@ -700,7 +736,7 @@ func (m *vpsManager) create(s proto.VPSSpec) error {
 	}
 	for try := 0; try < 3; try++ {
 		m.mu.Lock()
-		userns, init := !m.noUserns && !isDocker(m.bin), !m.noInit && mode == proto.BootBasic
+		userns, init := !m.noUserns && !isDocker(m.bin), !m.noInit && mode != proto.BootSystemd
 		m.mu.Unlock()
 		full := append([]string{}, args...)
 		root := d.mnt
@@ -714,9 +750,12 @@ func (m *vpsManager) create(s proto.VPSSpec) error {
 			full = append(full, "--init")
 		}
 		full = append(full, "--rootfs", root)
-		if mode == proto.BootSystemd {
+		switch mode {
+		case proto.BootSystemd:
 			full = append(full, systemd)
-		} else {
+		case proto.BootRescue:
+			full = append(full, "/bin/sh", "-c", rescueInit)
+		default:
 			full = append(full, "/bin/sh", "-c", meshlyInit)
 		}
 		out, err := m.run(full...)
@@ -739,6 +778,9 @@ func (m *vpsManager) create(s proto.VPSSpec) error {
 		m.mu.Unlock()
 		m.run("rm", "-f", name) // in case the refused try left one behind; it was made here, just now
 	}
+	m.mu.Lock()
+	m.sized[s.ID] = sizeKey(s) // made with its size (decision 0038)
+	m.mu.Unlock()
 	return m.start(s)
 }
 
@@ -858,11 +900,15 @@ func (m *vpsManager) start(s proto.VPSSpec) error {
 	}
 	name := vpsContainer(s.ID)
 	mode := proto.BootBasic
-	if out, err := m.run("container", "inspect", "--format", `{{index .Config.Labels "`+vpsBootLabel+`"}}`, name); err == nil &&
-		strings.TrimSpace(out) == proto.BootSystemd {
-		mode = proto.BootSystemd
-		if err := m.newBootID(s.ID); err != nil { // its journal tells this boot from the last
-			return err
+	if out, err := m.run("container", "inspect", "--format", `{{index .Config.Labels "`+vpsBootLabel+`"}}`, name); err == nil {
+		switch strings.TrimSpace(out) {
+		case proto.BootSystemd:
+			mode = proto.BootSystemd
+			if err := m.newBootID(s.ID); err != nil { // its journal tells this boot from the last
+				return err
+			}
+		case proto.BootRescue:
+			mode = proto.BootRescue
 		}
 	}
 	if out, err := m.run("start", name); err != nil {
@@ -956,6 +1002,8 @@ func (m *vpsManager) remove(id string) error {
 	delete(m.notes, id)
 	delete(m.bridges, id) // its network is gone: the next reconcile writes the guardrails without it
 	delete(m.pids, id)
+	delete(m.setup, id)
+	delete(m.sized, id)
 	m.mu.Unlock()
 	log.Printf("vps: %s removed, disk included", id)
 	return nil
@@ -1003,7 +1051,8 @@ func (m *vpsManager) reports(specs []proto.VPSSpec, remove []string) []proto.VPS
 			r.State, r.Doing = proto.VPSCreating, proto.DoingSystemd
 		}
 		r.FailedUnits, r.Note = m.failedUnits[s.ID], m.notes[s.ID]
-		r.Listening = listen[s.ID] // decision 0036
+		r.Setup, r.SetupExit = m.setup[s.ID].state, m.setup[s.ID].exit // decision 0037
+		r.Listening = listen[s.ID]                                     // decision 0036
 		if sg := m.signers[s.ID]; sg != nil {
 			r.HostKey = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sg.PublicKey())))
 		} else if sg, err := m.loadSigner(s.ID); err == nil {

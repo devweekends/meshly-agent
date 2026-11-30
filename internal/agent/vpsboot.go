@@ -97,7 +97,7 @@ const startupUnit = `# Written by Meshly (decision 0035): runs the startup comma
 # VPS's page. Change the command there; this file is written again on every start.
 [Unit]
 Description=The startup command set on this VPS's Meshly page
-After=network-online.target
+After=network-online.target meshly-setup.service
 Wants=network-online.target
 ConditionFileNotEmpty=/etc/meshly/startup.sh
 StartLimitIntervalSec=0
@@ -133,11 +133,14 @@ done' </dev/null >/dev/null 2>&1 &
 echo $! >"$pidf"
 `
 
-// configure puts the startup command in place inside a running VPS and
-// starts it again if it changed or isn't running. Arguments: the command
-// file, the unit and the helper (base64; an empty command file removes it),
-// and the boot mode. Under systemd it first waits (60 s at most) for the boot
-// to finish, then lists the services that failed ("failed-unit NAME").
+// configure puts the startup command and the setup script (decision 0037)
+// in place inside a running VPS: the setup script runs if it hasn't, then
+// the startup command starts again if it changed or isn't running.
+// Arguments (base64; an empty file removes it): the command file, its unit,
+// its helper, then the boot mode, then the setup script, its unit, its
+// helper. Under systemd it first waits (60 s at most) for the boot to
+// finish, then lists the services that failed ("failed-unit NAME"). Last it
+// prints the setup script's state ("setup-state ...").
 const configure = `d=/etc/meshly
 mkdir -p "$d" || exit 1
 put() { # file, base64 content ("" removes it); prints the file when it changed
@@ -145,8 +148,10 @@ put() { # file, base64 content ("" removes it); prints the file when it changed
   printf %s "$2" | base64 -d >"$1.meshly-new" || return 1
   if cmp -s "$1.meshly-new" "$1"; then rm -f "$1.meshly-new"; else mv -f "$1.meshly-new" "$1" && echo "$1"; fi
 }
-changed=$(put "$d/startup.sh" "$1") || exit 1
+` + setupFunc + `changed=$(put "$d/startup.sh" "$1") || exit 1
 put "$d/run-startup" "$3" >/dev/null && chmod 755 "$d/run-startup" || exit 1
+sc=$(put "$d/setup.sh" "$5") || exit 1
+put "$d/run-setup" "$7" >/dev/null && chmod 755 "$d/run-setup" || exit 1
 if [ "$4" = systemd ]; then
   i=0
   while [ $i -lt 60 ]; do
@@ -155,17 +160,32 @@ if [ "$4" = systemd ]; then
   done
   u=/etc/systemd/system/meshly-startup.service
   uc=$(put "$u" "$2") || exit 1
-  [ -n "$uc" ] && systemctl daemon-reload
-  systemctl is-enabled -q meshly-startup.service 2>/dev/null || systemctl enable -q meshly-startup.service 2>/dev/null
+  suc=$(put /etc/systemd/system/meshly-setup.service "$6") || exit 1
+  [ -n "$uc$suc" ] && systemctl daemon-reload
+  for x in meshly-setup meshly-startup; do
+    systemctl is-enabled -q $x.service 2>/dev/null || systemctl enable -q $x.service 2>/dev/null
+  done
+  if [ -s "$d/setup.sh" ]; then
+    case "$(systemctl is-active meshly-setup.service 2>/dev/null)" in
+      activating) ;;
+      active) [ -n "$sc" ] && systemctl restart --no-block meshly-setup.service ;;
+      *) systemctl start --no-block meshly-setup.service ;;
+    esac
+  fi
   if [ -s "$d/startup.sh" ]; then
-    if [ -n "$changed$uc" ] || ! systemctl is-active -q meshly-startup.service; then systemctl restart meshly-startup.service; fi
+    if [ -n "$changed$uc" ] || ! systemctl is-active -q meshly-startup.service; then systemctl restart --no-block meshly-startup.service; fi
   else
-    systemctl stop meshly-startup.service 2>/dev/null
+    systemctl stop --no-block meshly-startup.service 2>/dev/null
   fi
   systemctl --failed --plain --no-legend --no-pager 2>/dev/null | while read -r unit rest; do echo "failed-unit $unit"; done
-elif [ -n "$changed" ] || ! { [ -s /run/meshly-startup.pid ] && kill -0 "$(cat /run/meshly-startup.pid)" 2>/dev/null; }; then
-  "$d/run-startup"
+else
+  case "$(setup)" in
+    waiting) setsid sh -c '/etc/meshly/run-setup; /etc/meshly/run-startup' </dev/null >/dev/null 2>&1 & ;;
+    running) ;;
+    *) if [ -n "$changed" ] || ! { [ -s /run/meshly-startup.pid ] && kill -0 "$(cat /run/meshly-startup.pid)" 2>/dev/null; }; then "$d/run-startup"; fi ;;
+  esac
 fi
+echo "setup-state $(setup)"
 exit 0`
 
 // startupFile is /etc/meshly/startup.sh for a command ("" for none).
@@ -328,7 +348,7 @@ func (m *vpsManager) turnOnSystemd(s proto.VPSSpec) error {
 // command, and (with systemd) which services failed. It runs on its own, so a
 // slow boot holds nothing up.
 func (m *vpsManager) afterStart(s proto.VPSSpec, mode string) {
-	if !m.bootSteps {
+	if !m.bootSteps || mode == proto.BootRescue { // in rescue mode, nothing of its own runs (decision 0037)
 		return
 	}
 	if err := m.configureVPS(s, mode); err != nil {
@@ -339,16 +359,19 @@ func (m *vpsManager) afterStart(s proto.VPSSpec, mode string) {
 	}
 }
 
-// configureVPS puts VPS s's startup command in place inside it (it runs, in
-// mode), starts it again if it changed, and notes the services that failed.
+// configureVPS puts VPS s's startup command and setup script in place
+// inside it (it runs, in mode), runs the setup script if it hasn't, starts
+// the command again if it changed, and notes the services that failed and
+// how the setup script goes.
 func (m *vpsManager) configureVPS(s proto.VPSSpec, mode string) error {
 	m.mu.Lock()
-	m.startupDone[s.ID] = s.Startup // claimed now, so a reconcile meanwhile doesn't do it too
+	m.startupDone[s.ID] = configKey(s) // claimed now, so a reconcile meanwhile doesn't do it too
 	m.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), configureTimeout)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, m.bin, "exec", vpsContainer(s.ID), "/bin/sh", "-c", configure, "sh",
-		b64(startupFile(s.Startup)), b64(startupUnit), b64(runStartup), mode).CombinedOutput()
+		b64(startupFile(s.Startup)), b64(startupUnit), b64(runStartup), mode,
+		b64(setupFile(s.Setup)), b64(setupUnit), b64(runSetup)).CombinedOutput()
 	if err != nil {
 		m.mu.Lock()
 		delete(m.startupDone, s.ID) // tried again at the next reconcile
@@ -368,5 +391,6 @@ func (m *vpsManager) configureVPS(s proto.VPSSpec, mode string) error {
 		delete(m.failedUnits, s.ID)
 	}
 	m.mu.Unlock()
+	m.noteSetup(s.ID, string(out))
 	return nil
 }

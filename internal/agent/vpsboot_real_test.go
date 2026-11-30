@@ -294,9 +294,13 @@ func TestVPSBootReal(t *testing.T) {
 		return d
 	}
 
-	// With systemd: it is the first program, and the startup command runs as a service.
+	// With systemd: it is the first program, and the startup command runs as a
+	// service, after the setup script (decision 0037), which sees it ended.
 	sd := proto.VPSSpec{ID: "v-bt" + tag, Name: "boottest", Image: "docker.io/library/ubuntu:24.04", CPUMilli: 1000, MemMB: 512,
-		Power: proto.VPSOn, Generation: 1, Startup: "exec sleep 100001"}
+		Power: proto.VPSOn, Generation: 1,
+		Startup:  "test -f /root/setup-ran && echo after >/root/startup-saw; exec sleep 100001",
+		Setup:    "sleep 3; echo ran >>/root/setup-ran; exit 4",
+		Metadata: []byte(`{"id":"v-bt` + tag + `","name":"boottest","links":[]}`)}
 	newDisk(sd, true)
 	m.reconcile([]proto.VPSSpec{sd}, nil, true, false, false)
 	settleReal()
@@ -318,6 +322,30 @@ func TestVPSBootReal(t *testing.T) {
 	if got := exe(sd.ID, "sh", "-c", "su -s /bin/sh nobody -c 'id -u'"); got != "65534" {
 		t.Logf("su as another user: %q", got)
 	}
+	// The setup script ran once, before the startup command, and its end is
+	// read back (asked again while it ran).
+	waitFor("the setup script's end", func() bool {
+		m.mu.Lock()
+		si := m.setup[sd.ID]
+		si.checkedAt = time.Time{}
+		m.setup[sd.ID] = si
+		m.mu.Unlock()
+		m.reconcile([]proto.VPSSpec{sd}, nil, true, false, false)
+		settleReal()
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return m.setup[sd.ID].state == proto.SetupFailed && m.setup[sd.ID].exit == 4
+	})
+	if got := exe(sd.ID, "cat", "/root/setup-ran", "/root/startup-saw"); got != "ran\nafter" {
+		t.Fatalf("setup, then startup: %q (setup log: %s)", got, exe(sd.ID, "cat", "/var/log/meshly-setup.log"))
+	}
+	// Its metadata file, which it can't change.
+	if got := exe(sd.ID, "cat", "/run/meshly/metadata.json"); got != string(sd.Metadata) {
+		t.Fatalf("metadata inside: %q", got)
+	}
+	if got := exe(sd.ID, "sh", "-c", "echo x >/run/meshly/metadata.json && echo wrote"); strings.Contains(got, "wrote") {
+		t.Fatal("the VPS changed its metadata file")
+	}
 
 	// A reboot: it comes back by itself, as a new boot of its journal.
 	sd.Restart = 1
@@ -327,6 +355,9 @@ func TestVPSBootReal(t *testing.T) {
 	waitFor("the last boot in its journal", func() bool {
 		return exe(sd.ID, "sh", "-c", "journalctl -b -1 -n 1 -q --no-pager >/dev/null 2>&1 && echo yes") == "yes"
 	})
+	if got := exe(sd.ID, "cat", "/root/setup-ran"); got != "ran" {
+		t.Fatalf("the setup script ran again after a reboot: %q", got)
+	}
 
 	// The command changes while it runs: the new one runs instead.
 	sd.Startup = "exec sleep 100002"
@@ -358,5 +389,57 @@ func TestVPSBootReal(t *testing.T) {
 	})
 	if got := exe(basic.ID, "cat", "/var/log/meshly-boot.log"); strings.Count(got, "boot ") < 2 {
 		t.Fatalf("Meshly's init didn't log two boots: %q", got)
+	}
+
+	// A setup script set while it runs, without systemd: it runs once, now.
+	basic.Setup = "echo basic >>/root/b"
+	m.reconcile([]proto.VPSSpec{sd, basic}, nil, true, false, false)
+	settleReal()
+	waitFor("the basic VPS's setup script", func() bool {
+		return exe(basic.ID, "cat", "/var/lib/meshly/setup") != "" &&
+			strings.HasSuffix(exe(basic.ID, "cat", "/var/lib/meshly/setup"), " done 0")
+	})
+	if got := exe(basic.ID, "cat", "/root/b"); got != "basic" {
+		t.Fatalf("the basic VPS's setup script: %q", got)
+	}
+
+	// Rescue mode: made again with nothing of its own running; then back.
+	running := func(id, what string) bool {
+		return strings.Contains(exe(id, "sh", "-c", `for p in /proc/[0-9]*; do tr '\0' ' ' < $p/cmdline 2>/dev/null; echo; done`), what)
+	}
+	basic.Rescue = true
+	m.reconcile([]proto.VPSSpec{sd, basic}, nil, true, false, false)
+	settleReal()
+	if e := m.errs[basic.ID]; e != "" {
+		t.Fatalf("rescue: %s", e)
+	}
+	if out, _ := exec.Command("podman", "container", "inspect", "--format", `{{index .Config.Labels "`+vpsBootLabel+`"}}`,
+		vpsContainer(basic.ID)).CombinedOutput(); strings.TrimSpace(string(out)) != proto.BootRescue {
+		t.Fatalf("its container's boot label: %q", out)
+	}
+	time.Sleep(3 * time.Second)
+	if running(basic.ID, "sleep 100003") {
+		t.Fatal("its startup command runs in rescue mode")
+	}
+	if !strings.Contains(exe(basic.ID, "cat", "/var/log/meshly-boot.log"), "rescue boot") {
+		t.Fatal("no rescue boot in its log")
+	}
+	basic.Rescue = false
+	m.reconcile([]proto.VPSSpec{sd, basic}, nil, true, false, false)
+	settleReal()
+	waitFor("its startup command after rescue mode", func() bool { return running(basic.ID, "sleep 100003") })
+
+	// A new size (decision 0038): in place, without a restart.
+	before := exe(basic.ID, "cat", "/proc/1/stat")
+	basic.CPUMilli, basic.MemMB = 1000, 768
+	m.reconcile([]proto.VPSSpec{sd, basic}, nil, true, false, false)
+	settleReal()
+	m.reconcile([]proto.VPSSpec{sd, basic}, nil, true, false, false) // a round may go to something else first
+	settleReal()
+	if got := exe(basic.ID, "cat", "/sys/fs/cgroup/memory.max"); got != "805306368" {
+		t.Fatalf("memory limit inside after a resize: %q", got)
+	}
+	if after := exe(basic.ID, "cat", "/proc/1/stat"); after != before {
+		t.Fatal("it restarted to change its size")
 	}
 }

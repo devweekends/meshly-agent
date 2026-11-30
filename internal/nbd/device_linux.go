@@ -292,6 +292,78 @@ func backendOf(index int) (string, error) {
 	return strings.TrimSpace(string(b)), err
 }
 
+// BackendID is device index's backend identifier, "" when it isn't set up.
+func BackendID(index int) string {
+	id, _ := backendOf(index)
+	return id
+}
+
+// Mount is where a process's mount namespace mounts a device.
+type Mount struct {
+	PID     int
+	Target  string // the mount point, in that namespace
+	Command string // the process, for a log
+}
+
+// MountedElsewhere lists the mount namespaces other than this process's
+// that still mount device index, one process for each. A program that
+// started with a private copy of the machine's mounts while the device was
+// mounted (a service sandboxed by systemd, such as polkitd) keeps that copy
+// when the machine unmounts it, and the kernel keeps a disconnected device
+// set up for as long as any copy is mounted.
+func MountedElsewhere(index int) ([]Mount, error) {
+	dev, err := os.ReadFile(fmt.Sprintf("/sys/block/nbd%d/dev", index))
+	if err != nil {
+		return nil, err
+	}
+	majmin := strings.TrimSpace(string(dev))
+	own, _ := os.Readlink("/proc/self/ns/mnt")
+	seen := map[string]bool{own: true}
+	var out []Mount
+	infos, _ := filepath.Glob("/proc/[0-9]*/mountinfo")
+	for _, mi := range infos {
+		dir := filepath.Dir(mi)
+		ns, err := os.Readlink(filepath.Join(dir, "ns/mnt"))
+		if err != nil || seen[ns] {
+			continue
+		}
+		b, err := os.ReadFile(mi)
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(b), "\n") {
+			f := strings.Fields(line) // id parent major:minor root mountpoint ...
+			if len(f) < 5 || f[2] != majmin {
+				continue
+			}
+			seen[ns] = true
+			pid, _ := strconv.Atoi(filepath.Base(dir))
+			cmd, _ := os.ReadFile(filepath.Join(dir, "comm"))
+			out = append(out, Mount{PID: pid, Target: unescapeMount(f[4]), Command: strings.TrimSpace(string(cmd))})
+		}
+	}
+	return out, nil
+}
+
+// unescapeMount undoes mountinfo's octal escapes (\040 for a space, and so on).
+func unescapeMount(s string) string {
+	if !strings.Contains(s, `\`) {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+3 < len(s) {
+			if n, err := strconv.ParseUint(s[i+1:i+4], 8, 8); err == nil {
+				b.WriteByte(byte(n))
+				i += 3
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
 // SetIOFlusher marks every thread of this process as part of the I/O path
 // (PR_SET_IO_FLUSHER, Linux 5.6+): its memory allocations don't wait on
 // writeback, which could need this very process to finish (the classic

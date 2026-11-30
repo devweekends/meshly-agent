@@ -9,8 +9,10 @@ import (
 	"io"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"fyp/internal/nbd"
@@ -185,16 +187,45 @@ func (m *vpsManager) attach(s proto.VPSSpec, d vpsDisk) (*diskServer, error) {
 	}
 	opts := nbdOptions(s.ID)
 	idx, _ := nbd.FindDevice(opts.Identifier)
+	fail := func(err error) (*diskServer, error) {
+		lg.Close()
+		img.Close()
+		return nil, err
+	}
+	// Only a disk this agent served and never stopped cleanly (it restarted
+	// while the VPS ran) has a device to take over. A device found for any
+	// other disk is an older disk's: one set aside, or the one a restore
+	// replaced. Taking it over fails, again and again (seen on 2026-11-30).
+	if idx >= 0 && (st.Mode != "nbd" || st.Clean) {
+		log.Printf("vps %s: nbd%d is an older disk's, not this one's: letting it go", s.ID, idx)
+		if !releaseDevice(s.ID, idx) {
+			return fail(fmt.Errorf("nbd%d, the device of an older disk of it, is still held (restarting the machine frees it)", idx))
+		}
+		idx = -1
+	}
 	var dev *nbd.Device
 	if idx >= 0 {
-		dev, err = nbd.Reattach(idx, srv, srv.size, opts)
+		if dev, err = nbd.Reattach(idx, srv, srv.size, opts); err != nil {
+			// The kernel won't hand it back (it may have given up on it): let
+			// it go, and serve the disk on a new device. What it held in
+			// flight is lost, so the log can't be trusted: a photo goes first.
+			log.Printf("vps %s: taking nbd%d over failed (%v): a new device instead", s.ID, idx, err)
+			if !releaseDevice(s.ID, idx) {
+				return fail(fmt.Errorf("nbd%d can't be taken over (%v), and is still held (restarting the machine frees it)", idx, err))
+			}
+			idx = -1
+			if !needCopy {
+				needCopy, why = true, "its device couldn't be taken over"
+				lg.Reset(lg.Next() - 1)
+			}
+			srv.needCopy = true
+			dev, err = nbd.Attach(srv, srv.size, opts)
+		}
 	} else {
 		dev, err = nbd.Attach(srv, srv.size, opts)
 	}
 	if err != nil {
-		lg.Close()
-		img.Close()
-		return nil, err
+		return fail(err)
 	}
 	srv.dev = dev
 	limitDirty(dev.Index)
@@ -215,6 +246,39 @@ func (m *vpsManager) attach(s proto.VPSSpec, d vpsDisk) (*diskServer, error) {
 	}
 	go m.supervise(s.ID, srv)
 	return srv, nil
+}
+
+// releaseDevice lets go of nbd idx, a device of VPS id that no server here
+// serves (an older disk's, or one the kernel won't hand back). The kernel is
+// told to disconnect it, and a copy of its mount that another program's own
+// mount namespace kept is unmounted there: a service sandboxed by systemd
+// that started while the disk was mounted (polkitd, on 2026-11-30) keeps the
+// device set up for as long as it runs, and this VPS could never get a
+// device again. It says whether the device is gone.
+func releaseDevice(id string, idx int) bool {
+	ident := nbdIdentifier(id)
+	nbd.Release(idx)
+	for i := 0; i < 40; i++ { // 10 s
+		if nbd.BackendID(idx) != ident {
+			return true
+		}
+		if i == 4 {
+			mounts, _ := nbd.MountedElsewhere(idx)
+			for _, mt := range mounts {
+				out, err := exec.Command("nsenter", "-t", strconv.Itoa(mt.PID), "-m", "umount", "-l", mt.Target).CombinedOutput()
+				if err != nil {
+					log.Printf("vps: %s: nbd%d is still mounted at %s by %s (process %d), and unmounting it there failed: %v %s",
+						id, idx, mt.Target, mt.Command, mt.PID, err, strings.TrimSpace(string(out)))
+					continue
+				}
+				log.Printf("vps: %s: nbd%d was still mounted at %s by %s (process %d), which kept the device: unmounted there",
+					id, idx, mt.Target, mt.Command, mt.PID)
+			}
+			nbd.Release(idx)
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	return nbd.BackendID(idx) != ident
 }
 
 // limitDirty keeps the kernel from holding much unwritten data for a device
@@ -272,7 +336,11 @@ func (m *vpsManager) detach(id string, d vpsDisk, clean bool) error {
 	}
 	var err error
 	if clean {
+		idx := srv.dev.Index
 		err = srv.dev.Disconnect()
+		if err != nil && nbd.BackendID(idx) == nbdIdentifier(id) && releaseDevice(id, idx) {
+			err = nil // another program's copy of its mount kept it: unmounted there, it is gone
+		}
 		if serr := srv.log.Sync(); err == nil {
 			err = serr
 		}

@@ -165,3 +165,17 @@ func TestDeviceAttachDetachLoop(t *testing.T) {
 		}
 	}
 }
+
+func TestUnescapeMount(t *testing.T) {
+	for in, want := range map[string]string{
+		`/var/lib/vps-root/v-1`: `/var/lib/vps-root/v-1`,
+		`/mnt/my\040disk`:       `/mnt/my disk`,
+		`/a\011b\012c\134d`:     "/a\tb\nc\\d",
+		`/trailing\04`:          `/trailing\04`,
+		`/not\999octal`:         `/not\999octal`,
+	} {
+		if got := unescapeMount(in); got != want {
+			t.Errorf("unescapeMount(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

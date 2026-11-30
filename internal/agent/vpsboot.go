@@ -257,6 +257,7 @@ func (m *vpsManager) installSystemdInto(s proto.VPSSpec, d vpsDisk) error {
 		if n := m.network(s.ID); n != "" {
 			args = append(args, "--network", n)
 		}
+		m.guard(m.guardIDs(s.ID)) // its network is fenced before anything runs on it
 		root := d.mnt
 		if userns {
 			args = append(args, "--userns=auto:size=65536")

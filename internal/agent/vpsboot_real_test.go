@@ -5,6 +5,7 @@ package agent
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
@@ -14,6 +15,94 @@ import (
 	"fyp/internal/proto"
 	"fyp/internal/vpsdisk"
 )
+
+// TestVPSGuardReal runs a real VPS behind the guardrails (vpsguard.go): from
+// inside, DNS and the internet answer; this machine, cloud metadata and mail
+// on port 25 never do (dropped: the attempt times out). Needs what
+// TestVPSBootReal needs, and nftables.
+func TestVPSGuardReal(t *testing.T) {
+	if os.Getenv("MESHLY_VPS_REAL") == "" || os.Geteuid() != 0 {
+		t.Skip("set MESHLY_VPS_REAL=1, as root with Podman and nftables")
+	}
+	if _, err := exec.LookPath("nft"); err != nil {
+		t.Skip("no nft")
+	}
+	b := make([]byte, 4)
+	rand.Read(b)
+	tag := hex.EncodeToString(b)
+	m := newVPSManager("podman", "m-guardtest-"+tag, t.TempDir(), 1, nil)
+	m.store = &vpsdisk.Store{Dir: t.TempDir()}
+	m.reserveMB = 0
+	m.mountDisk = func(img, mnt string) error { return os.MkdirAll(mnt, 0o700) }
+	m.unmountDisk = func(string) error { return nil }
+	m.prepSystemd, m.bootSteps = false, false
+	spec := proto.VPSSpec{ID: "v-gt" + tag, Name: "guardtest", Image: "docker.io/library/ubuntu:24.04", CPUMilli: 500, MemMB: 512,
+		Power: proto.VPSOn, Generation: 1}
+	d, _ := m.disk(spec.ID)
+	os.MkdirAll(d.dir, 0o700)
+	os.WriteFile(d.img, nil, 0o600)
+	os.MkdirAll(d.mnt, 0o755)
+	t.Cleanup(func() {
+		for i := 0; i < 600; i++ {
+			m.mu.Lock()
+			n := len(m.busy)
+			m.mu.Unlock()
+			if n == 0 {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		exec.Command("podman", "rm", "-f", "-t", "0", vpsContainer(spec.ID)).Run()
+		exec.Command("podman", "network", "rm", vpsNetwork(spec.ID)).Run()
+		exec.Command("nft", "delete", "table", "inet", guardTable(m.machine)).Run()
+		os.RemoveAll(d.mnt)
+	})
+	if err := m.seed(spec, d); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	os.WriteFile(d.ready, []byte("test\n"), 0o600)
+	m.reconcile([]proto.VPSSpec{spec}, nil, true, false, false)
+	for i := 0; i < 1200; i++ {
+		m.mu.Lock()
+		n := len(m.busy)
+		m.mu.Unlock()
+		if n == 0 {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if e := m.errs[spec.ID]; e != "" || m.guardErr != "" {
+		t.Fatalf("create: %q, guardrails: %q", e, m.guardErr)
+	}
+	if out, err := exec.Command("nft", "list", "table", "inet", guardTable(m.machine)).CombinedOutput(); err != nil ||
+		!strings.Contains(string(out), m.bridges[spec.ID]) {
+		t.Fatalf("its bridge %q isn't in the table: %v\n%s", m.bridges[spec.ID], err, out)
+	}
+	// try runs bash's /dev/tcp from inside the VPS: 0 connected, 124 timed out (dropped).
+	try := func(host, port string, secs int) string {
+		out, _ := exec.Command("podman", "exec", vpsContainer(spec.ID), "bash", "-c",
+			fmt.Sprintf("timeout %d bash -c 'exec 3<>/dev/tcp/%s/%s' 2>/dev/null; echo $?", secs, host, port)).CombinedOutput()
+		return strings.TrimSpace(string(out))
+	}
+	if out, err := exec.Command("podman", "exec", vpsContainer(spec.ID), "getent", "hosts", "example.com").CombinedOutput(); err != nil {
+		t.Fatalf("DNS from inside: %v %s", err, out)
+	}
+	if got := try("1.1.1.1", "443", 10); got != "0" {
+		t.Fatalf("the internet from inside: %s", got)
+	}
+	hostIP, _ := exec.Command("sh", "-c", `ip -4 route get 1.1.1.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p'`).Output()
+	if ip := strings.TrimSpace(string(hostIP)); ip != "" {
+		if got := try(ip, "22", 4); got != "124" {
+			t.Fatalf("this machine (%s) from inside: %s, want dropped (124)", ip, got)
+		}
+	}
+	if got := try("169.254.169.254", "80", 4); got != "124" {
+		t.Fatalf("cloud metadata from inside: %s, want dropped (124)", got)
+	}
+	if got := try("smtp.gmail.com", "25", 6); got != "124" {
+		t.Fatalf("mail on port 25 from inside: %s, want dropped (124)", got)
+	}
+}
 
 // TestVPSBootReal boots real VPSs with Podman (decision 0035): one whose disk
 // gets systemd from Ubuntu's own mirror, one without. Each disk is a folder

@@ -130,6 +130,7 @@ func newTestVPSManager(t *testing.T, f *fakeRT) *vpsManager {
 	// stand-in runtime runs exec's commands on this machine (vpsboot_test.go
 	// tests both on their own).
 	m.systemdHost, m.prepSystemd, m.bootSteps = true, false, false
+	m.nft = "true" // no guardrails written on this machine (vpsguard_test.go checks them)
 	m.mountDisk = func(img, mnt string) error { return os.MkdirAll(mnt, 0o700) }
 	m.unmountDisk = func(string) error { return nil }
 	return m

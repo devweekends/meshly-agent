@@ -134,6 +134,15 @@ type vpsManager struct {
 	failedUnits  map[string][]string
 	notes        map[string]string
 
+	// The guardrails around VPS networks (vpsguard.go): nft is the nftables
+	// command; bridges each VPS network's bridge; guardKey the bridges the
+	// rules were last written for, guardErr why they couldn't be, guardAt when.
+	nft      string
+	bridges  map[string]string
+	guardKey string
+	guardErr string
+	guardAt  time.Time
+
 	// The write log (decision 0022): writeLog asks for it; useNBD says this
 	// machine can serve disks through NBD (decided when the store opens);
 	// servers are the disks served now.
@@ -154,7 +163,31 @@ func newVPSManager(bin, machine, stateDir string, storeGB int, notify func()) *v
 		copied: map[string]time.Time{}, copyErr: map[string]string{}, servers: map[string]*diskServer{}, drained: map[string]drainMark{},
 		reserveMB: reclaimBelowMB, mountDisk: vpsdisk.MountImage, unmountDisk: vpsdisk.Unmount,
 		systemdHost: !isDocker(bin) && cgroup2(), prepSystemd: true, bootSteps: true,
-		systemdAsked: map[string]int64{}, startupDone: map[string]string{}, failedUnits: map[string][]string{}, notes: map[string]string{}}
+		systemdAsked: map[string]int64{}, startupDone: map[string]string{}, failedUnits: map[string][]string{}, notes: map[string]string{},
+		nft: "nft", bridges: map[string]string{}}
+}
+
+// guardIDs are the VPSs whose networks the guardrails cover: those listed to
+// run here and those with a container here, and extra.
+func (m *vpsManager) guardIDs(extra string) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	seen := map[string]bool{}
+	var ids []string
+	add := func(id string) {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	for id := range m.live {
+		add(id)
+	}
+	for id := range m.have {
+		add(id)
+	}
+	add(extra)
+	return ids
 }
 
 func (m *vpsManager) run(args ...string) (string, error) {
@@ -344,6 +377,18 @@ func (m *vpsManager) reconcile(specs []proto.VPSSpec, remove []string, fresh, pa
 	}
 	m.sweepIfDue()
 	have, err := m.list()
+	// The guardrails cover every VPS network here (vpsguard.go): written again
+	// when the networks change, and now and then anyway.
+	if err == nil && (len(specs) > 0 || len(have) > 0) {
+		ids := make([]string, 0, len(specs)+len(have))
+		for _, s := range specs {
+			ids = append(ids, s.ID)
+		}
+		for id := range have {
+			ids = append(ids, id)
+		}
+		m.guard(ids)
+	}
 	// A VPS listed to run here is never removed, whatever else the list says
 	// (decision 0023: the control plane never asks; this makes sure).
 	listed := map[string]bool{}
@@ -630,6 +675,8 @@ func (m *vpsManager) create(s proto.VPSSpec) error {
 	if n := m.network(s.ID); n != "" {
 		args = append(args, "--network", n)
 	}
+	// Its network is fenced before anything runs on it (vpsguard.go).
+	m.guard(m.guardIDs(s.ID))
 	if mode == proto.BootSystemd {
 		// Podman's systemd mode puts /run, /run/lock, /tmp and the journal in
 		// memory. /tmp gets a size, so it can't take all of the VPS's memory;
@@ -903,6 +950,7 @@ func (m *vpsManager) remove(id string) error {
 	delete(m.startupDone, id)
 	delete(m.failedUnits, id)
 	delete(m.notes, id)
+	delete(m.bridges, id) // its network is gone: the next reconcile writes the guardrails without it
 	m.mu.Unlock()
 	log.Printf("vps: %s removed, disk included", id)
 	return nil
@@ -973,6 +1021,20 @@ func (m *vpsManager) reports(specs []proto.VPSSpec, remove []string) []proto.VPS
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// runningBoxes are the VPS containers running here (from the last listing),
+// by VPS id: their CPU and memory go into the machine's readings.
+func (m *vpsManager) runningBoxes() map[string]string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := map[string]string{}
+	for id, box := range m.have {
+		if box.State == "running" {
+			out[id] = box.Name
+		}
+	}
 	return out
 }
 

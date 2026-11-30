@@ -384,9 +384,13 @@ func TestVPSSSHServer(t *testing.T) {
 	if !strings.Contains(buf.String(), "tty-42 /dev/pts") {
 		t.Fatalf("shell output: %q", buf.String())
 	}
-	// Port forwarding is not offered.
+	// ssh -L reaches only the VPS's own loopback (vpsports.go): anywhere else
+	// is refused outright; here the stand-in VPS doesn't run, so loopback fails too.
+	if _, err := cl.Dial("tcp", "10.1.2.3:80"); err == nil || !strings.Contains(err.Error(), "only ports on the VPS's own loopback") {
+		t.Fatalf("forwarding to another address: %v", err)
+	}
 	if _, err := cl.Dial("tcp", "127.0.0.1:22"); err == nil {
-		t.Fatal("port forwarding was allowed")
+		t.Fatal("forwarded into a VPS that doesn't run")
 	}
 }
 

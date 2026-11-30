@@ -143,6 +143,10 @@ type vpsManager struct {
 	guardErr string
 	guardAt  time.Time
 
+	// pids are running VPSs' first programs, to reach their ports
+	// (vpsports.go).
+	pids map[string]vpsPID
+
 	// The write log (decision 0022): writeLog asks for it; useNBD says this
 	// machine can serve disks through NBD (decided when the store opens);
 	// servers are the disks served now.
@@ -164,7 +168,7 @@ func newVPSManager(bin, machine, stateDir string, storeGB int, notify func()) *v
 		reserveMB: reclaimBelowMB, mountDisk: vpsdisk.MountImage, unmountDisk: vpsdisk.Unmount,
 		systemdHost: !isDocker(bin) && cgroup2(), prepSystemd: true, bootSteps: true,
 		systemdAsked: map[string]int64{}, startupDone: map[string]string{}, failedUnits: map[string][]string{}, notes: map[string]string{},
-		nft: "nft", bridges: map[string]string{}}
+		nft: "nft", bridges: map[string]string{}, pids: map[string]vpsPID{}}
 }
 
 // guardIDs are the VPSs whose networks the guardrails cover: those listed to
@@ -951,6 +955,7 @@ func (m *vpsManager) remove(id string) error {
 	delete(m.failedUnits, id)
 	delete(m.notes, id)
 	delete(m.bridges, id) // its network is gone: the next reconcile writes the guardrails without it
+	delete(m.pids, id)
 	m.mu.Unlock()
 	log.Printf("vps: %s removed, disk included", id)
 	return nil
@@ -962,6 +967,7 @@ func (m *vpsManager) reports(specs []proto.VPSSpec, remove []string) []proto.VPS
 	for _, id := range remove {
 		gone[id] = !m.hasDisk(id)
 	}
+	listen := m.listenings(specs) // before taking the lock: it may ask the runtime
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if !m.listed {
@@ -997,6 +1003,7 @@ func (m *vpsManager) reports(specs []proto.VPSSpec, remove []string) []proto.VPS
 			r.State, r.Doing = proto.VPSCreating, proto.DoingSystemd
 		}
 		r.FailedUnits, r.Note = m.failedUnits[s.ID], m.notes[s.ID]
+		r.Listening = listen[s.ID] // decision 0036
 		if sg := m.signers[s.ID]; sg != nil {
 			r.HostKey = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sg.PublicKey())))
 		} else if sg, err := m.loadSigner(s.ID); err == nil {

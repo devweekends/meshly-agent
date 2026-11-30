@@ -37,6 +37,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -288,32 +289,80 @@ func readPassword() string {
 	return strings.TrimSpace(s)
 }
 
-// vpsTools installs xfsprogs when it is missing: VPS disks live in an XFS
-// store that can clone them (decision 0021). Without it the server still
-// joins and runs apps, only no VPSs.
+// vpsTools gets a server ready for VPSs, installing what is missing:
+// xfsprogs, for the store that clones their disks (decision 0021); nftables,
+// for the guardrails that keep them off the network around the server; and a
+// range of user ids for their own user namespaces, where root inside is
+// nobody on the server. Without them the server still joins and runs apps.
 func vpsTools() {
-	if _, err := exec.LookPath("mkfs.xfs"); err == nil {
-		return
-	}
-	var cmd *exec.Cmd
-	switch {
-	case has("apt-get"):
-		cmd = exec.Command("apt-get", "install", "-y", "xfsprogs")
-		cmd.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive")
-	case has("dnf"):
-		cmd = exec.Command("dnf", "install", "-y", "xfsprogs")
-	case has("yum"):
-		cmd = exec.Command("yum", "install", "-y", "xfsprogs")
-	}
-	if cmd != nil {
-		fmt.Println("installing xfsprogs (for VPS disks)…")
-		if out, err := cmd.CombinedOutput(); err == nil {
-			return
-		} else {
+	for _, p := range []struct{ bin, pkg, without string }{
+		{"mkfs.xfs", "xfsprogs", "this server can't host VPSs (apps are fine)"},
+		{"nft", "nftables", "VPSs here aren't kept off the network around this server"},
+	} {
+		if has(p.bin) {
+			continue
+		}
+		var cmd *exec.Cmd
+		switch {
+		case has("apt-get"):
+			cmd = exec.Command("apt-get", "install", "-y", p.pkg)
+			cmd.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive")
+		case has("dnf"):
+			cmd = exec.Command("dnf", "install", "-y", p.pkg)
+		case has("yum"):
+			cmd = exec.Command("yum", "install", "-y", p.pkg)
+		}
+		if cmd != nil {
+			fmt.Printf("installing %s (for VPSs)…\n", p.pkg)
+			out, err := cmd.CombinedOutput()
+			if err == nil {
+				continue
+			}
 			fmt.Fprintf(os.Stderr, "%s\n", lastLine(string(out)))
 		}
+		fmt.Fprintf(os.Stderr, "warning: %s is not installed, so %s. Install it and restart the agent: apt install %s, or dnf install %s\n",
+			p.pkg, p.without, p.pkg, p.pkg)
 	}
-	fmt.Fprintln(os.Stderr, "warning: xfsprogs is not installed, so this server can't host VPSs (apps are fine). Install it and restart the agent: apt install xfsprogs, or dnf install xfsprogs")
+	if err := subIDs(); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: VPSs here run without user namespaces of their own: %v\n", err)
+	}
+}
+
+// subIDRange is the user and group ids Podman gives VPSs' user namespaces
+// (--userns=auto, which takes them from the user "containers"): the range in
+// Podman's own examples, far above any account's.
+const subIDRange = "containers:2147483647:2147483648"
+
+// subIDs adds subIDRange to /etc/subuid and /etc/subgid, unless they have a
+// range for "containers" already.
+func subIDs() error { return addSubIDs("/etc/subuid", "/etc/subgid") }
+
+func addSubIDs(files ...string) error {
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if slices.ContainsFunc(strings.Split(string(b), "\n"), func(l string) bool { return strings.HasPrefix(l, "containers:") }) {
+			continue
+		}
+		add := subIDRange + "\n"
+		if len(b) > 0 && !strings.HasSuffix(string(b), "\n") {
+			add = "\n" + add
+		}
+		fh, err := os.OpenFile(f, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+		if err != nil {
+			return err
+		}
+		_, err = fh.WriteString(add)
+		if cerr := fh.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func has(bin string) bool {

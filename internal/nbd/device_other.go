@@ -33,3 +33,12 @@ func FindDevice(string) (int, error)                         { return -1, errNot
 func SetIOFlusher() error                                    { return errNotLinux }
 func Available() error                                       { return errNotLinux }
 func Release(int) error                                      { return errNotLinux }
+func BackendID(int) string                                   { return "" }
+func MountedElsewhere(int) ([]Mount, error)                  { return nil, errNotLinux }
+
+// Mount is where a process's mount namespace mounts a device (device_linux.go).
+type Mount struct {
+	PID     int
+	Target  string
+	Command string
+}

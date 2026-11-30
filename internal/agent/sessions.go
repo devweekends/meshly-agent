@@ -183,8 +183,12 @@ func (a *Agent) serveStream(st net.Conn) {
 		return
 	}
 	st.SetDeadline(time.Time{})
-	log.Printf("vps %s: %s session for %s", spec.Name, open.Op, open.Who)
+	if open.Op != proto.TunnelPort { // a link's visitors open many: not logged one by one
+		log.Printf("vps %s: %s session for %s", spec.Name, open.Op, open.Who)
+	}
 	switch open.Op {
+	case proto.TunnelPort:
+		a.servePort(st, spec, open.Port)
 	case proto.TunnelPTY:
 		wire.WriteLine(st, proto.TunnelReply{OK: true})
 		a.servePTY(st, spec, open)
@@ -507,10 +511,15 @@ func (a *Agent) serveSSH(st net.Conn, spec proto.VPSSpec, signer ssh.Signer) {
 	defer conn.Close()
 	user := conn.User()
 	log.Printf("vps %s: ssh login as %s with key %s", spec.Name, user, conn.Permissions.Extensions["fp"])
-	go ssh.DiscardRequests(reqs) // keepalives and the like; port forwarding is not offered
+	go ssh.DiscardRequests(reqs) // keepalives and the like; remote forwarding (-R) is not offered
 	for nc := range chans {
-		if nc.ChannelType() != "session" {
-			nc.Reject(ssh.Prohibited, "only shells and commands are offered here")
+		switch nc.ChannelType() {
+		case "session":
+		case "direct-tcpip": // ssh -L, to the VPS's own loopback (vpsports.go)
+			go a.sshForward(spec, nc)
+			continue
+		default:
+			nc.Reject(ssh.Prohibited, "only shells, commands and ssh -L to the VPS's own ports are offered here")
 			continue
 		}
 		ch, chReqs, err := nc.Accept()

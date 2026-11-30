@@ -100,7 +100,7 @@ func TestVPSManagerOlderDisks(t *testing.T) {
 		if r, _ := reportOf(m.reports([]proto.VPSSpec{spec}, nil), "v-1"); r.State != proto.VPSCreating {
 			t.Fatalf("an older placement's container reported for this one: %+v", r)
 		}
-		if c := f.calls(); !strings.Contains(c, "stop -t 10 fyp-vps-v-1") || strings.Contains(c, "start fyp-vps-v-1") ||
+		if c := f.calls(); !strings.Contains(c, "stop -t 30 fyp-vps-v-1") || strings.Contains(c, "start fyp-vps-v-1") ||
 			strings.Contains(c, "create --name") {
 			t.Fatalf("the older container, still going:\n%s", c)
 		}
@@ -230,7 +230,7 @@ func TestVPSManagerDrains(t *testing.T) {
 	f.hasGen("m-1", "v-1", "running", 1)
 	m.reconcile([]proto.VPSSpec{spec}, nil, true, false, false)
 	settle(t, m)
-	if c := f.calls(); !strings.Contains(c, "stop -t 10 fyp-vps-v-1") {
+	if c := f.calls(); !strings.Contains(c, "stop -t 30 fyp-vps-v-1") {
 		t.Fatalf("not stopped for its move:\n%s", c)
 	}
 	f.hasGen("m-1", "v-1", "exited", 1)

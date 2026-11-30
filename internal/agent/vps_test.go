@@ -24,13 +24,20 @@ import (
 // fakeVPSRuntime is a stand-in for podman: it records every call in calls, prints
 // ps.json for `ps`, fails `create` with failCreate's text while that file holds
 // a word found in the call, runs `exec`'s command on this machine, and answers
-// `container inspect` with the file inspect (no such container without it).
+// `container inspect` with the file inspect (no such container without it), or
+// with the file boot when asked for the boot label. `run` (installing systemd
+// into a disk) makes the file named in prepTouch, when there is one.
 const fakeVPSRuntime = `#!/bin/bash
 D=$(dirname "$0")
 echo "$*" >> "$D/calls"
 case "$1" in
   ps) cat "$D/ps.json" 2>/dev/null || echo "[]" ;;
-  container) [ "$2" = inspect ] && { cat "$D/inspect" 2>/dev/null || exit 125; } ;;
+  container)
+    if [ "$2" = inspect ]; then
+      case "$*" in *fyp.vpsboot*) cat "$D/boot" 2>/dev/null || exit 125 ;; *) cat "$D/inspect" 2>/dev/null || exit 125 ;; esac
+    fi ;;
+  run)
+    if [ -f "$D/prepTouch" ]; then f=$(cat "$D/prepTouch"); mkdir -p "$(dirname "$f")" && touch "$f"; fi ;;
   create)
     if [ -f "$D/failCreate" ]; then
       w=$(head -1 "$D/failCreate"); msg=$(tail -1 "$D/failCreate")
@@ -119,6 +126,10 @@ func newTestVPSManager(t *testing.T, f *fakeRT) *vpsManager {
 	m := newVPSManager(f.bin, "m-1", t.TempDir(), 1, nil)
 	m.store = &vpsdisk.Store{Dir: t.TempDir()}
 	m.reserveMB = 0 // a test folder's disk may be small: set-aside disks stay until a test says
+	// No systemd installs into test disks, and no steps inside the VPS: the
+	// stand-in runtime runs exec's commands on this machine (vpsboot_test.go
+	// tests both on their own).
+	m.systemdHost, m.prepSystemd, m.bootSteps = true, false, false
 	m.mountDisk = func(img, mnt string) error { return os.MkdirAll(mnt, 0o700) }
 	m.unmountDisk = func(string) error { return nil }
 	return m
@@ -192,7 +203,7 @@ func TestVPSManagerKeepsDisks(t *testing.T) {
 	// Fresh, and no longer listed: stopped, never removed.
 	m.reconcile(nil, nil, true, false, false)
 	settle(t, m)
-	if c := f.calls(); !strings.Contains(c, "stop -t 10 fyp-vps-v-1") || strings.Contains(c, "rm -f") || !exists(d.img) {
+	if c := f.calls(); !strings.Contains(c, "stop -t 30 fyp-vps-v-1") || strings.Contains(c, "rm -f") || !exists(d.img) {
 		t.Fatalf("an unlisted VPS:\n%s", c)
 	}
 	// A reboot asked: once.
@@ -203,14 +214,15 @@ func TestVPSManagerKeepsDisks(t *testing.T) {
 	settle(t, m)
 	m.reconcile([]proto.VPSSpec{spec}, nil, true, false, false)
 	settle(t, m)
-	if c := f.calls(); strings.Count(c, "restart -t 10 fyp-vps-v-1") != 1 {
+	// A reboot is a stop and a start (a start puts in place what a boot needs).
+	if c := f.calls(); strings.Count(c, "stop -t 30 fyp-vps-v-1") != 1 || strings.Count(c, "start fyp-vps-v-1") != 1 {
 		t.Fatalf("reboot:\n%s", c)
 	}
 	// The owner paused sharing: stopped, kept.
 	f.clear()
 	m.reconcile([]proto.VPSSpec{spec}, nil, true, true, false)
 	settle(t, m)
-	if c := f.calls(); !strings.Contains(c, "stop -t 10 fyp-vps-v-1") || strings.Contains(c, "rm -f") {
+	if c := f.calls(); !strings.Contains(c, "stop -t 30 fyp-vps-v-1") || strings.Contains(c, "rm -f") {
 		t.Fatalf("paused:\n%s", c)
 	}
 	// vps_remove: removed, disk, network and host key included; then reported removed.

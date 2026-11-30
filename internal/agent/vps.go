@@ -61,8 +61,6 @@ const (
 	// vpsRetry: after a VPS failed to be made or started, its machine tries
 	// again this long after (sooner when its owner switches it off and on).
 	vpsRetry = time.Minute
-	// vpsInit keeps the container running and stops at once on podman stop.
-	vpsInit = `trap 'exit 0' TERM INT; while :; do sleep 86400 & wait $!; done`
 	// vpsFence: no word from the control plane for this long and VPSs pause.
 	// Well below the 5 minutes after which a VPS with a copy moves elsewhere.
 	vpsFence = 60 * time.Second
@@ -77,6 +75,7 @@ func vpsNetwork(id string) string   { return "fyp-vpsnet-" + id }
 type vpsBox struct {
 	Name, State string
 	Generation  int64
+	Boot        string // proto.BootSystemd or BootBasic (one made before the label: basic)
 }
 
 // vpsDisk is where a VPS's disk and its photos live.
@@ -121,6 +120,20 @@ type vpsManager struct {
 	noUserns   bool                 // the runtime can't give containers their own user namespace here
 	noInit     bool                 // the runtime has no init (catatonit) to put in front
 
+	// How VPSs boot (decision 0035, vpsboot.go). systemdHost: this machine can
+	// start one with systemd as its first program. prepSystemd: new disks get
+	// systemd; bootSteps: after a start, the steps inside the VPS run (tests
+	// leave both off: their runtime is a stand-in). systemdAsked is the last
+	// turn-on-systemd request acted on, startupDone the startup command put in
+	// place, failedUnits the services that failed, notes why one boots basic.
+	systemdHost  bool
+	prepSystemd  bool
+	bootSteps    bool
+	systemdAsked map[string]int64
+	startupDone  map[string]string
+	failedUnits  map[string][]string
+	notes        map[string]string
+
 	// The write log (decision 0022): writeLog asks for it; useNBD says this
 	// machine can serve disks through NBD (decided when the store opens);
 	// servers are the disks served now.
@@ -139,7 +152,9 @@ func newVPSManager(bin, machine, stateDir string, storeGB int, notify func()) *v
 		have: map[string]vpsBox{}, busy: map[string]string{}, errs: map[string]string{}, failedAt: map[string]time.Time{},
 		failPower: map[string]string{}, restarted: map[string]int64{}, signers: map[string]ssh.Signer{},
 		copied: map[string]time.Time{}, copyErr: map[string]string{}, servers: map[string]*diskServer{}, drained: map[string]drainMark{},
-		reserveMB: reclaimBelowMB, mountDisk: vpsdisk.MountImage, unmountDisk: vpsdisk.Unmount}
+		reserveMB: reclaimBelowMB, mountDisk: vpsdisk.MountImage, unmountDisk: vpsdisk.Unmount,
+		systemdHost: !isDocker(bin) && cgroup2(), prepSystemd: true, bootSteps: true,
+		systemdAsked: map[string]int64{}, startupDone: map[string]string{}, failedUnits: map[string][]string{}, notes: map[string]string{}}
 }
 
 func (m *vpsManager) run(args ...string) (string, error) {
@@ -302,7 +317,11 @@ func (m *vpsManager) list() (map[string]vpsBox, error) {
 			continue
 		}
 		gen, _ := strconv.ParseInt(c.Labels[vpsGenLabel], 10, 64)
-		have[id] = vpsBox{Name: c.Names[0], State: c.State, Generation: gen}
+		boot := c.Labels[vpsBootLabel]
+		if boot != proto.BootSystemd {
+			boot = proto.BootBasic
+		}
+		have[id] = vpsBox{Name: c.Names[0], State: c.State, Generation: gen, Boot: boot}
 	}
 	return have, nil
 }
@@ -421,7 +440,18 @@ func (m *vpsManager) reconcile(specs []proto.VPSSpec, remove []string, fresh, pa
 		}
 		// The owner asked for a reboot, or (after a failure) to try again now.
 		asked := s.Restart > m.restarted[s.ID]
+		// The owner asked to turn systemd on (decision 0035): once per request,
+		// and, as for reboots, not one asked before this agent started.
+		if _, seen := m.systemdAsked[s.ID]; !seen {
+			m.systemdAsked[s.ID] = s.Systemd
+		}
+		turnOn := s.Systemd > m.systemdAsked[s.ID] && ok && !fenced
+		done, known := m.startupDone[s.ID]
 		switch {
+		case turnOn:
+			m.systemdAsked[s.ID] = s.Systemd
+			s := s
+			m.do(s.ID, proto.DoingSystemd, func() error { return m.turnOnSystemd(s) })
 		case !on && running:
 			m.do(s.ID, "stopping", func() error { return m.stop(s.ID) })
 		case !on:
@@ -442,7 +472,13 @@ func (m *vpsManager) reconcile(specs []proto.VPSSpec, remove []string, fresh, pa
 			m.do(s.ID, "starting", func() error { return m.start(s) })
 		case asked:
 			m.restarted[s.ID] = s.Restart
-			m.do(s.ID, "restarting", func() error { return m.restart(s.ID) })
+			s := s
+			m.do(s.ID, "restarting", func() error { return m.restart(s) })
+		case m.bootSteps && box.State == "running" && (!known || done != s.Startup):
+			// Its startup command changed while it runs, or this agent started
+			// after it did: put it in place (nothing restarts if it is the same).
+			s, mode := s, box.Boot
+			m.do(s.ID, "configuring", func() error { return m.configureVPS(s, mode) })
 		}
 	}
 	// Not listed at all: stop it, keep its disk (rule 2).
@@ -573,22 +609,47 @@ func (m *vpsManager) create(s proto.VPSSpec) error {
 	if err := m.openDisk(s, d); err != nil {
 		return err
 	}
+	// systemd as its first program when its disk has it and this machine can
+	// (decision 0035); Meshly's own init otherwise.
+	mode, systemd, note := m.bootMode(d)
+	if note != "" || mode == proto.BootSystemd {
+		m.setNote(s.ID, note) // a basic one keeps the note on why systemd isn't installed
+	}
 	name := vpsContainer(s.ID)
+	// No "no new privileges", unlike apps: sudo and people's crontabs need
+	// setuid programs, as on any server.
 	args := []string{"create", "--name", name, "--hostname", s.Name,
 		"--label", vpsLabel + "=" + s.ID, "--label", vpsMachineLabel + "=" + m.machine,
-		"--label", vpsGenLabel + "=" + strconv.FormatInt(s.Generation, 10),
+		"--label", vpsGenLabel + "=" + strconv.FormatInt(s.Generation, 10), "--label", vpsBootLabel + "=" + mode,
 		"--cpus", fmt.Sprintf("%.3f", float64(s.CPUMilli)/1000),
 		"--memory", fmt.Sprintf("%dm", s.MemMB), "--memory-swap", fmt.Sprintf("%dm", s.MemMB),
-		"--pids-limit", "4096", "--security-opt", "no-new-privileges",
+		"--pids-limit", "4096",
 		// The owner of the machine comes first, as for apps (runtime.go).
 		"--cpu-shares", "2", "--oom-score-adj", "1000",
 		"-e", vpsPath, "-e", "HOME=/root"}
 	if n := m.network(s.ID); n != "" {
 		args = append(args, "--network", n)
 	}
+	if mode == proto.BootSystemd {
+		// Podman's systemd mode puts /run, /run/lock, /tmp and the journal in
+		// memory. /tmp gets a size, so it can't take all of the VPS's memory;
+		// the journal goes on the disk, so logs outlive a reboot; and a boot
+		// id of its own, new at each start, tells its boots apart.
+		if err := m.newBootID(s.ID); err != nil {
+			return err
+		}
+		args = append(args, "--systemd=always", "-e", "container=podman",
+			"--tmpfs", fmt.Sprintf("/tmp:rw,nosuid,nodev,mode=1777,size=%dm", tmpSize(s.MemMB)),
+			"-v", m.bootIDPath(s.ID)+":/proc/sys/kernel/random/boot_id:ro")
+		if journal, err := diskDir(d.mnt, "/var/log/journal"); err == nil {
+			args = append(args, "-v", journal+":/var/log/journal")
+		} else {
+			log.Printf("vps: %s: its journal stays in memory: %v", s.Name, err)
+		}
+	}
 	for try := 0; try < 3; try++ {
 		m.mu.Lock()
-		userns, init := !m.noUserns && !isDocker(m.bin), !m.noInit
+		userns, init := !m.noUserns && !isDocker(m.bin), !m.noInit && mode == proto.BootBasic
 		m.mu.Unlock()
 		full := append([]string{}, args...)
 		root := d.mnt
@@ -601,7 +662,12 @@ func (m *vpsManager) create(s proto.VPSSpec) error {
 		if init {
 			full = append(full, "--init")
 		}
-		full = append(full, "--rootfs", root, "/bin/sh", "-c", vpsInit)
+		full = append(full, "--rootfs", root)
+		if mode == proto.BootSystemd {
+			full = append(full, systemd)
+		} else {
+			full = append(full, "/bin/sh", "-c", meshlyInit)
+		}
 		out, err := m.run(full...)
 		if err == nil {
 			break
@@ -609,8 +675,7 @@ func (m *vpsManager) create(s proto.VPSSpec) error {
 		low := strings.ToLower(out)
 		m.mu.Lock()
 		switch {
-		case userns && (strings.Contains(low, "userns") || strings.Contains(low, "subuid") || strings.Contains(low, "subgid") ||
-			strings.Contains(low, "user namespace") || strings.Contains(low, "newuidmap") || strings.Contains(low, "idmap")):
+		case userns && usernsRefused(out):
 			m.noUserns = true
 			log.Printf("vps: no user namespaces for containers here (%s): VPSs run without one", lastLines(out, 1))
 		case init && (strings.Contains(low, "catatonit") || strings.Contains(low, "init binary") || strings.Contains(low, "--init")):
@@ -657,6 +722,16 @@ func (m *vpsManager) makeDisk(s proto.VPSSpec, d vpsDisk) error {
 		}
 		if err := m.seed(s, d); err != nil {
 			return fmt.Errorf("filling its disk from %s: %w", s.Image, err)
+		}
+		// systemd from the start (decision 0035), so its services come back by
+		// themselves. A disk it can't be installed in still makes a VPS, which
+		// boots basic; its owner can try again from its page.
+		if m.prepSystemd {
+			if err := m.installSystemdInto(s, d); err != nil {
+				log.Printf("vps: %s: systemd not installed: %v", s.Name, err)
+				m.setNote(s.ID, "systemd couldn't be installed when it was made ("+err.Error()+
+					"), so Meshly's own init starts it. Turn systemd on from its page to try again.")
+			}
 		}
 		if m.nbdOn() {
 			// Filled through a loop device; served through NBD from now on.
@@ -730,17 +805,30 @@ func (m *vpsManager) start(s proto.VPSSpec) error {
 			return err
 		}
 	}
-	if out, err := m.run("start", vpsContainer(s.ID)); err != nil {
+	name := vpsContainer(s.ID)
+	mode := proto.BootBasic
+	if out, err := m.run("container", "inspect", "--format", `{{index .Config.Labels "`+vpsBootLabel+`"}}`, name); err == nil &&
+		strings.TrimSpace(out) == proto.BootSystemd {
+		mode = proto.BootSystemd
+		if err := m.newBootID(s.ID); err != nil { // its journal tells this boot from the last
+			return err
+		}
+	}
+	if out, err := m.run("start", name); err != nil {
 		return fmt.Errorf("%s", lastLines(out, 3))
 	}
+	m.mu.Lock()
+	delete(m.failedUnits, s.ID) // what failed in its last boot says nothing about this one
+	m.mu.Unlock()
+	go m.afterStart(s, mode)
 	return nil
 }
 
-// stop gives the VPS 10 s to finish, then stops it; its files stay. A disk
-// served through NBD is closed cleanly: its log synced, its device let go.
+// stop gives the VPS vpsStopWait to finish, then stops it; its files stay. A
+// disk served through NBD is closed cleanly: its log synced, its device let go.
 func (m *vpsManager) stop(id string) error {
 	m.run("unpause", vpsContainer(id)) // a paused one can't be stopped
-	if out, err := m.run("stop", "-t", "10", vpsContainer(id)); err != nil {
+	if out, err := m.run("stop", "-t", vpsStopWait, vpsContainer(id)); err != nil {
 		return fmt.Errorf("%s", lastLines(out, 3))
 	}
 	if d, ok := m.disk(id); ok {
@@ -751,11 +839,15 @@ func (m *vpsManager) stop(id string) error {
 	return nil
 }
 
-func (m *vpsManager) restart(id string) error {
-	if out, err := m.run("restart", "-t", "10", vpsContainer(id)); err != nil {
+// restart reboots a VPS: stopped (its disk stays open), then started, as a
+// start does it (a new boot id, its startup command put in place).
+func (m *vpsManager) restart(s proto.VPSSpec) error {
+	name := vpsContainer(s.ID)
+	m.run("unpause", name)
+	if out, err := m.run("stop", "-t", vpsStopWait, name); err != nil {
 		return fmt.Errorf("%s", lastLines(out, 3))
 	}
-	return nil
+	return m.start(s)
 }
 
 // pause freezes (or thaws) a VPS's processes where they are.
@@ -807,6 +899,10 @@ func (m *vpsManager) remove(id string) error {
 	delete(m.copied, id)
 	delete(m.copyErr, id)
 	delete(m.drained, id)
+	delete(m.systemdAsked, id)
+	delete(m.startupDone, id)
+	delete(m.failedUnits, id)
+	delete(m.notes, id)
 	m.mu.Unlock()
 	log.Printf("vps: %s removed, disk included", id)
 	return nil
@@ -845,6 +941,14 @@ func (m *vpsManager) reports(specs []proto.VPSSpec, remove []string) []proto.VPS
 		if dm := m.drained[s.ID]; s.Drain && dm.gen == s.Generation && r.State == proto.VPSStopped {
 			r.Drained, r.DrainedSeq = true, dm.seq
 		}
+		// How it boots (decision 0035).
+		if ok {
+			r.Boot = box.Boot
+		}
+		if m.busy[s.ID] == proto.DoingSystemd {
+			r.State, r.Doing = proto.VPSCreating, proto.DoingSystemd
+		}
+		r.FailedUnits, r.Note = m.failedUnits[s.ID], m.notes[s.ID]
 		if sg := m.signers[s.ID]; sg != nil {
 			r.HostKey = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sg.PublicKey())))
 		} else if sg, err := m.loadSigner(s.ID); err == nil {

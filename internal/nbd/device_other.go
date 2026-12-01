@@ -42,3 +42,6 @@ type Mount struct {
 	Target  string
 	Command string
 }
+
+func (d *Device) Resize(size int64, opts Options) error { return errNotLinux }
+func (d *Device) Size() int64                           { return 0 }

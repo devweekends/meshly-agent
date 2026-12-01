@@ -37,6 +37,7 @@ func TestVPSGuardReal(t *testing.T) {
 	m.reserveMB = 0
 	m.mountDisk = func(img, mnt string) error { return os.MkdirAll(mnt, 0o700) }
 	m.unmountDisk = func(string) error { return nil }
+	m.growDisks = false // its disks are folders
 	m.prepSystemd, m.bootSteps = false, false
 	spec := proto.VPSSpec{ID: "v-gt" + tag, Name: "guardtest", Image: "docker.io/library/ubuntu:24.04", CPUMilli: 500, MemMB: 512,
 		Power: proto.VPSOn, Generation: 1}
@@ -122,6 +123,7 @@ func TestVPSPortsReal(t *testing.T) {
 	m.reserveMB = 0
 	m.mountDisk = func(img, mnt string) error { return os.MkdirAll(mnt, 0o700) }
 	m.unmountDisk = func(string) error { return nil }
+	m.growDisks = false // its disks are folders
 	m.prepSystemd, m.bootSteps = false, false
 	m.nft = "true"
 	spec := proto.VPSSpec{ID: "v-pt" + tag, Name: "porttest", Image: "docker.io/library/ubuntu:24.04", CPUMilli: 500, MemMB: 512,
@@ -227,6 +229,7 @@ func TestVPSBootReal(t *testing.T) {
 	m.reserveMB = 0
 	m.mountDisk = func(img, mnt string) error { return os.MkdirAll(mnt, 0o700) }
 	m.unmountDisk = func(string) error { return nil }
+	m.growDisks = false   // its disks are folders
 	m.prepSystemd = false // done by hand below, to time it
 	if !m.systemdHost {
 		t.Skip("this machine can't start a VPS with systemd (cgroup v1?)")

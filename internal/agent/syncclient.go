@@ -38,7 +38,7 @@ func (a *Agent) syncOnce(ctx context.Context, leaving bool) (proto.SyncResponse,
 		host.VPSSystemd = host.VPSStore && a.vps.systemdHost // decision 0035
 		if host.VPSStore {
 			host.VPSCan = []string{proto.VPSCanRescue, proto.VPSCanSetup, proto.VPSCanMetadata, // decision 0037
-				proto.VPSCanSnapshot} // decision 0039
+				proto.VPSCanSnapshot, proto.VPSCanGrow} // decisions 0039, 0038
 		}
 	}
 	a.mu.Lock()

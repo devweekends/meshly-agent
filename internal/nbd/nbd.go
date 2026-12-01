@@ -115,6 +115,14 @@ type request struct {
 // not yet applied are dropped: the kernel will send them again to the next
 // server, and applying them late could undo a newer write.
 func Serve(conn io.ReadWriteCloser, b Backend, size int64, stats *Stats, stop <-chan struct{}) error {
+	var sz atomic.Int64
+	sz.Store(size)
+	return serveSized(conn, b, &sz, stats, stop)
+}
+
+// serveSized is Serve with a size that can change while it serves (a disk
+// that grows, Device.Resize).
+func serveSized(conn io.ReadWriteCloser, b Backend, size *atomic.Int64, stats *Stats, stop <-chan struct{}) error {
 	if stats == nil {
 		stats = &Stats{}
 	}
@@ -126,7 +134,7 @@ func Serve(conn io.ReadWriteCloser, b Backend, size int64, stats *Stats, stop <-
 type server struct {
 	conn    io.ReadWriteCloser
 	b       Backend
-	size    int64
+	size    *atomic.Int64
 	stats   *Stats
 	wmu     sync.Mutex // one reply at a time on conn
 	werr    error      // the first failed reply write
@@ -244,7 +252,7 @@ func (s *server) reader() error {
 }
 
 func (s *server) inRange(r *request) bool {
-	return r.off >= 0 && r.off+int64(r.length) <= s.size
+	return r.off >= 0 && r.off+int64(r.length) <= s.size.Load()
 }
 
 func (s *server) read(r *request) {

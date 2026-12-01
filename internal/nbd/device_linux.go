@@ -104,6 +104,7 @@ type Device struct {
 	done     chan struct{}
 	err      error
 	family   uint16
+	size     *atomic.Int64 // what its server serves (Resize)
 }
 
 // Done is closed when the device's server has stopped; Err says why.
@@ -191,11 +192,12 @@ func connect(index int, b Backend, size int64, opts Options, reconfigure bool) (
 		unix.Close(kernelEnd)
 		return nil, fmt.Errorf("nbd: %w", err)
 	}
-	d := &Device{Index: index, Stats: &Stats{}, stop: make(chan struct{}), done: make(chan struct{}), family: fam}
+	d := &Device{Index: index, Stats: &Stats{}, stop: make(chan struct{}), done: make(chan struct{}), family: fam, size: &atomic.Int64{}}
+	d.size.Store(size)
 	// Serve before the kernel sends anything (it reads the partition table
 	// as soon as the device exists).
 	go func() {
-		d.err = Serve(conn, b, size, d.Stats, d.stop)
+		d.err = serveSized(conn, b, d.size, d.Stats, d.stop)
 		close(d.done)
 	}()
 	var attrs []byte
@@ -244,6 +246,35 @@ func connect(index int, b Backend, size int64, opts Options, reconfigure bool) (
 	}
 	return d, nil
 }
+
+// Resize changes the size of a device this process serves (a disk that
+// grew): its server takes requests up to the new size first, then the
+// kernel is told (a reconfigure with the size), and the device's capacity
+// changes while it is in use, so a filesystem on it can grow online.
+func (d *Device) Resize(size int64, opts Options) error {
+	if err := opts.fill(); err != nil {
+		return err
+	}
+	if size <= 0 || size%opts.BlockSize != 0 {
+		return fmt.Errorf("nbd: size %d is not a multiple of the block size %d", size, opts.BlockSize)
+	}
+	old := d.size.Load()
+	if size > old {
+		d.size.Store(size) // the new range is served before the kernel can ask for it
+	}
+	attrs := attrU32(nbdAttrIndex, uint32(d.Index))
+	attrs = append(attrs, attrString(nbdAttrBackendIdent, opts.Identifier)...)
+	attrs = append(attrs, attrU64(nbdAttrSizeBytes, uint64(size))...)
+	if _, err := genlRequest(d.family, uint8(nbdCmdReconfigure), attrs); err != nil {
+		d.size.Store(old)
+		return fmt.Errorf("nbd: resizing nbd%d: %w", d.Index, err)
+	}
+	d.size.Store(size)
+	return nil
+}
+
+// Size is what the device's server serves, in bytes.
+func (d *Device) Size() int64 { return d.size.Load() }
 
 // Release lets a device go that no server of this process serves (an
 // operator's last resort for a VPS disk whose agent is gone for good): the

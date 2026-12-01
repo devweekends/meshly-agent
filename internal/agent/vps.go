@@ -154,6 +154,10 @@ type vpsManager struct {
 	// copyNowDone is, by VPS, the copy-now request (Spec.CopyNow) its last
 	// copy answered (decision 0039, copies.go).
 	copyNowDone map[string]int64
+	// grown is, by VPS, the disk size (MB) its filesystem was last grown to
+	// (vpsgrow.go); growDisks turns that on (off in tests with stand-in disks).
+	grown     map[string]int
+	growDisks bool
 
 	// The write log (decision 0022): writeLog asks for it; useNBD says this
 	// machine can serve disks through NBD (decided when the store opens);
@@ -177,7 +181,7 @@ func newVPSManager(bin, machine, stateDir string, storeGB int, notify func()) *v
 		systemdHost: !isDocker(bin) && cgroup2(), prepSystemd: true, bootSteps: true,
 		systemdAsked: map[string]int64{}, startupDone: map[string]string{}, failedUnits: map[string][]string{}, notes: map[string]string{},
 		nft: "nft", bridges: map[string]string{}, pids: map[string]vpsPID{}, setup: map[string]setupInfo{}, sized: map[string]string{},
-		copyNowDone: map[string]int64{}}
+		copyNowDone: map[string]int64{}, grown: map[string]int{}, growDisks: true}
 }
 
 // guardIDs are the VPSs whose networks the guardrails cover: those listed to
@@ -550,6 +554,11 @@ func (m *vpsManager) reconcile(specs []proto.VPSSpec, remove []string, fresh, pa
 			// this agent started: changed in place.
 			s, on := s, on
 			m.do(s.ID, "resizing", func() error { return m.resize(s, on) })
+		case m.growDisks && s.DiskMB > 0 && m.grown[s.ID] != s.DiskMB:
+			// It runs, and its disk is to be bigger (decision 0038), or this
+			// agent hasn't checked since it started: grown in place.
+			s := s
+			m.do(s.ID, "growing its disk", func() error { return m.growDisk(s) })
 		case m.bootSteps && box.State == "running" && box.Boot != proto.BootRescue && (!known || done != configKey(s)):
 			// Its startup command or setup script changed while it runs, or this
 			// agent started after it did: put them in place (nothing restarts if
@@ -1009,6 +1018,7 @@ func (m *vpsManager) remove(id string) error {
 	delete(m.setup, id)
 	delete(m.sized, id)
 	delete(m.copyNowDone, id)
+	delete(m.grown, id)
 	m.mu.Unlock()
 	log.Printf("vps: %s removed, disk included", id)
 	return nil

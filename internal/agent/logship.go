@@ -305,7 +305,8 @@ func (m *vpsManager) supervise(id string, srv *diskServer) {
 		var err error
 		for try := 1; try <= 3; try++ {
 			var nd *nbd.Device
-			if nd, err = nbd.Reattach(dev.Index, srv, srv.size, nbdOptions(id)); err == nil {
+			// dev.Size: what it served, which a grow (vpsgrow.go) may have changed.
+			if nd, err = nbd.Reattach(dev.Index, srv, dev.Size(), nbdOptions(id)); err == nil {
 				srv.dev = nd
 				break
 			}

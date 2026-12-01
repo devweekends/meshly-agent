@@ -63,9 +63,41 @@ for b in bad:
 sys.exit(1 if bad else 0)
 PY
 
+# 3b. The same two checks for the labs SDK (sdk/labs-js): no dependencies at
+# run time, and nothing it installs runs a script.
+python3 -I - sdk/labs-js/package.json <<'PY' || failed=1
+import json, sys
+want = {"build": "tsc -p .", "typecheck": "tsc -p . --noEmit && tsc -p tsconfig.test.json", "test": "node --test test/*.test.ts"}
+pkg = json.load(open(sys.argv[1]))
+got = pkg.get("scripts", {})
+if got != want:
+    print(f"ci-guard: sdk/labs-js/package.json scripts are {got}, expected {want}", file=sys.stderr)
+    sys.exit(1)
+if pkg.get("dependencies"):
+    print(f"ci-guard: sdk/labs-js/package.json has run-time dependencies {pkg['dependencies']}, expected none", file=sys.stderr)
+    sys.exit(1)
+PY
+python3 -I - sdk/labs-js/package-lock.json <<'PY' || failed=1
+import json, sys
+bad = []
+for path, p in json.load(open(sys.argv[1])).get("packages", {}).items():
+    if not path or p.get("link") or p.get("inBundle"):
+        continue
+    name = path.rsplit("node_modules/", 1)[-1]
+    if not str(p.get("resolved", "")).startswith("https://registry.npmjs.org/"):
+        bad.append(f"{name} comes from {p.get('resolved')!r}, not registry.npmjs.org")
+    if not p.get("integrity"):
+        bad.append(f"{name} has no integrity hash")
+    if p.get("hasInstallScript"):
+        bad.append(f"{name} runs an install script")
+for b in bad:
+    print("ci-guard: sdk/labs-js/package-lock.json: " + b, file=sys.stderr)
+sys.exit(1 if bad else 0)
+PY
+
 # 4. Build configs that run code: the worm's vite.config.ts decoded an address
 # (atob), fetched code and ran it (eval).
-configs=$(git ls-files -- 'web/*.config.*' 'web/*.cjs' 'web/*.mjs')
+configs=$(git ls-files -- 'web/*.config.*' 'web/*.cjs' 'web/*.mjs' 'sdk/*.config.*' 'sdk/*.cjs' 'sdk/*.mjs')
 if [ -n "$configs" ]; then
 	hits=$(grep -nE 'eval[[:space:]]*\(|atob[[:space:]]*\(|new[[:space:]]+Function[[:space:]]*\(|child_process|fromCharCode[[:space:]]*\(' $configs)
 	[ -n "$hits" ] && problem "a build config runs code:"$'\n'"$hits"

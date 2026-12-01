@@ -129,6 +129,7 @@ h2{font-size:15px;line-height:22px;font-weight:600;letter-spacing:-.01em}
 .notice.bad{background:var(--bad-soft);color:var(--fg)} .notice.bad svg{color:var(--bad-fg)}
 .err{color:var(--bad-fg);font-size:13px}
 .err:empty{display:none}
+.points{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--fg-2)}
 .muted{color:var(--fg-3)}
 .small{font-size:13px}
 
@@ -335,6 +336,27 @@ details pre{margin:0 24px 20px;padding:12px;max-height:260px;overflow:auto;borde
       <div class="stats flat" id="share-stats"></div>
     </div>
 
+    <div class="card" id="labs-card" hidden>
+      <div class="hero">
+        <div class="state">
+          <div class="orb" id="labs-orb"><span></span></div>
+          <div style="min-width:0"><h2 id="labs-state">Edorax labs</h2><p id="labs-detail"></p></div>
+        </div>
+        <span style="display:flex;align-items:center;gap:12px"><span class="err" id="labs-err"></span><button type="button" class="btn primary" id="labs-btn">Share with Edorax</button></span>
+      </div>
+      <div class="hero-note" id="labs-note-box" hidden><div class="notice" id="labs-note"></div></div>
+      <div class="card-b" id="labs-about" style="padding-top:0">
+        <ul class="points">
+          <li>Each lab runs in its own small virtual machines. They can't reach the internet, your network or your files.</li>
+          <li>While this is on, community apps don't run here: they move to other laptops.</li>
+          <li>You earn 1 credit a minute for every 256 MB a running lab holds, as for apps.</li>
+          <li>Your own programs come first: labs run at the lowest CPU priority, and if you need the memory, the newest lab stops at once.</li>
+          <li>Turn it off at any time. Labs running here end, and learners start them again elsewhere.</li>
+        </ul>
+      </div>
+      <div class="stats flat" id="labs-stats" hidden></div>
+    </div>
+
     <div class="grid" id="live" hidden>
       <div class="card"><div class="card-h"><div><h2>CPU</h2><p>Last 10 minutes, share of the whole laptop</p></div></div><div class="card-b"><div class="chart" id="c-cpu"></div><div class="legend" id="l-cpu"></div></div></div>
       <div class="card"><div class="card-h"><div><h2>Memory</h2><p>Last 10 minutes, gigabytes in use</p></div></div><div class="card-b"><div class="chart" id="c-mem"></div><div class="legend" id="l-mem"></div></div></div>
@@ -369,9 +391,9 @@ details pre{margin:0 24px 20px;padding:12px;max-height:260px;overflow:auto;borde
     </div>
 
     <div class="card" id="running-card" hidden>
-      <div class="card-h" style="padding-bottom:16px"><div><h2>Apps running here</h2><p>Each runs in its own isolated container, at the lowest priority.</p></div></div>
+      <div class="card-h" style="padding-bottom:16px"><div><h2 id="running-title">Apps running here</h2><p id="running-sub">Each runs in its own isolated container, at the lowest priority.</p></div></div>
       <div class="tbl"><table><thead><tr><th>App</th><th>State</th><th class="num">Size</th><th class="num">CPU used</th><th class="num">Memory used</th></tr></thead><tbody id="here-rows"></tbody></table></div>
-      <div class="privacy"><svg class="i"><use href="#i-shield"/></svg><span>You see sizes and usage only, not whose apps they are or what they contain.</span></div>
+      <div class="privacy"><svg class="i"><use href="#i-shield"/></svg><span id="running-privacy">You see sizes and usage only, not whose apps they are or what they contain.</span></div>
     </div>
   </section>
 
@@ -379,7 +401,7 @@ details pre{margin:0 24px 20px;padding:12px;max-height:260px;overflow:auto;borde
   <section id="view-earnings" class="page" hidden>
     <div class="head">
       <h1>Earnings</h1>
-      <p class="sub">You earn 1 credit for every unit an app uses on your machines for a minute. A unit is ¼ core and 256 MB; a warm standby copy earns a quarter of that.</p>
+      <p class="sub">You earn 1 credit for every unit an app uses on your machines for a minute. A unit is ¼ core and 256 MB; a warm standby copy earns a quarter of that. An Edorax lab earns 1 credit a minute for every 256 MB it holds.</p>
     </div>
     <div class="stats" id="earn-stats"></div>
     <div id="earn-laptops" style="display:flex;flex-direction:column;gap:24px"></div>
@@ -420,8 +442,8 @@ const dur = ms => { const m = Math.floor(ms/60000); if (m < 1) return Math.max(0
 const ago = ms => ms ? dur(Date.now()-ms) + " ago" : "never";
 const icon = (id, extra = "") => `<svg class="i" ${extra}><use href="#${id}"/></svg>`;
 // One colour per meaning, as in the dashboard: a dot and a word, never colour alone.
-const tone = st => ({running:"ok",online:"ok",usable:"ok",starting:"info",assigned:"info",used:"info",provisioned:"warn",evicted:"warn",unhealthy:"bad",failed:"bad",lost:"bad",offline:"bad"}[st] ?? "");
-const moving = st => ["starting","assigned","provisioned"].includes(st);
+const tone = st => ({running:"ok",online:"ok",usable:"ok",ready:"ok",starting:"info",assigned:"info",preparing:"info",used:"info",provisioned:"warn",evicted:"warn",unhealthy:"bad",failed:"bad",lost:"bad",offline:"bad"}[st] ?? "");
+const moving = st => ["starting","assigned","provisioned","preparing"].includes(st);
 const pill = st => `<span class="badge ${tone(st)} ${moving(st) ? "moving" : ""}"><i></i>${esc(String(st).charAt(0).toUpperCase() + String(st).slice(1))}</span>`;
 // Assigning el.html redraws only when the markup changed, so buttons survive the refresh.
 Object.defineProperty(HTMLElement.prototype, "html", {set(h) { if (this._html !== h) { this._html = h; this.innerHTML = h; } }});
@@ -492,7 +514,7 @@ async function refreshLaptop() {
   catch (e) { local = null; setConn("agent", "bad", "Not running"); }
   // A laptop that was removed (or a server that was reset) must join again.
   const rejected = local && /unknown machine token/.test(local.last_error || "");
-  ["share-card","live","controls","running-card"].forEach(id => $(id).hidden = !local || rejected);
+  ["share-card","labs-card","live","controls","running-card"].forEach(id => $(id).hidden = !local || rejected);
   if (!local || rejected) { await refreshSetup(rejected); return; }
   $("setup-card").hidden = true;
 
@@ -510,9 +532,10 @@ async function refreshLaptop() {
   $("share-note-box").hidden = !note;
   $("share-note").className = "notice " + noteKind;
   $("share-note").html = note ? icon(noteKind ? "i-alert" : "i-pause") + `<span>${esc(note)}</span>` : "";
+  const L = local.labs || {}, labs = local.instances.filter(i => i.kind === "lab"), apps = local.instances.filter(i => i.kind !== "lab");
   $("share-stats").html =
     stat("Sharing up to", `${coresOf(local.offer_cpu_milli)} · ${gb(local.offer_mem_mb)}`) +
-    stat("Apps here", local.instances.length) +
+    (L.share ? stat("Labs here", labs.length) : stat("Apps here", apps.length)) +
     stat("Meshly CPU", `${Math.round(local.meshly_cpu_pct || 0)}%`, "of the whole laptop") +
     stat("Meshly memory", mem(local.meshly_mem_mb || 0));
   if (local.max_cpu_milli) {
@@ -529,12 +552,62 @@ async function refreshLaptop() {
   $("mem-bar").className = avail < reserve * 1.25 ? "warn" : "";
   $("mem-reserve").style.left = (100*reserve/total).toFixed(1) + "%";
   $("reserve-key").textContent = `Kept free for you: ${gb(reserve)}`;
-  $("reserve-note").textContent = "If available memory drops below the mark, Meshly stops the newest app here at once and moves it to another laptop.";
-  $("here-rows").html = local.instances.length ? local.instances.map((i, n) => `<tr><td style="font-weight:500">App ${n + 1}</td><td>${pill(i.state)}</td>
-    <td class="num">${coresOf(i.cpu_milli)} · ${mem(i.mem_mb)}</td><td class="num">${(Math.round(i.cpu_pct*10)/10)}%</td><td class="num">${mem(i.mem_used_mb)}</td></tr>`).join("")
-    : `<tr><td colspan="5"><div class="empty"><b>${local.paused ? "Sharing is paused" : "Nothing here right now"}</b>${local.paused ? "Resume sharing to take apps again." : "Apps from the community appear here when they are placed on this laptop."}</div></td></tr>`;
+  $("reserve-note").textContent = L.share ? "If available memory drops below the mark, Meshly stops the newest lab here at once, and its learner starts again on another laptop."
+    : "If available memory drops below the mark, Meshly stops the newest app here at once and moves it to another laptop.";
+  refreshLabs();
+  // Lab machines' usage is not measured here (n/a): their size is what they hold.
+  $("running-title").textContent = L.share ? "Labs running here" : "Apps running here";
+  $("running-sub").textContent = L.share ? "Each lab runs in its own small virtual machines, cut off from the internet and from this laptop." : "Each runs in its own isolated container, at the lowest priority.";
+  $("running-privacy").textContent = L.share ? "You see sizes only, not which learners the labs belong to."
+    : "You see sizes and usage only, not whose apps they are or what they contain.";
+  const rows = [...apps.map((i, n) => ["App " + (n + 1), i]), ...labs.map((i, n) => ["Lab " + (n + 1), i])];
+  const idle = local.paused ? ["Sharing is paused", L.share ? "Resume sharing to take labs again." : "Resume sharing to take apps again."]
+    : L.share ? ["No lab here right now", "Labs appear here when Edorax's learners start one on this laptop."]
+    : ["Nothing here right now", "Apps from the community appear here when they are placed on this laptop."];
+  $("here-rows").html = rows.length ? rows.map(([name, i]) => `<tr><td style="font-weight:500">${name}</td><td>${pill(i.state)}</td>
+    <td class="num">${coresOf(i.cpu_milli)} · ${mem(i.mem_mb)}</td><td class="num">${i.kind === "lab" ? `<span class="muted" title="Not measured for labs">n/a</span>` : (Math.round(i.cpu_pct*10)/10) + "%"}</td><td class="num">${i.kind === "lab" ? `<span class="muted" title="Not measured for labs">n/a</span>` : mem(i.mem_used_mb)}</td></tr>`).join("")
+    : `<tr><td colspan="5"><div class="empty"><b>${idle[0]}</b>${idle[1]}</div></td></tr>`;
   await refreshLive();
 }
+
+// Edorax labs: with the owner's yes, learners' lab sessions run here instead
+// of apps (the agent's POST /local/labs); the agent refuses when this laptop
+// can't run them, and says why.
+function refreshLabs() {
+  const L = local.labs || {}, labs = local.instances.filter(i => i.kind === "lab");
+  const btn = $("labs-btn");
+  btn.textContent = L.share ? "Stop sharing with Edorax" : "Share with Edorax";
+  btn.className = L.share ? "btn secondary" : "btn primary";
+  btn.disabled = !L.share && !L.possible;
+  let note = "", kind = "", orb = "";
+  if (L.share && !L.possible) { kind = "bad"; orb = "bad"; note = "This laptop can't run labs right now: " + L.problem; }
+  else if (!L.share && !L.possible) { kind = "warn"; note = "This laptop can't run labs: " + L.problem; }
+  else if (L.share && local.paused) { orb = "warn"; note = "Sharing is paused: labs start here again when you resume."; }
+  else if (L.share) orb = "ok";
+  $("labs-orb").className = "orb " + orb;
+  $("labs-state").textContent = L.share ? "Sharing with Edorax" : "Edorax labs";
+  $("labs-detail").textContent = L.share ? "This laptop runs Edorax learners' labs instead of apps."
+    : "Let learners on Edorax, DevWeekends' learning platform, use this laptop for their hands-on labs.";
+  $("labs-note-box").hidden = !note;
+  $("labs-note").className = "notice " + kind;
+  $("labs-note").html = note ? icon(kind ? "i-alert" : "i-pause") + `<span>${esc(note)}</span>` : "";
+  $("labs-about").hidden = !!L.share;
+  // Billing starts when a lab is ready: 1 credit a minute per 256 MB it holds.
+  const perMin = labs.filter(i => i.state === "ready").reduce((a, i) => a + Math.max(1, Math.ceil(i.mem_mb/256)), 0);
+  $("labs-stats").hidden = !L.share;
+  $("labs-stats").html = stat("Labs here now", L.running || 0) + stat("Memory they hold", mem(L.mem_mb || 0)) +
+    stat("Earning now", perMin + (perMin === 1 ? " credit" : " credits") + " a minute");
+}
+$("labs-btn").addEventListener("click", async () => {
+  const L = (local && local.labs) || {}, share = !L.share;
+  const n = L.running || 0;
+  if (share && !confirm("Share this laptop with Edorax?\n\nIt will run learners' labs instead of apps. Apps running here now move to other laptops. You can stop at any time.")) return;
+  if (!share && n && !confirm(`Stop sharing with Edorax?\n\n${n === 1 ? "The lab running here now will end, and its learner" : `The ${n} labs running here now will end, and their learners`} will have to start again on another laptop.`)) return;
+  $("labs-btn").disabled = true; $("labs-err").textContent = "";
+  try { await api("/api/local/labs", {method: "POST", body: JSON.stringify({share})}); }
+  catch (e) { $("labs-err").textContent = e.message; }
+  $("labs-btn").disabled = false; refresh();
+});
 async function refreshLive() {
   const pts = await api("/api/device").catch(() => []);
   const total = Math.max(1, ...pts.map(p => p.mem_total_mb || 0));
@@ -628,7 +701,8 @@ async function refreshEarnings(withCharts) {
     card.querySelector("[data-sub]").textContent = `Last check-in ${ago(m.last_seen)}`;
     card.querySelector("[data-stats]").html =
       stat("Credits", credits(m.credits)) + stat("In the pool", dur(m.pool_ms)) +
-      stat("Memory free", taking(m) ? gb(m.free_mem_mb) : "—", `of ${gb(m.alloc_mem_mb)} shared`) + stat("Apps here now", m.apps);
+      stat("Memory free", taking(m) ? gb(m.free_mem_mb) : "—", `of ${gb(m.alloc_mem_mb)} shared`) +
+      (m.role === "labs" ? stat("Labs here now", m.labs || 0, "shared with Edorax") : stat("Apps here now", m.apps));
     if (withCharts && m.machine_id) {
       const d = await api(`/api/cp/api/v1/machines/${encodeURIComponent(m.machine_id)}/metrics?minutes=1440`).catch(() => null);
       if (d) chart(card.querySelector("[data-chart]"), [{label: "Apps", color: "var(--accent)", fill: true, pts: d.apps.map(p => [p.t, p.cpu_milli/1000])}],

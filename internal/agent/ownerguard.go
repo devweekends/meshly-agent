@@ -20,6 +20,8 @@ import (
 //     the guard evicts our newest instance at once and reports it. The control
 //     plane moves the work elsewhere. If memory still runs out before the guard
 //     acts, --oom-score-adj 1000 makes the kernel kill our container first.
+//     A machine shared with labs runs no apps: there the newest ready lab
+//     session is stopped instead, and the learner starts it again elsewhere.
 
 const evictCooldown = 10 * time.Second
 
@@ -50,11 +52,23 @@ func (a *Agent) guardOwner(h proto.HostReport) {
 			break
 		}
 	}
+	reason := fmt.Sprintf("owner needed memory: %d MB available, reserve is %d MB", h.MemAvailMB, reserve)
 	if victim == nil {
+		// A machine shared with labs runs no apps: its newest ready lab
+		// session goes instead. The learner reads only that the owner needed
+		// the memory, and can start the lab again on another machine.
+		labs := append([]proto.LabSpec(nil), a.desired.Labs...)
 		a.mu.Unlock()
+		for i := len(labs) - 1; i >= 0; i-- {
+			if a.labs.evict(labs[i].ID, "its machine's owner needed the memory") {
+				a.lastEvict = time.Now()
+				log.Printf("owner guard: stopped lab session %s: %s", labs[i].ID, reason)
+				signal(a.kick)
+				return
+			}
+		}
 		return
 	}
-	reason := fmt.Sprintf("owner needed memory: %d MB available, reserve is %d MB", h.MemAvailMB, reserve)
 	a.evicted[victim.ID] = reason
 	a.mu.Unlock()
 

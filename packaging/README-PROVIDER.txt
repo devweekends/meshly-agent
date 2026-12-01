@@ -27,6 +27,14 @@ credits for every hour your laptop helps. Your own programs always come first.
 4. "Earnings" shows your credits: one credit for every CPU core apps use on your
    laptop for an hour.
 
+5. "Edorax labs" (optional): let learners on Edorax, DevWeekends' learning
+   platform, use this laptop for their hands-on labs instead of apps. Each lab
+   runs in its own small virtual machines that can't reach the internet, your
+   network or your files, and you earn credits for every minute one runs.
+   It needs virtualization inside WSL: Windows 11, virtualization switched on
+   in the PC's firmware, and nestedVirtualization not turned off in your
+   .wslconfig. If something is missing, the card says what.
+
 Notes
 - Shared apps run in containers inside WSL, with CPU and memory limits, at the
   lowest CPU priority, and are stopped as soon as you need the memory.

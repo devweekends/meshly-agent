@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
+	"path/filepath"
 	"runtime"
 	"time"
 
@@ -19,9 +21,19 @@ import (
 //	POST /local/pause    stop sharing: tell the control plane, stop everything
 //	POST /local/resume   share again
 //	POST /local/limits   change the offer {cpu_milli, mem_mb}
+//	POST /local/labs     run Edorax's lab sessions here, or stop {share}
 //	POST /local/device   the whole computer's numbers, from the desktop app (Windows)
 
 func (a *Agent) serveLocal() {
+	srv := &http.Server{Addr: a.cfg.LocalAddr, Handler: a.localMux(), ReadHeaderTimeout: 5 * time.Second}
+	log.Printf("local API for the desktop app on %s", a.cfg.LocalAddr)
+	if err := srv.ListenAndServe(); err != nil {
+		log.Printf("local API: %v", err)
+	}
+}
+
+// localMux answers the local API's calls.
+func (a *Agent) localMux() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /local/status", func(w http.ResponseWriter, r *http.Request) {
 		writeLocal(w, a.localStatus())
@@ -38,6 +50,7 @@ func (a *Agent) serveLocal() {
 	mux.HandleFunc("POST /local/pause", func(w http.ResponseWriter, r *http.Request) {
 		if !a.paused.Swap(true) {
 			signal(a.kick)
+			signal(a.labsKick) // lab machines stop at once (labsLoop)
 			go a.leave("owner paused sharing")
 		}
 		writeLocal(w, a.localStatus())
@@ -49,6 +62,40 @@ func (a *Agent) serveLocal() {
 			case a.resume <- struct{}{}:
 			default:
 			}
+		}
+		writeLocal(w, a.localStatus())
+	})
+	// Edorax's labs: with the owner's yes, this machine runs learners' lab
+	// sessions (each a set of microVMs with no internet) and nothing else, and
+	// the owner earns credits for them. The control plane gives the machine
+	// the labs role when it hears; turning it off ends the sessions here.
+	mux.HandleFunc("POST /local/labs", func(w http.ResponseWriter, r *http.Request) {
+		var c struct {
+			Share *bool `json:"share"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&c); err != nil || c.Share == nil {
+			localError(w, http.StatusBadRequest, "share (true or false) is required")
+			return
+		}
+		if *c.Share {
+			if ok, why := a.labsPossible(); !ok {
+				localError(w, http.StatusConflict, "this computer can't run labs: "+why)
+				return
+			}
+		}
+		if a.labsShare.Swap(*c.Share) != *c.Share {
+			if err := a.saveOwner(); err != nil {
+				a.labsShare.Store(!*c.Share)
+				localError(w, http.StatusInternalServerError, "could not save the choice: "+err.Error())
+				return
+			}
+			if *c.Share {
+				log.Printf("owner shares this machine with labs: it runs lab sessions and no apps")
+			} else {
+				log.Printf("owner stopped sharing this machine with labs: its lab sessions end")
+			}
+			signal(a.labsKick)
+			signal(a.kick) // tell the control plane at once
 		}
 		writeLocal(w, a.localStatus())
 	})
@@ -73,16 +120,57 @@ func (a *Agent) serveLocal() {
 		signal(a.kick)
 		writeLocal(w, a.localStatus())
 	})
-	srv := &http.Server{Addr: a.cfg.LocalAddr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
-	log.Printf("local API for the desktop app on %s", a.cfg.LocalAddr)
-	if err := srv.ListenAndServe(); err != nil {
-		log.Printf("local API: %v", err)
-	}
+	return mux
 }
 
 func writeLocal(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(v)
+}
+
+func localError(w http.ResponseWriter, code int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(map[string]string{"error": msg})
+}
+
+// labsPossible says whether this machine can run lab sessions, and why not.
+func (a *Agent) labsPossible() (bool, string) {
+	if a.labs == nil {
+		return false, "the lab tools (Firecracker, the lab kernel and the guest agent) aren't installed: set the agent up again with the Meshly app or meshly join, once the platform ships them"
+	}
+	ok, why, _ := a.labs.hostInfo()
+	return ok, why
+}
+
+// The owner's choices that outlive a restart, in owner.json: for now, whether
+// lab sessions may run here. Until the owner chooses, the -labs-share flag says.
+type ownerChoices struct {
+	LabsShare bool `json:"labs_share"`
+}
+
+func (a *Agent) loadOwner() {
+	a.labsShare.Store(a.cfg.LabsShare)
+	if b, err := os.ReadFile(filepath.Join(a.cfg.StateDir, "owner.json")); err == nil {
+		var c ownerChoices
+		if json.Unmarshal(b, &c) == nil {
+			a.labsShare.Store(c.LabsShare)
+		}
+	}
+	if a.labsShare.Load() {
+		if ok, why := a.labsPossible(); !ok {
+			log.Printf("labs: shared with labs, but this machine can't run them: %s", why)
+		}
+	}
+}
+
+func (a *Agent) saveOwner() error {
+	b, _ := json.MarshalIndent(ownerChoices{LabsShare: a.labsShare.Load()}, "", "  ")
+	tmp := filepath.Join(a.cfg.StateDir, "owner.json.tmp")
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, filepath.Join(a.cfg.StateDir, "owner.json"))
 }
 
 func (a *Agent) localStatus() proto.LocalStatus {
@@ -94,6 +182,11 @@ func (a *Agent) localStatus() proto.LocalStatus {
 	for _, r := range a.vpsReports() {
 		vpsStates[r.ID] = r.State
 	}
+	labStates := map[string]string{}
+	for _, r := range a.labs.reports() {
+		labStates[r.ID] = r.State
+	}
+	labsOK, labsWhy := a.labsPossible()
 	host := a.host.Last()
 	cores := float64(runtime.NumCPU())
 	maxCPU, maxMem := a.host.MaxOffer()
@@ -125,6 +218,29 @@ func (a *Agent) localStatus() proto.LocalStatus {
 			state = proto.VPSCreating
 		}
 		st.Instances = append(st.Instances, proto.LocalInstance{ID: s.ID, Kind: "vps", State: state, CPUMilli: s.CPUMilli, MemMB: s.MemMB})
+	}
+	// Lab sessions kept here (labs.go): the size of their machines, not
+	// whose they are. While paused or not shared, none run (labsLoop).
+	st.Labs = proto.LocalLabs{Share: a.labsShare.Load(), Possible: labsOK, Problem: labsWhy}
+	if !st.Paused && st.Labs.Share {
+		for _, l := range a.desired.Labs {
+			cpu, mem := 0, 0
+			for _, m := range l.Machines {
+				cpu += 1000 * vcpus(m.CPUs)
+				mem += m.MemMB
+			}
+			state := labStates[l.ID]
+			if state == "" {
+				state = proto.LabPreparing
+			}
+			if l.Power == proto.VPSOff {
+				state = proto.LabStopped
+			} else {
+				st.Labs.Running++
+				st.Labs.MemMB += mem
+			}
+			st.Instances = append(st.Instances, proto.LocalInstance{ID: l.ID, Kind: "lab", State: state, CPUMilli: cpu, MemMB: mem})
+		}
 	}
 	return st
 }

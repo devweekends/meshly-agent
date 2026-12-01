@@ -171,7 +171,7 @@ func main() {
 	}
 	cmd, args := os.Args[1], os.Args[2:]
 	switch cmd {
-	case "join", "status", "limits", "pause", "resume", "leave", "logs":
+	case "join", "status", "limits", "pause", "resume", "labs", "leave", "logs":
 		if runtime.GOOS != "linux" {
 			die("meshly %s is for Linux servers, which join the pool. On this computer, meshly logs you in to your VPSs: meshly login, then meshly ssh NAME", cmd)
 		}
@@ -190,6 +190,8 @@ func main() {
 			die("%v", err)
 		}
 		fmt.Println("done:", cmd)
+	case "labs":
+		labsCmd(args)
 	case "leave":
 		leave()
 	case "logs":
@@ -214,8 +216,30 @@ from any computer (Linux, macOS, Windows: login and ssh).
                 without --key, allow this computer in the browser
   meshly join   --builder --key KEY [--server URL] [--name NAME]
   meshly status | limits --cpu M --mem MB | pause | resume | leave | logs
+  meshly labs on | off                                  run Edorax learners' labs here (and no apps), or stop
   meshly ssh NAME [COMMAND] | ssh config NAME          your VPSs (after meshly login)
 `
+
+// labsCmd: meshly labs on|off. With on, this server runs lab sessions for
+// Edorax's learners, each in its own small VMs with no internet, and no apps;
+// its owner earns credits for them as for apps. Off ends the sessions here.
+func labsCmd(args []string) {
+	if len(args) != 1 || (args[0] != "on" && args[0] != "off") {
+		die("usage: meshly labs on | off")
+	}
+	st, err := local("POST", "/local/labs", map[string]bool{"share": args[0] == "on"})
+	if err != nil {
+		die("%v", err)
+	}
+	if args[0] == "on" {
+		fmt.Println("this server now runs Edorax's labs and no apps; you earn credits for every minute a lab runs here")
+		if p, _ := st["paused"].(bool); p {
+			fmt.Println("sharing is paused: labs start once you run meshly resume")
+		}
+		return
+	}
+	fmt.Println("this server no longer runs labs: its lab sessions ended, and it takes apps again")
+}
 
 func login(args []string) {
 	fs := flag.NewFlagSet("login", flag.ExitOnError)
@@ -390,8 +414,11 @@ func join(args []string) {
 		die("could not read the platform's tunnel address: %v", err)
 	}
 	fmt.Println("downloading the agent…")
-	if err := download(c.Server+"/download/agent-linux-amd64", agentBin); err != nil {
+	if err := download(c.Server+"/download/agent-linux-"+runtime.GOARCH, agentBin); err != nil {
 		die("download the agent: %v", err)
+	}
+	if !*builder {
+		labTools(c.Server) // labs.go: for Edorax's labs, when the owner says so
 	}
 	os.MkdirAll(filepath.Dir(agentEnv), 0o700)
 	env := fmt.Sprintf("CP=%s\nPIKO_URL=%s\nKEY=%s\nNAME=%s\nCPU=%d\nMEM=%d\n", c.Server, jc.TunnelURL, *key, *name, *cpu, *mem)
@@ -565,11 +592,23 @@ func status() {
 	if e, _ := st["runtime_error"].(string); e != "" {
 		fmt.Println("runtime  ", e)
 	}
+	labs, _ := st["labs"].(map[string]any)
+	switch {
+	case labs == nil:
+	case labs["share"] == true && labs["possible"] != true:
+		fmt.Printf("labs      on, but this server can't run them: %v\n", labs["problem"])
+	case labs["share"] == true:
+		fmt.Printf("labs      on: %v running, %v MB (meshly labs off to stop)\n", labs["running"], labs["mem_mb"])
+	case labs["possible"] == true:
+		fmt.Println("labs      off (meshly labs on: run Edorax learners' labs here instead of apps)")
+	default:
+		fmt.Println("labs      off")
+	}
 	insts, _ := st["instances"].([]any)
-	fmt.Printf("apps      %d\n", len(insts))
+	fmt.Printf("running   %d\n", len(insts))
 	for _, x := range insts {
 		i := x.(map[string]any)
-		fmt.Printf("  %v  %v  %v mCPU  %v MB\n", i["id"], i["state"], i["cpu_milli"], i["mem_mb"])
+		fmt.Printf("  %v  %v  %v  %v mCPU  %v MB\n", i["kind"], i["id"], i["state"], i["cpu_milli"], i["mem_mb"])
 	}
 }
 

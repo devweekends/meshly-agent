@@ -58,10 +58,10 @@ func (a *Agent) tunnelURL() string {
 	return u + proto.TunnelPath
 }
 
-// wantTunnel: the machine keeps a VPS and is sharing.
+// wantTunnel: the machine keeps a VPS or a lab session, and is sharing.
 func (a *Agent) wantTunnel() bool {
 	a.mu.Lock()
-	n := len(a.desired.VPS)
+	n := len(a.desired.VPS) + len(a.desired.Labs)
 	a.mu.Unlock()
 	return n > 0 && !a.paused.Load()
 }
@@ -72,7 +72,13 @@ func (a *Agent) tunnelLoop(ctx context.Context) {
 	backoff := time.Second
 	for ctx.Err() == nil {
 		if !a.wantTunnel() {
-			sleepCtx(ctx, 3*time.Second)
+			// A new VPS or lab session opens it at once: a lab restored from
+			// its template is ready in well under a second.
+			select {
+			case <-ctx.Done():
+			case <-time.After(3 * time.Second):
+			case <-a.tunnelKick:
+			}
 			continue
 		}
 		began := time.Now()
@@ -170,6 +176,10 @@ func (a *Agent) serveStream(st net.Conn) {
 		return
 	}
 	refuse := func(msg string) { wire.WriteLine(st, proto.TunnelReply{Error: msg}) }
+	if open.Op == proto.TunnelLab {
+		a.serveLab(st, open)
+		return
+	}
 	spec, ok := a.vpsSpec(open.VPS)
 	switch {
 	case !ok:

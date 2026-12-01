@@ -220,7 +220,7 @@ func (m *vpsManager) takeCopy(ctx context.Context, s proto.VPSSpec, d vpsDisk) e
 	// log's records aren't marked as held: the hub's batches since the copy
 	// may need them (a block written and written back).
 	if !full && len(blocks) == 0 && !logReset {
-		a, err := m.hub.commit(ctx, s.ID, proto.VPSCopy{Generation: s.Generation, Seq: base, Base: base, Unchanged: true})
+		a, err := m.hub.commit(ctx, s.ID, proto.VPSCopy{Generation: s.Generation, Seq: base, Base: base, Unchanged: true, Now: s.CopyNow})
 		if errors.Is(err, errBase) {
 			resetBase(d, s.Generation, a.CopySeq)
 		}
@@ -282,8 +282,10 @@ func (m *vpsManager) takeCopy(ctx context.Context, s proto.VPSSpec, d vpsDisk) e
 		pf.Sync()
 		pf.Close()
 	}
+	// Now: the photo was taken after the copy-now request in the spec (a
+	// snapshot waits for it, decision 0039).
 	a, err := m.hub.commit(ctx, s.ID, proto.VPSCopy{Generation: s.Generation, Seq: seq, Base: base, Full: full, Packs: packs, Zeros: zeros,
-		LogSeq: int64(logSeq), LogReset: logReset})
+		LogSeq: int64(logSeq), LogReset: logReset, Now: s.CopyNow})
 	if errors.Is(err, errBase) {
 		resetBase(d, s.Generation, a.CopySeq)
 	}
@@ -515,7 +517,9 @@ func (m *vpsManager) copyIfDue(ctx context.Context, s proto.VPSSpec) {
 		}
 	}
 	m.mu.Lock()
-	due := time.Since(m.copied[s.ID]) >= every && m.busy[s.ID] == ""
+	// A snapshot waits for a copy (decision 0039): one goes at once.
+	now := s.CopyNow > 0 && s.CopyNow > m.copyNowDone[s.ID]
+	due := (now || time.Since(m.copied[s.ID]) >= every) && m.busy[s.ID] == ""
 	if due {
 		m.copied[s.ID] = time.Now()
 	}
@@ -524,6 +528,11 @@ func (m *vpsManager) copyIfDue(ctx context.Context, s proto.VPSSpec) {
 		return
 	}
 	err := m.takeCopy(ctx, s, d)
+	if err == nil && now {
+		m.mu.Lock()
+		m.copyNowDone[s.ID] = s.CopyNow
+		m.mu.Unlock()
+	}
 	msg := ""
 	if err != nil {
 		msg = err.Error()

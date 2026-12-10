@@ -57,6 +57,31 @@ type Config struct {
 	// VPSWriteLog serves VPS disks through NBD, every write logged and sent
 	// to the hub within seconds (decision 0022), where the machine can.
 	VPSWriteLog bool
+	// Lab machines (labs.go): Firecracker, the guest kernel and the guest
+	// agent (cmd/labguest) built for this machine's CPU. All three or none.
+	LabsFirecracker string
+	LabsKernel      string
+	LabsGuest       string
+	// LabsJailer is Firecracker's jailer, which starts each lab machine in
+	// a jail of its own inside a Podman container; "": the one beside
+	// Firecracker. LabsUnjailed runs them as root on the host instead
+	// (development only).
+	LabsJailer   string
+	LabsUnjailed bool
+	// LabsLocalImages is the one folder lab images may come from as files
+	// (file://, for development); empty: none.
+	LabsLocalImages string
+	// LabsVM is how vm: true lab machines (Docker, systemd, storage) are made.
+	LabsVM LabsVM
+	// LabsStoreGB is the most the lab store keeps: past it, the least
+	// recently used lab templates go. 0: DefaultLabsStoreGB; below 0: no limit.
+	LabsStoreGB int
+	// LabsPodman bakes lab images (a labs-only machine runs no app
+	// containers, so its RuntimeBin may be a stand-in).
+	LabsPodman string
+	// LabsShare: run lab sessions from the first start, until the owner
+	// chooses otherwise (their choice is kept in owner.json and wins).
+	LabsShare bool
 }
 
 type Agent struct {
@@ -92,15 +117,19 @@ type Agent struct {
 	registry      string                   // the control plane's registry this machine has a login for
 	lastBuildKick time.Time
 	vps           *vpsManager // this machine's VPSs (vps.go)
+	labs          *labManager // this machine's lab sessions (labs.go); nil unless it was given the tools
 	// vpsFresh: the desired state came from the control plane since this agent
 	// started, so a VPS it no longer lists may be stopped (vps.go, rule 2).
 	vpsFresh bool
 
-	paused    atomic.Bool
-	resume    chan struct{}
-	kick      chan struct{} // ends the held sync early to report a change
-	reconcile chan struct{}
-	vpsKick   chan struct{} // the VPS manager looks again at once
+	paused     atomic.Bool
+	labsShare  atomic.Bool // the owner lets lab sessions run here (localapi.go)
+	resume     chan struct{}
+	kick       chan struct{} // ends the held sync early to report a change
+	reconcile  chan struct{}
+	vpsKick    chan struct{} // the VPS manager looks again at once
+	labsKick   chan struct{} // the lab manager looks again at once
+	tunnelKick chan struct{} // the tunnel loop looks again at once (a new VPS or lab session)
 }
 
 func New(cfg Config) *Agent {
@@ -121,6 +150,8 @@ func New(cfg Config) *Agent {
 		kick:       make(chan struct{}, 1),
 		reconcile:  make(chan struct{}, 1),
 		vpsKick:    make(chan struct{}, 1),
+		labsKick:   make(chan struct{}, 1),
+		tunnelKick: make(chan struct{}, 1),
 		tun:        &Tunnels{URL: cfg.PikoURL},
 	}
 }
@@ -149,7 +180,26 @@ func (a *Agent) Run(ctx context.Context) error {
 	// Stopping, the agent leaves VPS disks' devices to the next one: the
 	// kernel holds their I/O until it takes them over.
 	defer a.vps.stopServers()
+	fc, kernel, guest, jailer := a.cfg.LabsFirecracker, a.cfg.LabsKernel, a.cfg.LabsGuest, a.cfg.LabsJailer
+	if fc == "" && kernel == "" && guest == "" { // the installers' (labs.go)
+		fc, kernel, guest = installedLabTools(a.cfg.StateDir)
+	}
+	switch {
+	case a.cfg.LabsUnjailed:
+		jailer = ""
+	case jailer == "" && fc != "":
+		jailer = filepath.Join(filepath.Dir(fc), "jailer") // the lab tools have it beside Firecracker
+	}
+	a.labs = newLabManager(fc, kernel, guest, jailer, a.cfg.LabsPodman, a.cfg.LabsLocalImages, a.cfg.LabsVM, a.cfg.StateDir, func() {
+		signal(a.labsKick)
+		signal(a.kick) // report the change at once
+	})
+	if a.labs != nil && a.cfg.LabsStoreGB != 0 {
+		a.labs.storeMB = max(0, a.cfg.LabsStoreGB) << 10
+	}
+	defer a.labs.stopAll()
 	a.loadState()
+	a.loadOwner()
 	a.host.Read()
 	time.Sleep(time.Second)
 	a.host.Read() // two readings give a first CPU figure
@@ -164,6 +214,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	go a.metricsLoop(ctx)
 	go a.healthLoop(ctx)
 	go a.vpsLoop(ctx)
+	go a.labsLoop(ctx)
 	go a.copyLoop(ctx)
 	go a.logLoop(ctx)
 	go a.tunnelLoop(ctx)
@@ -236,6 +287,8 @@ func (a *Agent) apply(resp proto.SyncResponse) {
 	}
 	signal(a.reconcile)
 	signal(a.vpsKick)
+	signal(a.labsKick)
+	signal(a.tunnelKick)
 }
 
 // report describes every desired instance as the machine sees it right now.

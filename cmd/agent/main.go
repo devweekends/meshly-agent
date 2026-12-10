@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"fyp/internal/agent"
@@ -33,9 +34,24 @@ func main() {
 	}
 	flag.StringVar(&c.BuildKitHost, "buildkit-host", buildkit, "builder machines: the BuildKit Railpack builds on (env BUILDKIT_HOST)")
 	flag.IntVar(&c.VPSStoreGB, "vps-store-gb", 200, "the most the VPS store may grow to, in GB, when it is an XFS image (it takes only what its disks use)")
+	flag.StringVar(&c.LabsFirecracker, "labs-firecracker", "", "lab machines: the firecracker binary (with -labs-kernel and -labs-guest)")
+	flag.StringVar(&c.LabsKernel, "labs-kernel", "", "lab machines: the uncompressed guest kernel for lab microVMs")
+	flag.StringVar(&c.LabsGuest, "labs-guest", "", "lab machines: the guest agent (cmd/labguest) built for this machine's CPU")
+	flag.StringVar(&c.LabsJailer, "labs-jailer", "", "lab machines: Firecracker's jailer (default: jailer beside the firecracker binary)")
+	labsJail := flag.Bool("labs-jail", true, "lab machines: run each one jailed, by Firecracker's jailer in a locked-down Podman container (false: as root on the host, for development only)")
+	flag.StringVar(&c.LabsLocalImages, "labs-local-images", "", "lab machines, development only: a folder lab images may come from as ext4 files (file:///folder/name:tag)")
+	flag.StringVar(&c.LabsPodman, "labs-podman", "podman", "lab machines: the Podman that bakes lab images")
+	flag.StringVar(&c.LabsVM.Image, "labs-vm-image", "docker.io/library/ubuntu:24.04", "lab machines: the image vm: true labs get in place of edorax-labvm")
+	labsVMPackages := flag.String("labs-vm-packages", strings.Join(agent.DefaultLabsVMPackages, ","), "lab machines: packages added to vm: true machines, comma-separated (they boot systemd, so it must be one)")
+	flag.IntVar(&c.LabsStoreGB, "labs-store-gb", agent.DefaultLabsStoreGB, "lab machines: the most GB lab templates keep; past it the least recently used go (-1: no limit)")
+	flag.BoolVar(&c.LabsShare, "labs-share", false, "lab machines: run lab sessions from the first start; the owner's later choice (meshly labs on|off, the desktop app) wins")
+	labsVMImages := flag.String("labs-vm-images", strings.Join(agent.DefaultLabsVMImages, ","), "lab machines: container images loaded into Docker in vm: true machines before their setup, comma-separated (labs have no network; default: those Edorax's Docker labs use)")
 	flag.BoolVar(&c.VPSWriteLog, "vps-write-log", true, "serve VPS disks through NBD and send every write to the hub within seconds, where this machine can (false: photos every minute only)")
 	release := flag.Int("release-nbd", -1, "let /dev/nbdN go and exit: a VPS disk no agent will serve again (whatever is mounted on it gets I/O errors)")
 	flag.Parse()
+	c.LabsVM.Packages = splitList(*labsVMPackages)
+	c.LabsUnjailed = !*labsJail
+	c.LabsVM.Images = splitList(*labsVMImages)
 	log.SetPrefix("[" + c.Name + "] ")
 	if *release >= 0 {
 		if err := nbd.Release(*release); err != nil {
@@ -50,4 +66,15 @@ func main() {
 	if err := agent.New(c).Run(ctx); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// splitList splits a comma-separated flag, leaving out empty items.
+func splitList(s string) []string {
+	out := []string{}
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }

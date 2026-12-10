@@ -9,9 +9,17 @@
 # (operations.md, "Renaming the CLI's files"); the control plane hands each out
 # under either name.
 #   dist/download/agent-linux-amd64  the agent the CLI installs as a systemd service
+#   dist/download/labs-linux-amd64.tar.gz  the lab tools (Firecracker, the lab
+#                                    kernel, the guest agent), also in Meshly.zip's
+#                                    agent folder: laptops and servers with KVM can
+#                                    then share with Edorax's labs (scripts/labs-tools.sh)
 # Copy dist/Meshly.zip and dist/download/* to the control plane's -download-dir.
-# Usage: package-provider.sh SERVER_URL TUNNEL_URL
+# Usage: [LABS_KERNEL=vmlinux] package-provider.sh SERVER_URL TUNNEL_URL
 #   e.g. package-provider.sh https://meshly.vendorzone.tech https://tunnel.meshly.vendorzone.tech
+#   LABS_KERNEL is the x86-64 lab kernel (scripts/labs-kernel/build.sh; CI
+#   builds it): without it the package has no lab tools, and says so.
+#   LABS_FIRECRACKER may name Firecracker's x86-64 release tarball, already
+#   downloaded (checked all the same).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 CP=${1%/}
@@ -29,6 +37,12 @@ GOOS=darwin GOARCH=arm64 go build -ldflags "-s -w" -o dist/download/ccloud-macos
 GOOS=darwin GOARCH=amd64 go build -ldflags "-s -w" -o dist/download/ccloud-macos-amd64 ./cmd/meshly
 GOOS=windows GOARCH=amd64 go build -ldflags "-s -w" -o dist/download/ccloud-windows-amd64.exe ./cmd/meshly
 for f in packaging/agent/*.sh; do sed 's/\r$//' "$f" > "$OUT/agent/$(basename "$f")"; done
+if [ -n "${LABS_KERNEL:-}" ]; then
+  bash scripts/labs-tools.sh amd64 "$LABS_KERNEL" dist/download/labs-linux-amd64.tar.gz ${LABS_FIRECRACKER:+"$LABS_FIRECRACKER"}
+  cp dist/download/labs-linux-amd64.tar.gz "$OUT/agent/"
+else
+  echo "package-provider.sh: no LABS_KERNEL, so no lab tools: machines from this package can't share with Edorax's labs" >&2
+fi
 sed 's/$/\r/' packaging/README-PROVIDER.txt > "$OUT/README.txt"
 python3 - <<'PY'
 import os, zipfile

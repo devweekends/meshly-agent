@@ -48,7 +48,7 @@ func main() {
 	loadConfig()
 	go deviceLoop()
 
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	l, err := net.Listen("tcp", listenAddr())
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -75,6 +75,21 @@ func main() {
 
 	go http.Serve(l, mux)
 	openWindow("http://" + host + "/")
+}
+
+// listenAddr is a free port on loopback, or MESHLY_ADDR when it is a loopback
+// address (a fixed port, for testing; anything reachable from another
+// computer would hand the page's cookie, and so the session, to it).
+func listenAddr() string {
+	if v := os.Getenv("MESHLY_ADDR"); v != "" {
+		if h, _, err := net.SplitHostPort(v); err == nil {
+			if ip := net.ParseIP(h); ip != nil && ip.IsLoopback() {
+				return v
+			}
+		}
+		log.Printf("MESHLY_ADDR %q is not a loopback address: using a free port", v)
+	}
+	return "127.0.0.1:0"
 }
 
 // ownWindowOnly answers only the app's own page: the right host (no DNS

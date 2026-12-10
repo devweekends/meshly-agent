@@ -104,6 +104,7 @@ type Device struct {
 	done     chan struct{}
 	err      error
 	family   uint16
+	size     *atomic.Int64 // what its server serves (Resize)
 }
 
 // Done is closed when the device's server has stopped; Err says why.
@@ -191,11 +192,12 @@ func connect(index int, b Backend, size int64, opts Options, reconfigure bool) (
 		unix.Close(kernelEnd)
 		return nil, fmt.Errorf("nbd: %w", err)
 	}
-	d := &Device{Index: index, Stats: &Stats{}, stop: make(chan struct{}), done: make(chan struct{}), family: fam}
+	d := &Device{Index: index, Stats: &Stats{}, stop: make(chan struct{}), done: make(chan struct{}), family: fam, size: &atomic.Int64{}}
+	d.size.Store(size)
 	// Serve before the kernel sends anything (it reads the partition table
 	// as soon as the device exists).
 	go func() {
-		d.err = Serve(conn, b, size, d.Stats, d.stop)
+		d.err = serveSized(conn, b, d.size, d.Stats, d.stop)
 		close(d.done)
 	}()
 	var attrs []byte
@@ -245,6 +247,35 @@ func connect(index int, b Backend, size int64, opts Options, reconfigure bool) (
 	return d, nil
 }
 
+// Resize changes the size of a device this process serves (a disk that
+// grew): its server takes requests up to the new size first, then the
+// kernel is told (a reconfigure with the size), and the device's capacity
+// changes while it is in use, so a filesystem on it can grow online.
+func (d *Device) Resize(size int64, opts Options) error {
+	if err := opts.fill(); err != nil {
+		return err
+	}
+	if size <= 0 || size%opts.BlockSize != 0 {
+		return fmt.Errorf("nbd: size %d is not a multiple of the block size %d", size, opts.BlockSize)
+	}
+	old := d.size.Load()
+	if size > old {
+		d.size.Store(size) // the new range is served before the kernel can ask for it
+	}
+	attrs := attrU32(nbdAttrIndex, uint32(d.Index))
+	attrs = append(attrs, attrString(nbdAttrBackendIdent, opts.Identifier)...)
+	attrs = append(attrs, attrU64(nbdAttrSizeBytes, uint64(size))...)
+	if _, err := genlRequest(d.family, uint8(nbdCmdReconfigure), attrs); err != nil {
+		d.size.Store(old)
+		return fmt.Errorf("nbd: resizing nbd%d: %w", d.Index, err)
+	}
+	d.size.Store(size)
+	return nil
+}
+
+// Size is what the device's server serves, in bytes.
+func (d *Device) Size() int64 { return d.size.Load() }
+
 // Release lets a device go that no server of this process serves (an
 // operator's last resort for a VPS disk whose agent is gone for good): the
 // kernel fails its pending I/O and removes it. Whatever is mounted on it
@@ -290,6 +321,78 @@ func FindDevice(id string) (int, error) {
 func backendOf(index int) (string, error) {
 	b, err := os.ReadFile(fmt.Sprintf("/sys/block/nbd%d/backend", index))
 	return strings.TrimSpace(string(b)), err
+}
+
+// BackendID is device index's backend identifier, "" when it isn't set up.
+func BackendID(index int) string {
+	id, _ := backendOf(index)
+	return id
+}
+
+// Mount is where a process's mount namespace mounts a device.
+type Mount struct {
+	PID     int
+	Target  string // the mount point, in that namespace
+	Command string // the process, for a log
+}
+
+// MountedElsewhere lists the mount namespaces other than this process's
+// that still mount device index, one process for each. A program that
+// started with a private copy of the machine's mounts while the device was
+// mounted (a service sandboxed by systemd, such as polkitd) keeps that copy
+// when the machine unmounts it, and the kernel keeps a disconnected device
+// set up for as long as any copy is mounted.
+func MountedElsewhere(index int) ([]Mount, error) {
+	dev, err := os.ReadFile(fmt.Sprintf("/sys/block/nbd%d/dev", index))
+	if err != nil {
+		return nil, err
+	}
+	majmin := strings.TrimSpace(string(dev))
+	own, _ := os.Readlink("/proc/self/ns/mnt")
+	seen := map[string]bool{own: true}
+	var out []Mount
+	infos, _ := filepath.Glob("/proc/[0-9]*/mountinfo")
+	for _, mi := range infos {
+		dir := filepath.Dir(mi)
+		ns, err := os.Readlink(filepath.Join(dir, "ns/mnt"))
+		if err != nil || seen[ns] {
+			continue
+		}
+		b, err := os.ReadFile(mi)
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(b), "\n") {
+			f := strings.Fields(line) // id parent major:minor root mountpoint ...
+			if len(f) < 5 || f[2] != majmin {
+				continue
+			}
+			seen[ns] = true
+			pid, _ := strconv.Atoi(filepath.Base(dir))
+			cmd, _ := os.ReadFile(filepath.Join(dir, "comm"))
+			out = append(out, Mount{PID: pid, Target: unescapeMount(f[4]), Command: strings.TrimSpace(string(cmd))})
+		}
+	}
+	return out, nil
+}
+
+// unescapeMount undoes mountinfo's octal escapes (\040 for a space, and so on).
+func unescapeMount(s string) string {
+	if !strings.Contains(s, `\`) {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+3 < len(s) {
+			if n, err := strconv.ParseUint(s[i+1:i+4], 8, 8); err == nil {
+				b.WriteByte(byte(n))
+				i += 3
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
 }
 
 // SetIOFlusher marks every thread of this process as part of the I/O path

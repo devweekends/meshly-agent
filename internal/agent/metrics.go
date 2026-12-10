@@ -45,6 +45,14 @@ func (a *Agent) sample() {
 			}
 		}
 	}
+	// VPSs too, under their ids: their own graphs, and the machine's share
+	// for Meshly (they were missing from both).
+	if a.vps != nil {
+		for id, name := range a.vps.runningBoxes() {
+			byName[name] = id
+			names = append(names, name)
+		}
+	}
 	stats, err := a.rt.Stats(names)
 	if err != nil {
 		log.Printf("metrics: %v", err)

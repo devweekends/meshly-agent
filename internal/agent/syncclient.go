@@ -34,7 +34,12 @@ func (a *Agent) syncOnce(ctx context.Context, leaving bool) (proto.SyncResponse,
 	host := a.host.Last()
 	if a.vps != nil {
 		host.VPSStore, host.VPSRoomMB, host.VPSStoreError = a.vps.hostInfo()
-		host.VPSSetAside = host.VPSStore // decision 0023: an older disk of a VPS is set aside, never taken for its own
+		host.VPSSetAside = host.VPSStore                     // decision 0023: an older disk of a VPS is set aside, never taken for its own
+		host.VPSSystemd = host.VPSStore && a.vps.systemdHost // decision 0035
+		if host.VPSStore {
+			host.VPSCan = []string{proto.VPSCanRescue, proto.VPSCanSetup, proto.VPSCanMetadata, // decision 0037
+				proto.VPSCanSnapshot, proto.VPSCanGrow} // decisions 0039, 0038
+		}
 	}
 	host.Labs, host.LabsError, host.Arch = a.labs.hostInfo()
 	host.LabsShare = a.labsShare.Load()

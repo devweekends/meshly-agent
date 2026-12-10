@@ -159,7 +159,9 @@ func (m *vpsManager) setAside(id string, d vpsDisk, gen int64, why string) error
 			// disk is older than the copies anyway.
 			if idx, _ := nbd.FindDevice(nbdIdentifier(id)); idx >= 0 {
 				log.Printf("vps: %s: letting go of nbd%d, the device of its older disk", id, idx)
-				nbd.Release(idx)
+				if !releaseDevice(id, idx) {
+					log.Printf("vps: %s: nbd%d is still held: its next disk gets a device once it is free", id, idx)
+				}
 			}
 		}
 		if err := m.unmountDisk(d.mnt); err != nil {

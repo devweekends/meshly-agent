@@ -1780,7 +1780,7 @@ func installGuest(root, guest, name string, systemd bool) error {
 		return err
 	}
 	if systemd {
-		return installSystemd(root)
+		return labBootSystemd(root)
 	}
 	return nil
 }
@@ -1798,11 +1798,11 @@ var labSystemdLinks = map[string]string{
 	"systemd-firstboot.service":            "/dev/null",
 }
 
-// installSystemd makes a lab disk boot as a lab server under its own systemd
+// labBootSystemd makes a lab disk boot as a lab server under its own systemd
 // (a vm: true machine): the guest agent as its service, and what a cloud
 // image has and a container image doesn't, which Edorax's labs rely on: an
 // /etc/fstab line for the root disk, and Docker's logs kept small.
-func installSystemd(root string) error {
+func labBootSystemd(root string) error {
 	if !fileIn(root, "usr/lib/systemd/systemd") && !fileIn(root, "lib/systemd/systemd") {
 		return errors.New("a vm: true machine boots systemd, and its image has none: add systemd to -labs-vm-packages")
 	}

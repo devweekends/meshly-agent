@@ -1,7 +1,7 @@
 #!/bin/bash
 # Packs the lab tools a machine needs to run Edorax's labs (AIDocs D97): the
-# Firecracker binary, the lab kernel and the guest agent, with their
-# SHA256SUMS and VERSIONS, as labs-linux-ARCH.tar.gz. The installers unpack
+# Firecracker binary and its jailer, the lab kernel and the guest agent, with
+# their SHA256SUMS and VERSIONS, as labs-linux-ARCH.tar.gz. The installers unpack
 # it into the agent's state folder (labs-tools/), where the agent finds it:
 # meshly join downloads it from the control plane, and the Meshly app's
 # install-agent.sh takes it from Meshly.zip.
@@ -13,7 +13,7 @@
 #   FIRECRACKER  Firecracker's release tarball for that CPU (default: the
 #                pinned release, downloaded from GitHub), checked against
 #                its pinned SHA-256; or, for development only, a firecracker
-#                binary, taken as it is
+#                binary, taken as it is, with the jailer beside it (jailer)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [ $# -ge 3 ] || { sed -n '9,16p' "$0" >&2; exit 2; }
@@ -57,18 +57,21 @@ if fc.endswith(".tgz"):
     got = sha256(fc)
     if got != fcsum:
         sys.exit(f"labs-tools.sh: {fc} has SHA-256 {got}, not the pinned {fcsum}")
-    member = f"release-{fcver}-{fcarch}/firecracker-{fcver}-{fcarch}"
-    with tarfile.open(fc) as t, t.extractfile(member) as src, open(os.path.join(tools, "firecracker"), "wb") as dst:
-        shutil.copyfileobj(src, dst)
-    versions.append(f"firecracker {fcver} ({os.path.basename(fc)}, SHA-256 {fcsum})")
+    with tarfile.open(fc) as t:
+        for name in ("firecracker", "jailer"):
+            member = f"release-{fcver}-{fcarch}/{name}-{fcver}-{fcarch}"
+            with t.extractfile(member) as src, open(os.path.join(tools, name), "wb") as dst:
+                shutil.copyfileobj(src, dst)
+    versions.append(f"firecracker and jailer {fcver} ({os.path.basename(fc)}, SHA-256 {fcsum})")
 else:
     shutil.copyfile(fc, os.path.join(tools, "firecracker"))
-    versions.append(f"firecracker {os.path.basename(fc)} (given as a binary: development only)")
+    shutil.copyfile(os.path.join(os.path.dirname(fc), "jailer"), os.path.join(tools, "jailer"))
+    versions.append(f"firecracker {os.path.basename(fc)} and the jailer beside it (given as binaries: development only)")
 shutil.copyfile(kernel, os.path.join(tools, "vmlinux"))
 versions.append(f"kernel {os.path.basename(kernel)} (scripts/labs-kernel/build.sh)")
 versions.append(f"labguest {commit}")
 
-names = ["firecracker", "vmlinux", "labguest"]
+names = ["firecracker", "jailer", "vmlinux", "labguest"]
 sums = "".join(f"{sha256(os.path.join(tools, n))}  {n}\n" for n in names)
 files = {n: open(os.path.join(tools, n), "rb").read() for n in names}
 files["SHA256SUMS"] = sums.encode()
@@ -81,7 +84,7 @@ with open(out + ".tmp", "wb") as raw:
         for name in sorted(files):
             info = tarfile.TarInfo(name)
             info.size, info.mtime, info.uid, info.gid = len(files[name]), 0, 0, 0
-            info.mode = 0o755 if name in ("firecracker", "labguest") else 0o644
+            info.mode = 0o755 if name in ("firecracker", "jailer", "labguest") else 0o644
             t.addfile(info, io.BytesIO(files[name]))
 os.replace(out + ".tmp", out)
 print(f"{out}: {os.path.getsize(out) / 1048576:.1f} MB")

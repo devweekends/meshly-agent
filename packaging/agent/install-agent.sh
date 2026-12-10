@@ -41,17 +41,17 @@ rm -f "$STATE/identity.json" "$STATE/state.json"
 mkdir -p /opt/meshly "$STATE"
 install -m 0755 "$HERE/meshly-agent" /opt/meshly/agent
 rm -f /opt/meshly/piko # tunnels now open inside the agent (Piko's Go library)
-# The lab tools (Firecracker, the lab kernel, the guest agent), when this
-# package has them: with them the owner may share the laptop with Edorax's
-# labs from the app. The agent finds them in its state folder. Only the
-# bundle's five files are taken, and only if they match its SHA256SUMS.
+# The lab tools (Firecracker and its jailer, the lab kernel, the guest agent),
+# when this package has them: with them the owner may share the laptop with
+# Edorax's labs from the app. The agent finds them in its state folder. Only
+# the bundle's six files are taken, and only if they match its SHA256SUMS.
 case $(uname -m) in x86_64) LABS=amd64 ;; aarch64) LABS=arm64 ;; *) LABS=$(uname -m) ;; esac
 LABS="$HERE/labs-linux-$LABS.tar.gz"
 if [ -f "$LABS" ]; then
   T=$(mktemp -d "$STATE/labs-tools.new.XXXXXX")
-  if tar -xzmf "$LABS" -C "$T" --no-same-owner firecracker vmlinux labguest SHA256SUMS VERSIONS 2>/dev/null &&
-    [ "$(ls -A "$T" | wc -l)" = 5 ] && (cd "$T" && sha256sum --quiet -c SHA256SUMS); then
-    chmod 0755 "$T" "$T/firecracker" "$T/labguest"
+  if tar -xzmf "$LABS" -C "$T" --no-same-owner firecracker jailer vmlinux labguest SHA256SUMS VERSIONS 2>/dev/null &&
+    [ "$(ls -A "$T" | wc -l)" = 6 ] && (cd "$T" && sha256sum --quiet -c SHA256SUMS); then
+    chmod 0755 "$T" "$T/firecracker" "$T/jailer" "$T/labguest"
     chmod 0644 "$T/vmlinux" "$T/SHA256SUMS" "$T/VERSIONS"
     rm -rf "$STATE/labs-tools.old"
     [ ! -d "$STATE/labs-tools" ] || mv "$STATE/labs-tools" "$STATE/labs-tools.old"

@@ -168,7 +168,7 @@ func main() {
 		must(cloneDisk(baseDisk, filepath.Join(store.Dir, fmt.Sprintf("copy-%d.ext4", i)), dir))
 		cloned := time.Since(t)
 		t = time.Now()
-		c, err := microvm.Restore(ctx, *fcBin, dir, snap, mem)
+		c, err := microvm.Restore(ctx, microvm.Config{Firecracker: *fcBin, Dir: dir}, snap, mem)
 		must(err)
 		loaded := time.Since(t)
 		p, err := waitReady(ctx, c, 30*time.Second)

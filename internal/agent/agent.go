@@ -62,11 +62,20 @@ type Config struct {
 	LabsFirecracker string
 	LabsKernel      string
 	LabsGuest       string
+	// LabsJailer is Firecracker's jailer, which starts each lab machine in
+	// a jail of its own inside a Podman container; "": the one beside
+	// Firecracker. LabsUnjailed runs them as root on the host instead
+	// (development only).
+	LabsJailer   string
+	LabsUnjailed bool
 	// LabsLocalImages is the one folder lab images may come from as files
 	// (file://, for development); empty: none.
 	LabsLocalImages string
-	// LabsVM is how vm: true lab machines (Docker, Kubernetes) are made.
+	// LabsVM is how vm: true lab machines (Docker, systemd, storage) are made.
 	LabsVM LabsVM
+	// LabsStoreGB is the most the lab store keeps: past it, the least
+	// recently used lab templates go. 0: DefaultLabsStoreGB; below 0: no limit.
+	LabsStoreGB int
 	// LabsPodman bakes lab images (a labs-only machine runs no app
 	// containers, so its RuntimeBin may be a stand-in).
 	LabsPodman string
@@ -171,14 +180,23 @@ func (a *Agent) Run(ctx context.Context) error {
 	// Stopping, the agent leaves VPS disks' devices to the next one: the
 	// kernel holds their I/O until it takes them over.
 	defer a.vps.stopServers()
-	fc, kernel, guest := a.cfg.LabsFirecracker, a.cfg.LabsKernel, a.cfg.LabsGuest
+	fc, kernel, guest, jailer := a.cfg.LabsFirecracker, a.cfg.LabsKernel, a.cfg.LabsGuest, a.cfg.LabsJailer
 	if fc == "" && kernel == "" && guest == "" { // the installers' (labs.go)
 		fc, kernel, guest = installedLabTools(a.cfg.StateDir)
 	}
-	a.labs = newLabManager(fc, kernel, guest, a.cfg.LabsPodman, a.cfg.LabsLocalImages, a.cfg.LabsVM, a.cfg.StateDir, func() {
+	switch {
+	case a.cfg.LabsUnjailed:
+		jailer = ""
+	case jailer == "" && fc != "":
+		jailer = filepath.Join(filepath.Dir(fc), "jailer") // the lab tools have it beside Firecracker
+	}
+	a.labs = newLabManager(fc, kernel, guest, jailer, a.cfg.LabsPodman, a.cfg.LabsLocalImages, a.cfg.LabsVM, a.cfg.StateDir, func() {
 		signal(a.labsKick)
 		signal(a.kick) // report the change at once
 	})
+	if a.labs != nil && a.cfg.LabsStoreGB != 0 {
+		a.labs.storeMB = max(0, a.cfg.LabsStoreGB) << 10
+	}
 	defer a.labs.stopAll()
 	a.loadState()
 	a.loadOwner()

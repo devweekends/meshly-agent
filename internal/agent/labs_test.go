@@ -1,12 +1,19 @@
 package agent
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
+	"fyp/internal/labguest"
+	"fyp/internal/microvm"
 	"fyp/internal/proto"
+	"fyp/internal/vpsdisk"
 )
 
 func TestLabLocalImagesStayInTheirFolder(t *testing.T) {
@@ -110,5 +117,374 @@ func TestLabVMMachines(t *testing.T) {
 	}
 	if !strings.Contains(installScript([]string{"docker.io"}), "iptables-legacy") {
 		t.Fatal("Docker's iptables must use the legacy backend: the guest kernel has no nftables")
+	}
+}
+
+func TestLabBootArgs(t *testing.T) {
+	plain := proto.LabMachineSpec{Name: "box"}
+	vm := proto.LabMachineSpec{Name: "vm1", VM: true}
+	if got := bootArgs(plain, ""); got != labBootArgs {
+		t.Fatalf("a machine without vm: true boots the guest agent as its init: %q", got)
+	}
+	if got := bootArgs(plain, "box"); !strings.HasSuffix(got, " labs.hostname=box") || !strings.Contains(got, "init="+labguest.InitPath) {
+		t.Fatalf("named: %q", got)
+	}
+	got := bootArgs(vm, "vm1")
+	if !strings.Contains(got, "init=/lib/systemd/systemd") || strings.Contains(got, labguest.InitPath) ||
+		!strings.Contains(got, "systemd.hostname=vm1") || !strings.Contains(got, "labs.hostname=vm1") {
+		t.Fatalf("a vm: true machine boots systemd, named on its first boot: %q", got)
+	}
+	if bootArgs(vm, "") != labSystemdBootArgs {
+		t.Fatal("unnamed, a machine keeps the name in its /etc/hostname")
+	}
+}
+
+func TestLabTemplateKeyVM(t *testing.T) {
+	m := &labManager{key: "tools-v1"}
+	a := proto.LabMachineSpec{Name: "main", Image: "ubuntu:24.04"}
+	b := a
+	b.VM = true
+	if m.templateKey("disk", a) == m.templateKey("disk", b) || m.templateKey("snap", a) == m.templateKey("snap", b) {
+		t.Fatal("a vm: true machine's disk holds the guest agent's service and boots systemd: its templates are its own")
+	}
+	if m.templateKey("vmdisk", b) == m.templateKey("disk", b) {
+		t.Fatal("the disk booted once to load Docker's images is a template of its own")
+	}
+	for _, c := range []struct{ kind, base, baseVM string }{{"snap", "disk", "vmdisk"}, {"vmdisk", "disk", "disk"}, {"disk", "", ""}} {
+		if baseKind(c.kind, a) != c.base || baseKind(c.kind, b) != c.baseVM {
+			t.Fatalf("%s starts from %q and %q", c.kind, baseKind(c.kind, a), baseKind(c.kind, b))
+		}
+	}
+	if diskKind(a) != "disk" || diskKind(b) != "vmdisk" {
+		t.Fatal("in a lab with more machines, a vm: true machine boots from its prepared disk")
+	}
+}
+
+func TestLabInstallSystemd(t *testing.T) {
+	root := t.TempDir()
+	guest := filepath.Join(t.TempDir(), "labguest")
+	if err := os.WriteFile(guest, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := installGuest(root, guest, "vm1", true); err == nil || !strings.Contains(err.Error(), "systemd") {
+		t.Fatalf("an image without systemd can't make a vm: true machine: %v", err)
+	}
+	os.MkdirAll(filepath.Join(root, "usr/lib/systemd"), 0o755)
+	os.WriteFile(filepath.Join(root, "usr/lib/systemd/systemd"), []byte("elf"), 0o755)
+	os.Symlink("usr/lib", filepath.Join(root, "lib"))
+	os.MkdirAll(filepath.Join(root, "etc/docker"), 0o755)
+	os.WriteFile(filepath.Join(root, "etc/fstab"), []byte("# UNCONFIGURED FSTAB"), 0o644)
+	for i := 0; i < 2; i++ { // made once, but a second time must not trip over the first
+		if err := installGuest(root, guest, "vm1", true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	etc := filepath.Join(root, "etc/systemd/system")
+	if b, _ := os.ReadFile(filepath.Join(etc, labguest.UnitName)); string(b) != labguest.SystemdUnit {
+		t.Fatal("the guest agent's service")
+	}
+	for link, want := range labSystemdLinks {
+		if got, err := os.Readlink(filepath.Join(etc, link)); err != nil || got != want {
+			t.Fatalf("%s -> %q (%v), want %q", link, got, err, want)
+		}
+	}
+	if b, _ := os.ReadFile(filepath.Join(root, "etc/fstab")); string(b) != "# UNCONFIGURED FSTAB\n/dev/vda / ext4 defaults 0 1\n" {
+		t.Fatalf("fstab %q", b)
+	}
+	if _, err := os.Stat(filepath.Join(root, "etc/docker/daemon.json")); err != nil {
+		t.Fatal("Docker's logs are kept small, as in Edorax's lab VM")
+	}
+	if b, _ := os.ReadFile(filepath.Join(root, "etc/hosts")); !strings.Contains(string(b), "127.0.1.1 vm1\n") {
+		t.Fatalf("hosts %q", b)
+	}
+	// Without systemd (vm: false), none of it.
+	plain := t.TempDir()
+	if err := installGuest(plain, guest, "box", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(plain, "etc/systemd/system", labguest.UnitName)); err == nil {
+		t.Fatal("a machine without vm: true runs the guest agent as its init")
+	}
+}
+
+func TestLabFileInStaysInside(t *testing.T) {
+	root := t.TempDir()
+	os.Symlink("/usr/lib", filepath.Join(root, "lib")) // absolute: it would be the host's
+	if fileIn(root, "lib/systemd/systemd") {
+		t.Fatal("a link out of the image doesn't count")
+	}
+}
+
+func TestLabEnsureRootFstab(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "fstab")
+	if err := ensureRootFstab(p); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(p); string(b) != "/dev/vda / ext4 defaults 0 1\n" {
+		t.Fatalf("no fstab: %q", b)
+	}
+	keep := "# /dev/vda / ext4 defaults 0 1\nLABEL=cloudimg-rootfs\t/\text4\tdefaults\t0 1\n"
+	os.WriteFile(p, []byte(keep), 0o644)
+	ensureRootFstab(p)
+	if b, _ := os.ReadFile(p); string(b) != keep {
+		t.Fatalf("an fstab with a root line stays as it is: %q", b)
+	}
+}
+
+func TestLabMakeRoom(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("needs Linux: it measures the blocks files take")
+	}
+	dir := t.TempDir()
+	reserve := labStoreReserveMB
+	labStoreReserveMB = 0 // only the budget counts here, whatever the test machine's free space
+	defer func() { labStoreReserveMB = reserve }()
+	m := &labManager{store: &vpsdisk.Store{Dir: dir}, templates: map[string]*labTemplate{}, storeMB: 5}
+	make2MB := func(key string, age time.Duration, ready bool) {
+		d := filepath.Join(dir, "templates", key)
+		os.MkdirAll(d, 0o700)
+		f, err := os.Create(filepath.Join(d, "vm.mem"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.Write(bytes.Repeat([]byte{1}, 2<<20))
+		f.Sync()
+		f.Close()
+		if ready {
+			at := time.Now().Add(-age)
+			os.WriteFile(filepath.Join(d, "ready"), []byte("ubuntu:24.04\n"), 0o600)
+			os.Chtimes(filepath.Join(d, "ready"), at, at)
+		}
+	}
+	make2MB("older", 2*time.Hour, true)
+	make2MB("oldest", 3*time.Hour, true)
+	make2MB("kept", 4*time.Hour, true)        // named by the caller
+	make2MB("recent", time.Minute, true)      // in use
+	make2MB("unfinished", 5*time.Hour, false) // left without ready
+	make2MB("inflight", 6*time.Hour, true)    // being made again
+	m.templates["inflight"] = &labTemplate{done: make(chan struct{})}
+	if used := m.storeUsedMB(); used < 12 {
+		t.Fatalf("the store holds 12 MB, measured %d", used)
+	}
+	m.makeRoom("kept")
+	left := map[string]bool{}
+	entries, _ := os.ReadDir(filepath.Join(dir, "templates"))
+	for _, e := range entries {
+		left[e.Name()] = true
+	}
+	if left["oldest"] || left["older"] || !left["kept"] || !left["recent"] || !left["unfinished"] || !left["inflight"] {
+		t.Fatalf("the least recently used free templates go, oldest first, and only they: left %v", left)
+	}
+	// A build that failed long ago goes first, even before older finished ones.
+	make2MB("failed", 0, false)
+	long := time.Now().Add(-2 * time.Hour)
+	os.Chtimes(filepath.Join(dir, "templates", "failed"), long, long)
+	make2MB("old-finished", 7*time.Hour, true)
+	m.storeMB = 10 // 12 MB now: one 2 MB template too many, and two would be removable
+	m.makeRoom("kept")
+	if _, err := os.Stat(filepath.Join(dir, "templates", "failed")); err == nil {
+		t.Fatal("an old unfinished template goes first")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "templates", "old-finished")); err != nil {
+		t.Fatal("once within budget, nothing more goes")
+	}
+	m.storeMB = 0
+	make2MB("another", 9*time.Hour, true)
+	m.makeRoom()
+	if _, err := os.Stat(filepath.Join(dir, "templates", "another")); err != nil {
+		t.Fatal("no budget, nothing goes")
+	}
+}
+
+func TestLabBakedImage(t *testing.T) {
+	a := bakedImage("docker.io/library/ubuntu:24.04", "apt-get install -y cron")
+	if a != bakedImage("docker.io/library/ubuntu:24.04", "apt-get install -y cron") || !strings.HasPrefix(a, "localhost/cc-labs-bake:") {
+		t.Fatalf("the same image and script keep the same bake: %s", a)
+	}
+	if a == bakedImage("docker.io/library/ubuntu:24.04", "apt-get install -y nginx") || a == bakedImage("docker.io/library/debian:12", "apt-get install -y cron") {
+		t.Fatal("another script or image is another bake")
+	}
+}
+
+// Jailed machines each run as their own user: no two running machines share
+// one, and one given back is the last to be given again.
+func TestLabJailUsers(t *testing.T) {
+	var p labIDs
+	seen := map[int]bool{}
+	for i := 0; i < 100; i++ {
+		u := p.take()
+		if seen[u] || u < labJailUID || u >= labJailUID+labJailUIDs || u == labJailGID {
+			t.Fatalf("user %d given twice or out of the range", u)
+		}
+		seen[u] = true
+	}
+	p.give(labJailUID + 5)
+	if u := p.take(); u == labJailUID+5 {
+		t.Fatal("a user given back came straight back")
+	}
+	q := labIDs{next: labJailUIDs - 1}
+	a, b := q.take(), q.take()
+	if a != labJailUID+labJailUIDs-1 || b != labJailUID {
+		t.Fatalf("round the range: %d %d", a, b)
+	}
+}
+
+// A jail's id, and its container's name, is what the jailer takes.
+func TestLabJailIDs(t *testing.T) {
+	for _, c := range []struct {
+		session string
+		i       int
+		want    string
+	}{
+		{"lab_3f9a8c2e1b7d4a6f0011aabb", 0, "cclab-3f9a8c2e1b7d4a6f0011aabb-0"},
+		{"lab_a.b/c_d", 2, "cclab-a-b-c-d-2"},
+		{"lab_" + strings.Repeat("x", 80), 4, "cclab-" + strings.Repeat("x", 40) + "-4"},
+	} {
+		got := labJailID(c.session, c.i)
+		if got != c.want || !microvm.ValidJailID(got) {
+			t.Errorf("%s: %q", c.session, got)
+		}
+	}
+	if ns := labNetNS("lab_abc"); ns != "cclab-abc" {
+		t.Errorf("namespace: %q", ns)
+	}
+}
+
+// ownFile never follows a link: it only changes a file of the store's own.
+func TestLabOwnFileRefusesLinks(t *testing.T) {
+	dir := t.TempDir()
+	file, link := filepath.Join(dir, "vm.snap"), filepath.Join(dir, "sneaky")
+	os.WriteFile(file, []byte("x"), 0o600)
+	os.Symlink(file, link)
+	if err := ownFile(link, os.Getuid(), os.Getgid(), 0o644); err == nil {
+		t.Fatal("changed a file through a link")
+	}
+	if err := ownFile(dir, os.Getuid(), os.Getgid(), 0o700); err == nil {
+		t.Fatal("changed a folder")
+	}
+	if err := ownFile(file, os.Getuid(), os.Getgid(), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := os.Stat(file); st.Mode().Perm() != 0o640 {
+		t.Fatalf("mode %v", st.Mode())
+	}
+}
+
+// What a jailed machine made (its snapshot) is taken only if it is a file of
+// its own: not a link, and not a second name for its disk or its kernel.
+func TestLabAdoptTakesOnlyItsOwnFiles(t *testing.T) {
+	dir := t.TempDir()
+	m := &labManager{jailer: "jailer"}
+	disk := filepath.Join(dir, "disk.ext4")
+	os.WriteFile(disk, []byte("disk"), 0o600)
+	os.Link(disk, filepath.Join(dir, "vm.mem"))              // a second name for the disk
+	os.Symlink("/etc/shadow", filepath.Join(dir, "vm.snap")) // a link out
+	for _, f := range []string{"vm.mem", "vm.snap"} {
+		if err := m.adopt(filepath.Join(dir, f), filepath.Join(dir, "taken-"+f)); err == nil {
+			t.Errorf("%s: taken", f)
+		}
+	}
+	if os.Getuid() != 0 {
+		t.Skip("giving a file to root needs root")
+	}
+	own := filepath.Join(dir, "own.snap")
+	os.WriteFile(own, []byte("state"), 0o600)
+	if err := m.adopt(own, filepath.Join(dir, "template.snap")); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := os.Stat(filepath.Join(dir, "template.snap"))
+	if sys := st.Sys().(*syscall.Stat_t); sys.Uid != 0 || int(sys.Gid) != labJailGID || st.Mode().Perm() != 0o640 {
+		t.Fatalf("owner %d:%d mode %v", sys.Uid, sys.Gid, st.Mode())
+	}
+}
+
+// A jailed machine's folder: a fresh chroot with its disk (its own user's
+// alone), the kernel and the snapshot it restores (root's, the jails' group's
+// to read), all hard links into the store.
+func TestLabMachineConfigJailed(t *testing.T) {
+	if os.Getuid() != 0 || runtime.GOOS != "linux" {
+		t.Skip("giving files to the jails' users needs root, on Linux")
+	}
+	store := t.TempDir()
+	m := &labManager{jailer: "jailer", podman: "podman", vmmRoot: "/vmm", fc: "/fc", store: &vpsdisk.Store{Dir: store}}
+	m.jailKernel = filepath.Join(store, "vmlinux")
+	disk, snap := filepath.Join(store, "s.ext4"), filepath.Join(store, "vm.snap")
+	for _, f := range []string{m.jailKernel, disk, snap} {
+		os.WriteFile(f, []byte(f), 0o600)
+	}
+	ownFile(m.jailKernel, 0, labJailGID, 0o640)
+	dir := filepath.Join(store, "jails", "cclab-x-0")
+	os.MkdirAll(filepath.Join(dir, "root", "dev"), 0o700) // the jailer's, from the last start
+	uid := m.ids.take()
+	cfg, err := m.machineConfig(dir, uid, disk, snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(dir, "root")
+	if cfg.Jail == nil || cfg.Jail.UID != uid || cfg.Jail.GID != labJailGID || cfg.Root() != root || cfg.Kernel != filepath.Join(root, "vmlinux") {
+		t.Fatalf("config: %+v %+v", cfg, cfg.Jail)
+	}
+	if _, err := os.Stat(filepath.Join(root, "dev")); err == nil {
+		t.Fatal("the last start's jail was kept")
+	}
+	for name, want := range map[string]struct {
+		from     string
+		uid, gid int
+		mode     os.FileMode
+	}{
+		"disk.ext4": {disk, uid, labJailGID, 0o600},
+		"vmlinux":   {m.jailKernel, 0, labJailGID, 0o640},
+		"vm.snap":   {snap, 0, labJailGID, 0o640},
+	} {
+		st, err := os.Stat(filepath.Join(root, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		from, _ := os.Stat(want.from)
+		sys := st.Sys().(*syscall.Stat_t)
+		if !os.SameFile(st, from) || int(sys.Uid) != want.uid || int(sys.Gid) != want.gid || st.Mode().Perm() != want.mode {
+			t.Errorf("%s: same file %v, %d:%d %v", name, os.SameFile(st, from), sys.Uid, sys.Gid, st.Mode())
+		}
+	}
+	if got := inRoot(cfg, snap); got != filepath.Join(root, "vm.snap") {
+		t.Errorf("the snapshot for the machine: %s", got)
+	}
+	m.releaseBuild(cfg, disk)
+	if _, err := os.Stat(dir); err == nil {
+		t.Error("the jail stayed")
+	}
+	if st, _ := os.Stat(disk); st.Sys().(*syscall.Stat_t).Uid != 0 {
+		t.Error("the disk stayed the machine's user's")
+	}
+}
+
+// A template is marked ready only once its files are on disk, with a mark
+// written whole. An empty mark (what a crash left of one written without a
+// sync) doesn't count, so the template is made again.
+func TestLabReadyMark(t *testing.T) {
+	dir := t.TempDir()
+	if _, ok := readyMark(dir); ok {
+		t.Fatal("a template without a mark is ready")
+	}
+	os.WriteFile(filepath.Join(dir, microvm.DiskName), []byte("disk"), 0o600)
+	os.WriteFile(filepath.Join(dir, "vm.mem"), []byte("memory"), 0o600)
+	os.WriteFile(filepath.Join(dir, "ready"), nil, 0o600)
+	if _, ok := readyMark(dir); ok {
+		t.Fatal("an empty mark counts as ready")
+	}
+	if err := markReady(dir, "docker.io/library/ubuntu:24.04"); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "ready")); string(b) != "docker.io/library/ubuntu:24.04\n" {
+		t.Fatalf("the mark: %q", b)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".ready")); err == nil {
+		t.Fatal("the mark's own file is left")
+	}
+	if _, ok := readyMark(dir); !ok {
+		t.Fatal("a marked template is not ready")
+	}
+	if err := markReady(filepath.Join(dir, "gone"), "ubuntu:24.04"); err == nil {
+		t.Fatal("a template folder that isn't there was marked")
 	}
 }

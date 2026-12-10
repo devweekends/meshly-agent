@@ -15,9 +15,9 @@ import (
 // edit changing the files before they are packed.
 func writeBundle(t *testing.T, path string, edit func(map[string]string)) {
 	t.Helper()
-	files := map[string]string{"firecracker": "fc binary", "vmlinux": "kernel", "labguest": "guest agent", "VERSIONS": "firecracker v1.18.0\n"}
+	files := map[string]string{"firecracker": "fc binary", "jailer": "jailer binary", "vmlinux": "kernel", "labguest": "guest agent", "VERSIONS": "firecracker v1.18.0\n"}
 	sums := ""
-	for _, n := range []string{"firecracker", "vmlinux", "labguest"} {
+	for _, n := range []string{"firecracker", "jailer", "vmlinux", "labguest"} {
 		h := sha256.Sum256([]byte(files[n]))
 		sums += hex.EncodeToString(h[:]) + "  " + n + "\n"
 	}
@@ -67,6 +67,7 @@ func TestUnpackLabTools(t *testing.T) {
 	for name, edit := range map[string]func(map[string]string){
 		"a changed file":   func(f map[string]string) { f["vmlinux"] = "another kernel" },
 		"a missing file":   func(f map[string]string) { delete(f, "labguest") },
+		"no jailer":        func(f map[string]string) { delete(f, "jailer") },
 		"an extra file":    func(f map[string]string) { f["../../etc/cron.d/x"] = "boo" },
 		"no checksum line": func(f map[string]string) { f["SHA256SUMS"] = strings.Split(f["SHA256SUMS"], "\n")[0] + "\n" },
 	} {

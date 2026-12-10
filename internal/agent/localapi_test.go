@@ -123,7 +123,7 @@ func TestInstalledLabTools(t *testing.T) {
 	if fc != filepath.Join(tools, "firecracker") || kernel != filepath.Join(tools, "vmlinux") || guest != filepath.Join(tools, "labguest") {
 		t.Fatalf("tools: %q %q %q", fc, kernel, guest)
 	}
-	m := newLabManager(fc, kernel, guest, "podman", "", LabsVM{}, dir, func() {})
+	m := newLabManager(fc, kernel, guest, filepath.Join(tools, "jailer"), "podman", "", LabsVM{}, dir, func() {})
 	if m == nil {
 		t.Fatal("no lab manager with the tools there")
 	}
@@ -133,5 +133,9 @@ func TestInstalledLabTools(t *testing.T) {
 	ok, why, _ := m.hostInfo()
 	if ok == (why != "") || (!kvmWorks() && !strings.Contains(why, "/dev/kvm")) {
 		t.Fatalf("hostInfo: %v %q", ok, why)
+	}
+	// Machines run jailed: without the jailer, this machine can't run labs.
+	if kvmWorks() && !strings.Contains(why, "jailer") {
+		t.Fatalf("no jailer, and the machine runs labs: %v %q", ok, why)
 	}
 }

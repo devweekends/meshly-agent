@@ -17,14 +17,23 @@ package agent
 // gets 10.66.0.N and the others' names. Their setup runs as in Edorax's
 // desktop app: the other machines first, in order, then the main one.
 //
-// A machine with vm: true (Docker and Kubernetes labs) gets Docker's engine
-// started before its setup, and the images listed with -labs-vm-images loaded,
-// as Edorax's own lab VM has them; its image edorax-labvm is replaced by
-// -labs-vm-image, since every lab machine here is a VM already.
+// A machine with vm: true (Docker, systemd and storage labs) boots its own
+// systemd, with the guest agent as one of its services, as Edorax's own lab
+// VM boots: its image edorax-labvm is replaced by -labs-vm-image with
+// -labs-vm-packages (systemd, LVM, Docker's engine and the tools those labs
+// use), since every lab machine here is a VM already, and Docker gets the
+// images listed with -labs-vm-images loaded before the lab's setup. Its disk
+// template is booted once (a "vmdisk" template) to load those images, so the
+// minutes that takes on a slow host are spent once per disk, not per lab.
+//
+// Every machine runs jailed (unless the agent runs with -labs-jail=false, for
+// development): Firecracker's jailer starts it inside a locked-down Podman
+// container (microvm.Jail), in a chroot that holds only that machine's files,
+// as a user of its own, with no capabilities, no network but its lab's own
+// namespace, and limits on memory, processes and CPU weight.
 //
 // Stopping keeps a session's disks; starting again boots from them and runs
-// the boot scripts. Not yet: the jailer, and sessions that survive an agent
-// restart.
+// the boot scripts. Not yet: sessions that survive an agent restart.
 
 import (
 	"context"
@@ -41,6 +50,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -55,55 +66,118 @@ import (
 )
 
 const (
-	labBootArgs    = "console=ttyS0 reboot=k panic=1 quiet loglevel=1 init=" + labguest.InitPath
-	labSetupSecs   = 420 // as Edorax's runtimes allow a lab's setup
-	labBootSecs    = 60
-	labDiskMB      = 8192 // a template's disk: a sparse file, it takes only what it holds
-	labStoreGB     = 100
-	labGuestWait   = 90 * time.Second
-	labRestoreWait = 30 * time.Second
-	labNetPrefix   = "10.66.0."
-	labPreloadDir  = "/var/lib/cc-labs/images" // in a VM lab's disk: images Docker loads before setup
+	labBootArgs = "console=ttyS0 reboot=k panic=1 quiet loglevel=1 init=" + labguest.InitPath
+	// labSystemdBootArgs boots a vm: true machine's own systemd, which starts
+	// the guest agent (labguest.SystemdUnit).
+	labSystemdBootArgs = "console=ttyS0 reboot=k panic=1 quiet loglevel=1 init=/lib/systemd/systemd systemd.show_status=false"
+	labSetupSecs       = 420 // as Edorax's runtimes allow a lab's setup
+	labBootSecs        = 60
+	labDiskMB          = 8192 // a template's disk: a sparse file, it takes only what it holds
+	labStoreGB         = 100
+	labGuestWait       = 90 * time.Second
+	labRestoreWait     = 30 * time.Second
+	labNetPrefix       = "10.66.0."
+	labPreloadDir      = "/var/lib/cc-labs/images" // in a VM lab's disk: images Docker loads before setup
+	// Jailed machines each run as a user of their own, from labJailUID on:
+	// far above people's users and the ranges Podman and systemd-nspawn
+	// give containers, and below 2^31. Their group reads what they share:
+	// the kernel, a template's snapshot.
+	labJailUID  = 1_900_000_000
+	labJailUIDs = 1 << 16
+	labJailGID  = labJailUID - 1
 )
 
-// labVMStart starts Docker's engine in a vm: true machine, without systemd,
-// loads the images baked into it, and waits until Docker answers. containerd
-// starts first and on its own, as systemd starts it on a normal machine: a
-// containerd that Docker's engine starts itself gets only 15 seconds, which a
-// busy lab machine can miss. Each may take up to two minutes here: on a loaded
-// host, a first boot took 28 s and containerd alone 20 s.
-const labVMStart = `if command -v dockerd >/dev/null 2>&1; then
-  if ! docker info >/dev/null 2>&1; then
-    sock=/run/containerd/containerd.sock
-    if command -v containerd >/dev/null 2>&1; then
-      [ -S $sock ] || (setsid containerd >/var/log/containerd.log 2>&1 &)
-      for i in $(seq 1 600); do [ -S $sock ] && break; sleep 0.2; done
-    fi
-    if [ -S $sock ]; then (setsid dockerd --containerd=$sock >/var/log/dockerd.log 2>&1 &)
-    else (setsid dockerd >/var/log/dockerd.log 2>&1 &); fi
-    for i in $(seq 1 600); do docker info >/dev/null 2>&1 && break; sleep 0.2; done
+// labVMStart readies a vm: true machine its systemd has booted, before the
+// lab's setup and boot scripts: it waits for the boot to finish, has systemd
+// start Docker's engine when the machine has one, and loads any images still
+// saved in the disk (-labs-vm-images: the lab has no network; a disk's first
+// boot, prepareVMDisk, loads them). It says how far it got, so a run that
+// runs out of time says where. Slow hosts take long: in a VM inside a VM on
+// a Mac the boot took 98 s, Docker 35 s of it, and the six images 4 minutes.
+//
+// Docker 29's containerd image store keeps a moby-dangling@ record of each
+// image loaded from Podman's docker-archive files, and docker images -f
+// dangling=true lists these records as dangling images, unlike a machine
+// that pulled the images (docker-limits-and-cleanup failed on it). A prune
+// right after the loads removes the records and keeps the images. Only after
+// loads: at later boots a prune would take the learner's dangling images.
+const labVMStart = `t0=$(date +%s)
+state=$(timeout 300 systemctl is-system-running --wait 2>/dev/null)
+echo "boot: ${state:-unknown} after $(( $(date +%s) - t0 )) s"
+if command -v dockerd >/dev/null 2>&1; then
+  timeout 240 systemctl start docker.service || { echo "Docker did not start:"; journalctl -u docker -n 5 --no-pager -o cat; exit 1; }
+  for i in $(seq 1 300); do docker info >/dev/null 2>&1 && break; sleep 0.2; done
+  echo "docker: up after $(( $(date +%s) - t0 )) s"
+  loaded=0
+  for f in ` + labPreloadDir + `/*.tar; do
+    [ -f "$f" ] || continue
+    docker load -q -i "$f" >/dev/null && rm -f "$f" && loaded=1 && echo "loaded $f after $(( $(date +%s) - t0 )) s"
+  done
+  if [ "$loaded" = 1 ]; then
+    docker image prune -f >/dev/null 2>&1 && echo "pruned the loads' dangling records, $(docker images -q -f dangling=true | wc -l) left"
   fi
-  for f in ` + labPreloadDir + `/*.tar; do [ -f "$f" ] && docker load -q -i "$f" && rm -f "$f"; done
-  docker info >/dev/null 2>&1 || { echo "Docker did not start:"; tail -5 /var/log/dockerd.log; exit 1; }
+  docker info >/dev/null 2>&1 || { echo "Docker did not answer:"; journalctl -u docker -n 5 --no-pager -o cat; exit 1; }
 fi`
 
-// labVMStartSecs bounds labVMStart: two waits of up to two minutes, then the image loads.
-const labVMStartSecs = 300
+// labVMStartSecs bounds labVMStart: the waits for the boot and for Docker,
+// then the image loads.
+const labVMStartSecs = 900
 
-// LabsVM is how vm: true machines are made (Docker and Kubernetes labs).
+// labVMPrepareDone ends a vm: true disk's first boot (prepareVMDisk): Docker
+// stops cleanly with the images loaded, and the machine forgets this boot, as
+// a cloud image does after its build: no journal, and no machine id, so each
+// machine booted from the disk makes its own.
+const labVMPrepareDone = `systemctl stop docker.service docker.socket containerd.service >/dev/null 2>&1 || true
+journalctl --rotate >/dev/null 2>&1 || true
+rm -rf /var/log/journal/*/* 2>/dev/null
+: > /etc/machine-id
+sync`
+
+// LabsVM is how vm: true machines are made (Docker, systemd and storage labs).
 type LabsVM struct {
 	Image    string   // replaces the image edorax-labvm (default docker.io/library/ubuntu:24.04)
-	Packages []string // added to such a machine's packages (default: Docker's engine and its tools)
+	Packages []string // added to such a machine's packages (default DefaultLabsVMPackages)
 	Images   []string // container images loaded into Docker before setup (the lab has no network)
 }
 
+// DefaultLabsVMPackages is what a vm: true machine gets on its image, to be
+// what Edorax's lab VM is (an Ubuntu cloud image with docker.io,
+// docker-compose-v2 and docker-buildx) as far as Edorax's labs can tell:
+// systemd, which it boots; LVM, partitions and the tools its systemd and
+// storage labs use; and Docker's engine with compose and buildx.
+//
+// The second group are tools an Ubuntu cloud image has and ubuntu:24.04 has
+// not: wget, which a check of docker-debugging-containers runs on the machine
+// (the only command of the 16 VM labs the image lacked, found by mounting it
+// on 2026-12-08), and common ones a learner may type (killall, fuser, lsof,
+// strace, file, dig, jq, fdisk, rsync, ssh, tcpdump, lsmod, xz, bc).
+var DefaultLabsVMPackages = []string{
+	"systemd", "systemd-sysv", "dbus", "udev", "lvm2", "parted", "xfsprogs", "sudo", "cron",
+	"python3", "curl", "iproute2", "iputils-ping", "netcat-openbsd", "less", "nano", "vim-tiny",
+	"docker.io", "docker-compose-v2", "docker-buildx", "iptables", "ca-certificates",
+	"wget", "psmisc", "lsof", "strace", "file", "bind9-dnsutils", "jq", "fdisk", "rsync",
+	"openssh-client", "tcpdump", "kmod", "xz-utils", "bc",
+}
+
+// DefaultLabsVMImages is what Edorax's Docker labs run: the six images
+// Edorax's lab VM has baked in (labs/vm in Edorax-core).
+var DefaultLabsVMImages = []string{
+	"alpine:3.20", "nginx:1.27-alpine", "busybox:1.36", "redis:7-alpine", "python:3.12-alpine", "node:22-alpine",
+}
+
+// DefaultLabsStoreGB is the most the lab store keeps by default: past it,
+// the least recently used templates go (-labs-store-gb).
+const DefaultLabsStoreGB = 20
+
 type labManager struct {
 	fc, kernel, guest, podman string
+	jailer                    string // Firecracker's jailer: machines run jailed; "" runs them as root on the host
 	local                     string // the only folder file:// images may come from ("" = none)
 	vm                        LabsVM
 	dir                       string // stateDir/labs
 	notify                    func()
 	key                       string // what every template's key includes: the agent's tools
+	storeMB                   int    // the most the store keeps before old templates go (0: no limit)
 
 	mu        sync.Mutex
 	store     *vpsdisk.Store
@@ -113,14 +187,21 @@ type labManager struct {
 
 	whyMu sync.Mutex
 	why   string // why this machine can't run labs, when it can't (problem)
+
+	vmmRoot    string // jailed: the root of the machines' containers (open)
+	jailKernel string // jailed: the kernel, in the store, hard-linked into each jail
+	ids        labIDs // jailed: the users the machines run as
 }
 
 type labSession struct {
 	spec   proto.LabSpec
-	dir    string                      // run/ID: one folder per machine, for its sockets, console and disk link
+	dir    string                      // run/ID: one folder per machine, for its sockets, console and disk link (not jailed)
 	disks  map[string]string           // each machine's disk in the store
 	vms    map[string]*microvm.Machine // each running machine
+	jails  map[string]string           // jailed: each machine's jail, while it has one (claim)
+	uids   map[string]int              // jailed: the user each machine runs as, while it has one
 	net    []string                    // its private network's devices: the bridge, then the TAPs
+	netns  string                      // jailed: the network namespace they are in
 	cancel context.CancelFunc
 	busy   bool // a start or a stop is under way
 	gone   bool // no longer wanted: whoever finishes last cleans up
@@ -136,7 +217,8 @@ type labTemplate struct {
 
 // LabToolsDir is where the installers put the lab tools, in the agent's state
 // folder (meshly join, the Meshly app's install-agent.sh): firecracker,
-// vmlinux and labguest. The -labs-* flags, when given, are used instead.
+// vmlinux and labguest, and Firecracker's jailer beside them. The -labs-*
+// flags, when given, are used instead.
 const LabToolsDir = "labs-tools"
 
 // installedLabTools is the installers' lab tools, when all three are there.
@@ -154,8 +236,9 @@ func installedLabTools(stateDir string) (fc, kernel, guest string) {
 // newLabManager returns nil when this agent has no lab tools. It only checks
 // that KVM and the tools are there: the disk store opens the first time the
 // owner shares the machine with labs (ensureOpen), so a laptop that never
-// does sets nothing up.
-func newLabManager(fc, kernel, guest, podman, local string, vm LabsVM, stateDir string, notify func()) *labManager {
+// does sets nothing up. With jailer "" the machines run as root on the host,
+// not jailed (development only).
+func newLabManager(fc, kernel, guest, jailer, podman, local string, vm LabsVM, stateDir string, notify func()) *labManager {
 	if fc == "" && kernel == "" && guest == "" {
 		return nil
 	}
@@ -163,10 +246,10 @@ func newLabManager(fc, kernel, guest, podman, local string, vm LabsVM, stateDir 
 		vm.Image = "docker.io/library/ubuntu:24.04"
 	}
 	if vm.Packages == nil {
-		vm.Packages = []string{"docker.io", "iptables", "iproute2", "ca-certificates"}
+		vm.Packages = DefaultLabsVMPackages
 	}
-	m := &labManager{fc: fc, kernel: kernel, guest: guest, podman: podman, local: local, vm: vm, dir: filepath.Join(stateDir, "labs"),
-		notify: notify, sessions: map[string]*labSession{}, templates: map[string]*labTemplate{}}
+	m := &labManager{fc: fc, kernel: kernel, guest: guest, jailer: jailer, podman: podman, local: local, vm: vm, dir: filepath.Join(stateDir, "labs"),
+		notify: notify, sessions: map[string]*labSession{}, templates: map[string]*labTemplate{}, storeMB: DefaultLabsStoreGB << 10}
 	if why := m.check(); why != "" {
 		m.setProblem(why)
 		log.Printf("labs: this machine can't run labs: %s", why)
@@ -187,7 +270,7 @@ func (m *labManager) setProblem(why string) {
 	m.whyMu.Unlock()
 }
 
-// check: KVM opens, and the three tools are there, without touching the disk.
+// check: KVM opens, and the tools are there, without touching the disk.
 func (m *labManager) check() string {
 	if !kvmWorks() {
 		return kvmProblem()
@@ -197,6 +280,14 @@ func (m *labManager) check() string {
 			return "a lab tool is missing: " + err.Error()
 		} else if !st.Mode().IsRegular() {
 			return "a lab tool is not a file: " + f
+		}
+	}
+	if m.jailer != "" {
+		if st, err := os.Stat(m.jailer); err != nil || !st.Mode().IsRegular() {
+			return "Firecracker's jailer is missing (" + m.jailer + "): lab machines run jailed; install the lab tools again, or start the agent with -labs-jail=false"
+		}
+		if _, err := exec.LookPath(m.podman); err != nil {
+			return "Podman is missing: lab machines run jailed in Podman containers"
 		}
 	}
 	return ""
@@ -260,12 +351,31 @@ func (m *labManager) open() string {
 		return nil
 	})
 	removeLeftoverNets()
-	os.RemoveAll(run)
-	os.RemoveAll(filepath.Join(st.Dir, "sessions"))
-	for _, d := range []string{run, filepath.Join(st.Dir, "sessions"), filepath.Join(st.Dir, "templates")} {
+	removeLabContainers(m.podman, "cc.labs=1") // jailed machines: their containers
+	removeLeftoverNetNS()
+	sessions, jails, tools := filepath.Join(st.Dir, "sessions"), filepath.Join(st.Dir, "jails"), filepath.Join(st.Dir, "tools")
+	for _, d := range []string{run, sessions, jails, tools} {
+		os.RemoveAll(d)
+	}
+	for _, d := range []string{run, sessions, filepath.Join(st.Dir, "templates"), jails, tools} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return err.Error()
 		}
+	}
+	if m.jailer != "" {
+		vmm := filepath.Join(m.dir, "vmm")
+		if err := microvm.MakeVMMRoot(vmm, m.jailer, m.fc); err != nil {
+			return "the jailed machines' root: " + err.Error()
+		}
+		// The kernel goes in the store once: each jail gets a hard link to it.
+		kernel := filepath.Join(tools, "vmlinux")
+		if out, err := exec.Command("cp", m.kernel, kernel).CombinedOutput(); err != nil {
+			return "the kernel for the jails: " + lastLines(string(out), 2)
+		}
+		if err := ownFile(kernel, 0, labJailGID, 0o640); err != nil {
+			return "the kernel for the jails: " + err.Error()
+		}
+		m.vmmRoot, m.jailKernel = vmm, kernel
 	}
 	return ""
 }
@@ -336,6 +446,257 @@ func removeNet(names []string) {
 	}
 }
 
+// labNetNS names a jailed session's network namespace.
+func labNetNS(id string) string { return "cclab-" + jailSafe(strings.TrimPrefix(id, "lab_")) }
+
+// makeNetNS makes a jailed session's private network: a network namespace of
+// its own, with the bridge and one TAP device per machine in it, each TAP its
+// machine's user's, as Firecracker opens it as that user. Nothing else is in
+// the namespace: no way out, and the host's firewall never sees its traffic.
+func makeNetNS(ns string, names []string, uids []int) error {
+	removeNetNS(ns)
+	if out, err := exec.Command("ip", "netns", "add", ns).CombinedOutput(); err != nil {
+		return fmt.Errorf("ip netns add %s: %v: %s", ns, err, strings.TrimSpace(string(out)))
+	}
+	ip := func(args ...string) error {
+		out, err := exec.Command("ip", append([]string{"-n", ns}, args...)...).CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("ip -n %s %s: %v: %s", ns, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	}
+	bridge := names[0]
+	if err := ip("link", "add", bridge, "type", "bridge"); err != nil {
+		return err
+	}
+	if err := ip("link", "set", bridge, "up"); err != nil {
+		return err
+	}
+	for i, tap := range names[1:] {
+		if err := ip("tuntap", "add", "dev", tap, "mode", "tap", "user", strconv.Itoa(uids[i])); err != nil {
+			return err
+		}
+		if err := ip("link", "set", tap, "master", bridge); err != nil {
+			return err
+		}
+		if err := ip("link", "set", tap, "up"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// removeNetNS removes a network namespace and the devices in it.
+func removeNetNS(ns string) { exec.Command("ip", "netns", "del", ns).Run() }
+
+func removeLeftoverNetNS() {
+	out, _ := exec.Command("ip", "netns", "list").Output()
+	for _, line := range strings.Split(string(out), "\n") {
+		if f := strings.Fields(line); len(f) > 0 && strings.HasPrefix(f[0], "cclab-") {
+			removeNetNS(f[0])
+		}
+	}
+}
+
+// removeLabContainers removes the containers of jailed machines that carry
+// label (key=value), running or not.
+func removeLabContainers(podman, label string) {
+	out, err := exec.Command(podman, "ps", "-aq", "--filter", "label="+label).Output()
+	if ids := strings.Fields(string(out)); err == nil && len(ids) > 0 {
+		exec.Command(podman, append([]string{"rm", "-f"}, ids...)...).Run()
+	}
+}
+
+// --- jails: each machine in a jail of its own (microvm.Jail)
+
+// labIDs hands out the users jailed machines run as: no two running machines
+// the same. It goes round the range, so a user given back is the last to be
+// given again.
+type labIDs struct {
+	mu   sync.Mutex
+	next int
+	used map[int]bool
+}
+
+func (p *labIDs) take() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.used == nil {
+		p.used = map[int]bool{}
+	}
+	for i := 0; p.used[p.next] && i < labJailUIDs; i++ {
+		p.next = (p.next + 1) % labJailUIDs
+	}
+	n := p.next
+	p.used[n] = true
+	p.next = (n + 1) % labJailUIDs
+	return labJailUID + n
+}
+
+func (p *labIDs) give(uid int) {
+	p.mu.Lock()
+	delete(p.used, uid-labJailUID)
+	p.mu.Unlock()
+}
+
+// labJailID names a session's machine's jail, and its container: the
+// session's id and the machine's place in the lab.
+func labJailID(session string, i int) string {
+	return "cclab-" + jailSafe(strings.TrimPrefix(session, "lab_")) + "-" + strconv.Itoa(i)
+}
+
+// jailSafe keeps a name to what a jail's id may hold, letters, digits and
+// dashes, and to 40 of them.
+func jailSafe(name string) string {
+	b := []byte(name)
+	for i, c := range b {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-') {
+			b[i] = '-'
+		}
+	}
+	return string(b[:min(len(b), 40)])
+}
+
+// claim gives a session's machine (the i-th of its lab) its folder and,
+// jailed, its jail and a user of its own, kept in the session so that
+// stopping it gives them back (stopMachines).
+func (m *labManager) claim(s *labSession, i int, name string) (dir string, uid int) {
+	if m.jailer == "" {
+		return filepath.Join(s.dir, name), 0
+	}
+	dir, uid = filepath.Join(m.store.Dir, "jails", labJailID(s.spec.ID, i)), m.ids.take()
+	m.mu.Lock()
+	if old, ok := s.uids[name]; ok {
+		m.ids.give(old)
+	}
+	s.jails[name], s.uids[name] = dir, uid
+	m.mu.Unlock()
+	return dir, uid
+}
+
+// machineConfig readies the folder a machine runs in (claim, or a template's)
+// and returns its Config, all but how it boots. Not jailed, the folder links
+// to its disk. Jailed, it is a fresh jail: the disk, the kernel and the
+// files in share (a snapshot to restore) hard-linked into its chroot, the
+// disk its user's alone, the rest the jails' group's to read.
+func (m *labManager) machineConfig(dir string, uid int, disk string, share ...string) (microvm.Config, error) {
+	cfg := microvm.Config{Firecracker: m.fc, Dir: dir, Kernel: m.kernel}
+	if m.jailer == "" {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return cfg, err
+		}
+		link := filepath.Join(dir, microvm.DiskName)
+		os.Remove(link)
+		return cfg, os.Symlink(disk, link)
+	}
+	cfg.Jail = &microvm.Jail{Podman: m.podman, VMMRoot: m.vmmRoot, UID: uid, GID: labJailGID, Labels: []string{"cc.labs=1"}}
+	root := cfg.Root()
+	cfg.Kernel = filepath.Join(root, "vmlinux")
+	os.RemoveAll(dir) // what the jailer made in it last time goes
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return cfg, err
+	}
+	if p := filepath.Join(root, microvm.VsockSocket); len(p) > 100 {
+		return cfg, fmt.Errorf("the agent's state folder's path is too long for a lab machine's sockets (%s)", p)
+	}
+	if err := ownFile(disk, uid, labJailGID, 0o600); err != nil {
+		return cfg, err
+	}
+	links := map[string]string{disk: microvm.DiskName, m.jailKernel: "vmlinux"}
+	for _, f := range share {
+		if err := ownFile(f, 0, labJailGID, 0o640); err != nil {
+			return cfg, err
+		}
+		links[f] = filepath.Base(f)
+	}
+	for from, name := range links {
+		if err := os.Link(from, filepath.Join(root, name)); err != nil {
+			return cfg, err
+		}
+	}
+	return cfg, nil
+}
+
+// inRoot is where a file shared with a machine (machineConfig) is for it.
+func inRoot(cfg microvm.Config, file string) string {
+	if cfg.Jail == nil {
+		return file
+	}
+	return filepath.Join(cfg.Root(), filepath.Base(file))
+}
+
+// labelJail labels a session's jailed machine's container, to find it again.
+func labelJail(cfg *microvm.Config, s *labSession, name string) {
+	if cfg.Jail != nil {
+		cfg.Jail.Labels = append(cfg.Jail.Labels, "cc.lab="+s.spec.ID, "cc.machine="+name)
+	}
+}
+
+// ownFile gives a file to a user and group with a mode, never through a
+// symbolic link, and only a file.
+func ownFile(path string, uid, gid int, mode os.FileMode) error {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a file", path)
+	}
+	if err := f.Chown(uid, gid); err != nil {
+		return err
+	}
+	return f.Chmod(mode)
+}
+
+// adopt moves a file a stopped machine made in its folder (a snapshot) to
+// to. Jailed, the machine's user made it: it must be a file of its own (one
+// link, not one to the disk or the kernel), and it becomes root's, the
+// jails' group's to read.
+func (m *labManager) adopt(from, to string) error {
+	if m.jailer != "" {
+		var st syscall.Stat_t
+		if err := syscall.Lstat(from, &st); err != nil {
+			return err
+		}
+		if st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Nlink != 1 {
+			return fmt.Errorf("%s is not a file of the machine's own", filepath.Base(from))
+		}
+		if err := ownFile(from, 0, labJailGID, 0o640); err != nil {
+			return err
+		}
+	}
+	return os.Rename(from, to)
+}
+
+// buildConfig readies the folder a template's machine runs in while the
+// template is made: its run folder, or a jail of its own.
+func (m *labManager) buildConfig(t *labTemplate, disk string) (microvm.Config, error) {
+	dir, uid := filepath.Join(t.dir, "run"), 0
+	if m.jailer != "" {
+		dir, uid = filepath.Join(m.store.Dir, "jails", "cclab-t-"+filepath.Base(t.dir)), m.ids.take()
+	}
+	cfg, err := m.machineConfig(dir, uid, disk)
+	if cfg.Jail != nil {
+		cfg.Jail.Labels = append(cfg.Jail.Labels, "cc.template="+filepath.Base(t.dir))
+	}
+	if err != nil {
+		m.releaseBuild(cfg, disk)
+	}
+	return cfg, err
+}
+
+// releaseBuild gives back what a template's machine had, once it has
+// stopped: its jail and its user. The disk is root's alone again.
+func (m *labManager) releaseBuild(cfg microvm.Config, disk string) {
+	if cfg.Jail == nil {
+		return
+	}
+	os.RemoveAll(cfg.Dir)
+	m.ids.give(cfg.Jail.UID)
+	ownFile(disk, 0, 0, 0o600)
+}
+
 func removeLeftoverNets() {
 	out, _ := exec.Command("ip", "-o", "link", "show").Output()
 	for _, line := range strings.Split(string(out), "\n") {
@@ -389,6 +750,7 @@ func (m *labManager) reconcile(ctx context.Context, want []proto.LabSpec) {
 		}
 		if s == nil {
 			s = &labSession{spec: spec, dir: filepath.Join(m.dir, "run", spec.ID), disks: map[string]string{}, vms: map[string]*microvm.Machine{},
+				jails: map[string]string{}, uids: map[string]int{},
 				report: proto.LabReport{ID: spec.ID, Generation: spec.Generation, State: proto.LabPreparing, Step: "queued"}}
 			m.sessions[spec.ID] = s
 			if why := m.problem(); why != "" || !m.opened {
@@ -432,21 +794,42 @@ func (m *labManager) dropLocked(s *labSession) {
 		s.cancel()
 	}
 	if !s.busy {
-		s.cleanup()
+		m.cleanup(s)
 	}
 }
 
-func (s *labSession) stopMachines() {
+// stopMachines stops a session's machines, all at once, and gives back what
+// they had: their network and, jailed, their jails and users. Their disks
+// stay.
+func (m *labManager) stopMachines(s *labSession) {
+	var wg sync.WaitGroup
 	for name, vm := range s.vms {
-		vm.Stop()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			vm.Stop()
+		}()
 		delete(s.vms, name)
+	}
+	wg.Wait()
+	for name, dir := range s.jails {
+		os.RemoveAll(dir)
+		delete(s.jails, name)
+	}
+	for name, uid := range s.uids {
+		m.ids.give(uid)
+		delete(s.uids, name)
 	}
 	removeNet(s.net)
 	s.net = nil
+	if s.netns != "" {
+		removeNetNS(s.netns)
+		s.netns = ""
+	}
 }
 
-func (s *labSession) cleanup() {
-	s.stopMachines()
+func (m *labManager) cleanup(s *labSession) {
+	m.stopMachines(s)
 	os.RemoveAll(s.dir)
 	for _, d := range s.disks {
 		os.Remove(d)
@@ -477,10 +860,10 @@ func (m *labManager) startLocked(ctx context.Context, s *labSession, fresh bool)
 		s.busy = false
 		switch {
 		case s.gone:
-			s.cleanup()
+			m.cleanup(s)
 		case err != nil:
 			log.Printf("labs: %s: %v", s.spec.ID, err)
-			s.stopMachines()
+			m.stopMachines(s)
 			s.report = proto.LabReport{ID: s.spec.ID, Generation: s.spec.Generation, State: proto.LabFailed, Error: err.Error()}
 		default:
 			s.report = proto.LabReport{ID: s.spec.ID, Generation: s.spec.Generation, State: proto.LabReady}
@@ -499,17 +882,26 @@ func (m *labManager) stopLocked(s *labSession) {
 	spec := s.spec
 	go func() {
 		for _, machine := range spec.Machines {
-			if vm := vms[machine.Name]; vm != nil && machine.Shutdown != "" {
-				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-				execGuest(ctx, vm, labguest.Request{Script: machine.Shutdown, Timeout: 10})
-				cancel()
+			vm := vms[machine.Name]
+			if vm == nil {
+				continue
 			}
+			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+			if machine.Shutdown != "" {
+				execGuest(ctx, vm, labguest.Request{Script: machine.Shutdown, Timeout: 10})
+			}
+			// The machine stops at once, without shutting down: what the
+			// learner did last may still be only in its memory (ext4 writes
+			// it out within seconds), so it goes to the disk first, or a
+			// start after the stop would have lost it.
+			execGuest(ctx, vm, labguest.Request{Script: "sync", Timeout: 30})
+			cancel()
 		}
 		m.mu.Lock()
-		s.stopMachines()
+		m.stopMachines(s)
 		s.busy = false
 		if s.gone {
-			s.cleanup()
+			m.cleanup(s)
 		} else {
 			s.report = proto.LabReport{ID: s.spec.ID, Generation: s.spec.Generation, State: proto.LabStopped}
 		}
@@ -519,6 +911,24 @@ func (m *labManager) stopLocked(s *labSession) {
 }
 
 func vcpus(cpus float64) int { return int(min(2, max(1, math.Ceil(cpus)))) }
+
+// bootArgs is how a machine boots: a vm: true machine boots its image's
+// systemd, as Edorax's lab VM does (systemd, storage and Docker labs need
+// it); any other machine boots the guest agent as its init, as a container
+// starts without systemd. name, when given, names the machine on this boot
+// (a template's first boot, a lab with more machines).
+func bootArgs(machine proto.LabMachineSpec, name string) string {
+	if !machine.VM {
+		if name == "" {
+			return labBootArgs
+		}
+		return labBootArgs + " labs.hostname=" + name
+	}
+	if name == "" {
+		return labSystemdBootArgs
+	}
+	return labSystemdBootArgs + " systemd.hostname=" + name + " labs.hostname=" + name
+}
 
 // prepared is a machine as it is made: a vm: true machine with edorax-labvm
 // becomes the agent's VM image, with Docker's engine added.
@@ -538,13 +948,8 @@ func (m *labManager) prepared(machine proto.LabMachineSpec) proto.LabMachineSpec
 // template, or booted from its own disk after a stop.
 func (m *labManager) startOne(ctx context.Context, s *labSession, fresh bool) error {
 	machine := m.prepared(s.spec.Machines[0])
-	dir := filepath.Join(s.dir, machine.Name)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	link := filepath.Join(dir, microvm.DiskName)
+	dir, uid := m.claim(s, 0, machine.Name)
 	var vm *microvm.Machine
-	var err error
 	if fresh {
 		m.progress(s, "image", 5, "preparing the lab")
 		t, err := m.template(ctx, "snap", machine, func(step string, percent int, detail string) { m.progress(s, step, percent, detail) })
@@ -552,17 +957,32 @@ func (m *labManager) startOne(ctx context.Context, s *labSession, fresh bool) er
 			return err
 		}
 		m.progress(s, "boot", 90, "starting the machine")
-		if _, err := m.sessionDisk(s, machine.Name, filepath.Join(t.dir, microvm.DiskName), link); err != nil {
+		disk, err := m.sessionDisk(s, machine.Name, filepath.Join(t.dir, microvm.DiskName))
+		if err != nil {
 			return err
 		}
-		if vm, err = microvm.Restore(ctx, m.fc, dir, filepath.Join(t.dir, "vm.snap"), filepath.Join(t.dir, "vm.mem")); err != nil {
+		snap, mem := filepath.Join(t.dir, "vm.snap"), filepath.Join(t.dir, "vm.mem")
+		cfg, err := m.machineConfig(dir, uid, disk, snap, mem)
+		if err != nil {
+			return err
+		}
+		labelJail(&cfg, s, machine.Name)
+		cfg.MemMiB = machine.MemMB
+		if vm, err = microvm.Restore(ctx, cfg, inRoot(cfg, snap), inRoot(cfg, mem)); err != nil {
 			return err
 		}
 	} else {
 		m.progress(s, "boot", 50, "starting the machine again")
-		vm, err = microvm.Boot(ctx, microvm.Config{Firecracker: m.fc, Dir: dir, Kernel: m.kernel, BootArgs: labBootArgs,
-			VCPUs: vcpus(machine.CPUs), MemMiB: machine.MemMB, GuestCID: 3})
+		m.mu.Lock()
+		disk := s.disks[machine.Name]
+		m.mu.Unlock()
+		cfg, err := m.machineConfig(dir, uid, disk)
 		if err != nil {
+			return err
+		}
+		labelJail(&cfg, s, machine.Name)
+		cfg.BootArgs, cfg.VCPUs, cfg.MemMiB, cfg.GuestCID = bootArgs(machine, ""), vcpus(machine.CPUs), machine.MemMB, 3
+		if vm, err = microvm.Boot(ctx, cfg); err != nil {
 			return err
 		}
 	}
@@ -575,18 +995,29 @@ func (m *labManager) startOne(ctx context.Context, s *labSession, fresh bool) er
 		return err
 	}
 	if fresh {
-		// Copies of one snapshot share its identity: give this one its own.
-		execGuest(ctx, vm, labguest.Request{Script: labFreshID, Timeout: 5})
+		m.freshCopy(ctx, machine, vm)
 		return nil
 	}
 	return m.bootScripts(ctx, []proto.LabMachineSpec{machine}, map[string]*microvm.Machine{machine.Name: vm})
 }
 
+// labFreshID gives a copy of a snapshot a machine id of its own. Not in a
+// machine that runs systemd: its journal is kept under the machine id it
+// booted with, and journalctl shows only the current id's, so a new id
+// would hide every log line the lab's checks and the learner look for.
 const labFreshID = `tr -d - < /proc/sys/kernel/random/uuid > /etc/machine-id`
 
+// freshCopy readies a machine just restored from its lab's snapshot: copies
+// of one snapshot share its identity, so this one gets its own (labFreshID).
+func (m *labManager) freshCopy(ctx context.Context, machine proto.LabMachineSpec, vm *microvm.Machine) {
+	if !machine.VM {
+		execGuest(ctx, vm, labguest.Request{Script: labFreshID, Timeout: 5})
+	}
+}
+
 // sessionDisk makes a machine's disk for a session: a reflink copy of its
-// template's, linked into the machine's folder.
-func (m *labManager) sessionDisk(s *labSession, name, from, link string) (string, error) {
+// template's, in the store.
+func (m *labManager) sessionDisk(s *labSession, name, from string) (string, error) {
 	disk := filepath.Join(m.store.Dir, "sessions", s.spec.ID+"-"+name+".ext4")
 	os.Remove(disk)
 	if err := vpsdisk.Clone(from, disk); err != nil {
@@ -595,12 +1026,13 @@ func (m *labManager) sessionDisk(s *labSession, name, from, link string) (string
 	m.mu.Lock()
 	s.disks[name] = disk
 	m.mu.Unlock()
-	os.Remove(link)
-	return disk, os.Symlink(disk, link)
+	return disk, nil
 }
 
 func (m *labManager) track(s *labSession, name string, vm *microvm.Machine) {
-	os.WriteFile(filepath.Join(vm.Dir, "pid"), []byte(strconv.Itoa(vm.PID())), 0o600)
+	if pid := vm.PID(); pid > 0 { // a jailed machine's container is found by its labels instead (open)
+		os.WriteFile(filepath.Join(vm.Dir, "pid"), []byte(strconv.Itoa(pid)), 0o600)
+	}
 	m.mu.Lock()
 	s.vms[name] = vm
 	m.mu.Unlock()
@@ -618,28 +1050,39 @@ func (m *labManager) startMany(ctx context.Context, s *labSession, fresh bool) e
 	if fresh {
 		for i, machine := range machines {
 			m.progress(s, "image", 5+40*i/len(machines), "preparing "+machine.Name)
-			t, err := m.template(ctx, "disk", machine, func(step string, percent int, detail string) {
+			t, err := m.template(ctx, diskKind(machine), machine, func(step string, percent int, detail string) {
 				m.progress(s, step, 5+40*i/len(machines), machine.Name+": "+detail)
 			})
 			if err != nil {
 				return fmt.Errorf("%s: %w", machine.Name, err)
 			}
-			dir := filepath.Join(s.dir, machine.Name)
-			if err := os.MkdirAll(dir, 0o700); err != nil {
-				return err
-			}
-			if _, err := m.sessionDisk(s, machine.Name, filepath.Join(t.dir, microvm.DiskName), filepath.Join(dir, microvm.DiskName)); err != nil {
+			if _, err := m.sessionDisk(s, machine.Name, filepath.Join(t.dir, microvm.DiskName)); err != nil {
 				return err
 			}
 		}
 	}
 	m.progress(s, "boot", 50, "starting the machines")
 	names := labNetNames(s.spec.ID, len(machines))
-	m.mu.Lock()
-	s.net = names
-	m.mu.Unlock()
-	if err := makeNet(names); err != nil {
-		return err
+	dirs, uids := make([]string, len(machines)), make([]int, len(machines))
+	for i, machine := range machines {
+		dirs[i], uids[i] = m.claim(s, i, machine.Name)
+	}
+	ns := ""
+	if m.jailer != "" {
+		ns = labNetNS(s.spec.ID)
+		m.mu.Lock()
+		s.netns = ns
+		m.mu.Unlock()
+		if err := makeNetNS(ns, names, uids); err != nil {
+			return err
+		}
+	} else {
+		m.mu.Lock()
+		s.net = names
+		m.mu.Unlock()
+		if err := makeNet(names); err != nil {
+			return err
+		}
 	}
 	var hosts []string
 	for i, machine := range machines {
@@ -654,11 +1097,22 @@ func (m *labManager) startMany(ctx context.Context, s *labSession, fresh bool) e
 	for i, machine := range machines {
 		go func() {
 			ip := labNetPrefix + strconv.Itoa(i+2)
-			args := fmt.Sprintf("%s ip=%s:::255.255.255.0:%s:eth0:off labs.hostname=%s labs.hosts=%s",
-				labBootArgs, ip, machine.Name, machine.Name, strings.Join(hosts, ","))
-			vm, err := microvm.Boot(ctx, microvm.Config{Firecracker: m.fc, Dir: filepath.Join(s.dir, machine.Name), Kernel: m.kernel,
-				BootArgs: args, VCPUs: vcpus(machine.CPUs), MemMiB: machine.MemMB, GuestCID: 3,
-				TAP: names[i+1], MAC: fmt.Sprintf("02:cc:00:00:00:%02x", i+2)})
+			m.mu.Lock()
+			disk := s.disks[machine.Name]
+			m.mu.Unlock()
+			cfg, err := m.machineConfig(dirs[i], uids[i], disk)
+			var vm *microvm.Machine
+			if err == nil {
+				labelJail(&cfg, s, machine.Name)
+				cfg.BootArgs = fmt.Sprintf("%s ip=%s:::255.255.255.0:%s:eth0:off labs.hosts=%s",
+					bootArgs(machine, machine.Name), ip, machine.Name, strings.Join(hosts, ","))
+				cfg.VCPUs, cfg.MemMiB, cfg.GuestCID = vcpus(machine.CPUs), machine.MemMB, 3
+				cfg.TAP, cfg.MAC = names[i+1], fmt.Sprintf("02:cc:00:00:00:%02x", i+2)
+				if cfg.Jail != nil {
+					cfg.Jail.NetNS = "/run/netns/" + ns
+				}
+				vm, err = microvm.Boot(ctx, cfg)
+			}
 			if err == nil {
 				m.track(s, machine.Name, vm)
 				err = waitGuest(ctx, vm, labGuestWait)
@@ -692,7 +1146,7 @@ func (m *labManager) startMany(ctx context.Context, s *labSession, fresh bool) e
 		order = append(order, main)
 		for _, machine := range order {
 			vm := vms[machine.Name]
-			execGuest(ctx, vm, labguest.Request{Script: labFreshID, Timeout: 5})
+			m.freshCopy(ctx, machine, vm)
 			if err := m.vmStart(ctx, machine, vm); err != nil {
 				return err
 			}
@@ -726,8 +1180,45 @@ func (m *labManager) vmStart(ctx context.Context, machine proto.LabMachineSpec, 
 	if err != nil {
 		return err
 	}
-	if r.ExitCode != 0 {
+	switch {
+	case r.TimedOut:
+		return fmt.Errorf("%s: starting its systemd and Docker took more than %d s: %s", machine.Name, labVMStartSecs, lastLines(r.Output, 4))
+	case r.ExitCode != 0:
 		return fmt.Errorf("%s: %s", machine.Name, lastLines(r.Output, 4))
+	}
+	return nil
+}
+
+// prepareVMDisk boots a vm: true machine's new disk template once, so every
+// lab's template that starts from it starts with Docker's images loaded and
+// the image's first-boot work done: on a slow host loading the six images
+// takes minutes, and it is done once per disk, not once per lab.
+func (m *labManager) prepareVMDisk(machine proto.LabMachineSpec, t *labTemplate, disk string, progress func(string, int, string)) error {
+	cfg, err := m.buildConfig(t, disk)
+	if err != nil {
+		return err
+	}
+	defer m.releaseBuild(cfg, disk)
+	progress("image", 30, "starting the lab's VM once to load its container images")
+	ctx := context.Background()
+	cfg.BootArgs, cfg.VCPUs, cfg.MemMiB, cfg.GuestCID = bootArgs(machine, machine.Name), 2, max(1024, min(machine.MemMB, 2048)), 3
+	vm, err := microvm.Boot(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer vm.Stop()
+	if err := waitGuest(ctx, vm, labGuestWait); err != nil {
+		return err
+	}
+	if err := m.vmStart(ctx, machine, vm); err != nil {
+		return err
+	}
+	r, err := execGuest(ctx, vm, labguest.Request{Script: labVMPrepareDone, Timeout: 120})
+	if err != nil {
+		return err
+	}
+	if r.ExitCode != 0 {
+		return fmt.Errorf("finishing its first boot (exit %d): %s", r.ExitCode, lastLines(r.Output, 3))
 	}
 	return nil
 }
@@ -755,6 +1246,14 @@ func (m *labManager) bootScripts(ctx context.Context, machines []proto.LabMachin
 func (m *labManager) templateKey(kind string, machine proto.LabMachineSpec) string {
 	parts := map[string]any{"v": 2, "kind": kind, "tools": m.key, "arch": runtime.GOARCH, "image": machine.Image,
 		"packages": machine.Packages, "build": machine.Build, "vm": machine.VM}
+	if machine.VM {
+		parts["init"] = "systemd" // its disk has the guest agent's service, and it boots systemd
+	}
+	if kind != "disk" && machine.VM {
+		// It starts from the disk booted once to load Docker's images
+		// (a "vmdisk" template, prepareVMDisk).
+		parts["prepare"] = labVMStart + labVMPrepareDone
+	}
 	if kind == "snap" {
 		parts["setup"], parts["boot"], parts["name"] = machine.Setup, machine.Boot, machine.Name
 		parts["mem"], parts["vcpus"] = machine.MemMB, vcpus(machine.CPUs)
@@ -765,6 +1264,27 @@ func (m *labManager) templateKey(kind string, machine proto.LabMachineSpec) stri
 	b, _ := json.Marshal(parts)
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:12])
+}
+
+// baseKind is the template a template of kind starts from: a snapshot from
+// its machine's disk (a vm: true machine's, booted once: "vmdisk"), a vmdisk
+// from the disk; a disk from nothing ("").
+func baseKind(kind string, machine proto.LabMachineSpec) string {
+	switch {
+	case kind == "snap" && machine.VM:
+		return "vmdisk"
+	case kind == "snap" || kind == "vmdisk":
+		return "disk"
+	}
+	return ""
+}
+
+// diskKind is the template a machine of a lab with more machines boots from.
+func diskKind(machine proto.LabMachineSpec) string {
+	if machine.VM {
+		return "vmdisk"
+	}
+	return "disk"
 }
 
 // template returns a lab machine's template, made once: concurrent first
@@ -798,19 +1318,125 @@ func (m *labManager) template(ctx context.Context, kind string, machine proto.La
 	m.mu.Unlock()
 	select {
 	case <-t.done:
+		if t.err == nil {
+			// Used now: makeRoom removes the least recently used first, and
+			// never one used in the last labTemplateInUse.
+			now := time.Now()
+			os.Chtimes(filepath.Join(t.dir, "ready"), now, now)
+		}
 		return t, t.err
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
 }
 
+// labTemplateInUse is how long after its last use a template stays even past
+// the store's budget: a session that has just been given it copies its disk
+// and loads its snapshot in that time.
+const labTemplateInUse = 10 * time.Minute
+
+// labStoreReserveMB is the room makeRoom keeps free on the store's disk (a
+// variable for tests).
+var labStoreReserveMB = 3072
+
+// makeRoom keeps the lab store within its budget (storeMB) before a template
+// is made, and room free on its disk: the least recently used templates go
+// first, never one being made, used in the last labTemplateInUse, or named in
+// keep. A session restored from a template that goes keeps running: its disk
+// is its own copy, and the template's memory file stays readable until the
+// session ends.
+func (m *labManager) makeRoom(keep ...string) {
+	if m.storeMB <= 0 || m.store == nil {
+		return
+	}
+	dir := filepath.Join(m.store.Dir, "templates")
+	type candidate struct {
+		key  string
+		used time.Time
+	}
+	var old []candidate
+	entries, _ := os.ReadDir(dir)
+	m.mu.Lock()
+	for _, e := range entries {
+		key := e.Name()
+		if slices.Contains(keep, key) {
+			continue
+		}
+		if t := m.templates[key]; t != nil {
+			select {
+			case <-t.done:
+			default:
+				continue // being made
+			}
+		}
+		fi, ok := readyMark(filepath.Join(dir, key))
+		if !ok {
+			// Unfinished and not being made: a build that failed, or one an
+			// earlier run of the agent left (or a crash, with an empty mark).
+			// It goes first, once it is old enough not to be one just starting.
+			if di, err := os.Stat(filepath.Join(dir, key)); err == nil && time.Since(di.ModTime()) >= labTemplateInUse {
+				old = append(old, candidate{key, time.Time{}})
+			}
+			continue
+		}
+		if time.Since(fi.ModTime()) < labTemplateInUse {
+			continue // in use
+		}
+		old = append(old, candidate{key, fi.ModTime()})
+	}
+	m.mu.Unlock()
+	sort.Slice(old, func(i, j int) bool { return old[i].used.Before(old[j].used) })
+	for _, c := range old {
+		if m.storeUsedMB() <= m.storeMB && m.store.FreeMB() >= labStoreReserveMB {
+			return
+		}
+		m.mu.Lock()
+		delete(m.templates, c.key)
+		m.mu.Unlock()
+		os.RemoveAll(filepath.Join(dir, c.key))
+		if m.store.Image != "" {
+			// The image file only gets smaller on the machine's disk once
+			// the space its files freed is trimmed.
+			exec.Command("fstrim", m.store.Dir).Run()
+		}
+		log.Printf("labs: removed the template %s, last used %s, to keep the lab store under %d GB", c.key, c.used.Format(time.RFC3339), m.storeMB>>10)
+	}
+}
+
+// storeUsedMB is how much the lab store holds: its file system's use when it
+// is an image of its own, else the sizes of its files (where a copy shares
+// blocks with its template, both count, so this errs high).
+func (m *labManager) storeUsedMB() int {
+	if m.store.Image != "" {
+		var st syscall.Statfs_t
+		if syscall.Statfs(m.store.Dir, &st) == nil {
+			return int((st.Blocks - st.Bfree) * uint64(st.Bsize) >> 20)
+		}
+	}
+	used := 0
+	for _, d := range []string{"templates", "sessions"} {
+		filepath.WalkDir(filepath.Join(m.store.Dir, d), func(path string, e os.DirEntry, err error) error {
+			if err == nil && e.Type().IsRegular() {
+				used += vpsdisk.UsedMB(path)
+			}
+			return nil
+		})
+	}
+	return used
+}
+
 // build makes a template. A template from an earlier run of the agent is used
 // as it is.
 func (m *labManager) build(t *labTemplate, kind string, machine proto.LabMachineSpec, progress func(string, int, string)) error {
-	ready := filepath.Join(t.dir, "ready")
-	if _, err := os.Stat(ready); err == nil {
+	if _, ok := readyMark(t.dir); ok {
 		return nil
 	}
+	base := baseKind(kind, machine) // what it starts from ("" for a disk)
+	keep := []string{filepath.Base(t.dir)}
+	if base != "" {
+		keep = append(keep, m.templateKey(base, machine))
+	}
+	m.makeRoom(keep...)
 	os.RemoveAll(t.dir)
 	run, mnt := filepath.Join(t.dir, "run"), filepath.Join(t.dir, "mnt")
 	for _, d := range []string{run, mnt} {
@@ -826,25 +1452,36 @@ func (m *labManager) build(t *labTemplate, kind string, machine proto.LabMachine
 		}
 		os.RemoveAll(run)
 		os.RemoveAll(mnt)
-		return os.WriteFile(ready, []byte(machine.Image+"\n"), 0o600)
+		return markReady(t.dir, machine.Image)
 	}
 	// A snapshot template starts from its image's disk template, made once per
 	// image, packages and build script: another version of the same lab, or
-	// another lab on the same image, only runs its own setup.
+	// another lab on the same image, only runs its own setup. A vm: true
+	// machine's starts from that disk booted once (a "vmdisk" template).
 	ctx := context.Background()
-	dt, err := m.template(ctx, "disk", machine, progress)
+	dt, err := m.template(ctx, base, machine, progress)
 	if err != nil {
 		return err
 	}
 	if err := vpsdisk.Clone(filepath.Join(dt.dir, microvm.DiskName), disk); err != nil {
 		return err
 	}
-	if err := os.Symlink(disk, filepath.Join(run, microvm.DiskName)); err != nil {
+	if kind == "vmdisk" {
+		if err := m.prepareVMDisk(machine, t, disk, progress); err != nil {
+			return fmt.Errorf("the lab's VM disk: %w", err)
+		}
+		os.RemoveAll(run)
+		os.RemoveAll(mnt)
+		return markReady(t.dir, machine.Image)
+	}
+	cfg, err := m.buildConfig(t, disk)
+	if err != nil {
 		return err
 	}
+	defer m.releaseBuild(cfg, disk)
 	progress("boot", 50, "starting the lab's machine for the first time")
-	vm, err := microvm.Boot(ctx, microvm.Config{Firecracker: m.fc, Dir: run, Kernel: m.kernel,
-		BootArgs: labBootArgs + " labs.hostname=" + machine.Name, VCPUs: vcpus(machine.CPUs), MemMiB: machine.MemMB, GuestCID: 3})
+	cfg.BootArgs, cfg.VCPUs, cfg.MemMiB, cfg.GuestCID = bootArgs(machine, machine.Name), vcpus(machine.CPUs), machine.MemMB, 3
+	vm, err := microvm.Boot(ctx, cfg)
 	if err != nil {
 		return err
 	}
@@ -872,13 +1509,78 @@ func (m *labManager) build(t *labTemplate, kind string, machine proto.LabMachine
 	if err := vm.Pause(ctx); err != nil {
 		return err
 	}
-	if err := vm.Snapshot(ctx, filepath.Join(t.dir, "vm.snap"), filepath.Join(t.dir, "vm.mem")); err != nil {
+	// The snapshot is made in the machine's folder (jailed, all it can
+	// write), and moved into the template once the machine has stopped.
+	snap, mem := filepath.Join(cfg.Root(), "vm.snap"), filepath.Join(cfg.Root(), "vm.mem")
+	if err := vm.Snapshot(ctx, snap, mem); err != nil {
 		return err
 	}
 	vm.Stop()
+	for _, f := range []string{snap, mem} {
+		if err := m.adopt(f, filepath.Join(t.dir, filepath.Base(f))); err != nil {
+			return err
+		}
+	}
 	os.RemoveAll(run)
 	os.RemoveAll(mnt)
-	return os.WriteFile(ready, []byte(machine.Image+"\n"), 0o600)
+	return markReady(t.dir, machine.Image)
+}
+
+// readyMark is a template's ready mark, when it is whole. An empty mark is
+// what a crash leaves of one written without a sync (by agents before
+// markReady): its template is made again.
+func readyMark(dir string) (os.FileInfo, bool) {
+	fi, err := os.Stat(filepath.Join(dir, "ready"))
+	return fi, err == nil && fi.Size() > 0
+}
+
+// markReady marks a template ready once its files are on disk: the disk, the
+// snapshot and the memory file are synced first, and the mark is written
+// whole (a file of its own, synced, renamed, and the folder synced). After a
+// crash or a power cut, which volunteers' machines have, a template is then
+// either complete or made again, never half written behind its mark. On
+// 2026-12-08 a VM crash on a test laptop left a VM disk template marked
+// ready whose Docker no longer started, and another template's mark empty.
+func markReady(dir, image string) error {
+	for _, name := range []string{microvm.DiskName, "vm.snap", "vm.mem"} {
+		if err := syncPath(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("the template's %s: %w", name, err)
+		}
+	}
+	tmp := filepath.Join(dir, ".ready")
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(image + "\n")
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp, filepath.Join(dir, "ready"))
+	}
+	if err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	// The folder too, so the rename is on disk (Linux; others may not sync folders).
+	if err := syncPath(dir); err != nil && runtime.GOOS == "linux" {
+		return err
+	}
+	return nil
+}
+
+// syncPath flushes a file or a folder to disk.
+func syncPath(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return f.Sync()
 }
 
 // rootfs makes a template's disk: from an OCI image through Podman (its
@@ -913,7 +1615,7 @@ func (m *labManager) rootfs(machine proto.LabMachineSpec, disk, mnt, key string)
 			return err
 		}
 	}
-	err := installGuest(mnt, m.guest, machine.Name)
+	err := installGuest(mnt, m.guest, machine.Name, machine.VM)
 	if err == nil && machine.VM {
 		err = m.preload(mnt)
 	}
@@ -935,8 +1637,13 @@ func (m *labManager) preload(mnt string) error {
 	}
 	for i, image := range m.vm.Images {
 		image = qualified(image)
-		if out, err := exec.Command(m.podman, "pull", "-q", image).CombinedOutput(); err != nil {
-			return fmt.Errorf("pulling %s: %s", image, lastLines(string(out), 2))
+		// An image this machine has already is used as it is, as a bake's
+		// result is (bakedImage): podman pull would ask the registry again,
+		// and download the tag again whenever it has moved.
+		if exec.Command(m.podman, "image", "exists", image).Run() != nil {
+			if out, err := exec.Command(m.podman, "pull", "-q", image).CombinedOutput(); err != nil {
+				return fmt.Errorf("pulling %s: %s", image, lastLines(string(out), 2))
+			}
 		}
 		tar := filepath.Join(dir, strconv.Itoa(i)+".tar")
 		if out, err := exec.Command(m.podman, "save", "--format", "docker-archive", "-o", tar, image).CombinedOutput(); err != nil {
@@ -989,7 +1696,17 @@ func qualified(image string) string {
 	}
 }
 
+// bakedImage is the local image a bake keeps its result in: named by the
+// image and the script, not by the agent's tools, so a new guest agent or
+// kernel makes new templates from it without downloading anything again.
+func bakedImage(image, script string) string {
+	sum := sha256.Sum256([]byte(runtime.GOARCH + "\n" + image + "\n" + script))
+	return "localhost/cc-labs-bake:" + hex.EncodeToString(sum[:12])
+}
+
 // bake fills mnt with the image's files after its packages and build script.
+// The first bake of an image and script keeps its result (bakedImage); later
+// ones start from that, with no network.
 func (m *labManager) bake(machine proto.LabMachineSpec, mnt, name string) error {
 	machine.Image = qualified(machine.Image)
 	podman := func(args ...string) (string, error) {
@@ -999,8 +1716,18 @@ func (m *labManager) bake(machine proto.LabMachineSpec, mnt, name string) error 
 	podman("rm", "-f", name)
 	defer podman("rm", "-f", name)
 	if script := installScript(machine.Packages) + machine.Build; strings.TrimSpace(script) != "" {
-		if out, err := podman("run", "--name", name, "--network", "host", "--entrypoint", "bash", machine.Image, "-c", script); err != nil {
-			return fmt.Errorf("packages and build: %s", lastLines(out, 3))
+		baked := bakedImage(machine.Image, script)
+		if _, err := podman("image", "exists", baked); err == nil {
+			if out, err := podman("create", "--name", name, baked, "/bin/true"); err != nil { // never run: only exported
+				return fmt.Errorf("%s", lastLines(out, 3))
+			}
+		} else {
+			if out, err := podman("run", "--name", name, "--network", "host", "--entrypoint", "bash", machine.Image, "-c", script); err != nil {
+				return fmt.Errorf("packages and build: %s", lastLines(out, 3))
+			}
+			if out, err := podman("commit", "-q", name, baked); err != nil {
+				log.Printf("labs: keeping the bake of %s: %s", machine.Image, lastLines(out, 2)) // the next bake downloads again
+			}
 		}
 	} else if out, err := podman("create", "--name", name, machine.Image); err != nil {
 		return fmt.Errorf("%s", lastLines(out, 3))
@@ -1029,7 +1756,7 @@ func (m *labManager) bake(machine proto.LabMachineSpec, mnt, name string) error 
 
 // installGuest puts the guest agent in a mounted lab disk, names the machine,
 // and makes the folders its init mounts on.
-func installGuest(root, guest, name string) error {
+func installGuest(root, guest, name string, systemd bool) error {
 	b, err := os.ReadFile(guest)
 	if err != nil {
 		return err
@@ -1049,7 +1776,93 @@ func installGuest(root, guest, name string) error {
 		return err
 	}
 	hosts := "127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n127.0.1.1 " + name + "\n"
-	return os.WriteFile(filepath.Join(root, "etc/hosts"), []byte(hosts), 0o644)
+	if err := os.WriteFile(filepath.Join(root, "etc/hosts"), []byte(hosts), 0o644); err != nil {
+		return err
+	}
+	if systemd {
+		return installSystemd(root)
+	}
+	return nil
+}
+
+// labSystemdLinks are what a machine that boots systemd gets in
+// /etc/systemd/system: the guest agent's service enabled, the multi-user
+// target, and units masked that a lab VM has no use for: the wait for a
+// network it doesn't have (Edorax's lab VM masks it too), a login prompt on a
+// console nobody reads, and the first-boot questions nobody would answer.
+var labSystemdLinks = map[string]string{
+	"sysinit.target.wants/" + labguest.UnitName: "/etc/systemd/system/" + labguest.UnitName,
+	"default.target":                       "/lib/systemd/system/multi-user.target",
+	"systemd-networkd-wait-online.service": "/dev/null",
+	"serial-getty@ttyS0.service":           "/dev/null",
+	"systemd-firstboot.service":            "/dev/null",
+}
+
+// installSystemd makes a lab disk boot as a lab server under its own systemd
+// (a vm: true machine): the guest agent as its service, and what a cloud
+// image has and a container image doesn't, which Edorax's labs rely on: an
+// /etc/fstab line for the root disk, and Docker's logs kept small.
+func installSystemd(root string) error {
+	if !fileIn(root, "usr/lib/systemd/systemd") && !fileIn(root, "lib/systemd/systemd") {
+		return errors.New("a vm: true machine boots systemd, and its image has none: add systemd to -labs-vm-packages")
+	}
+	etc := filepath.Join(root, "etc/systemd/system")
+	if err := os.MkdirAll(filepath.Join(etc, "sysinit.target.wants"), 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(etc, labguest.UnitName), []byte(labguest.SystemdUnit), 0o644); err != nil {
+		return err
+	}
+	for link, target := range labSystemdLinks {
+		p := filepath.Join(etc, link)
+		os.Remove(p)
+		if err := os.Symlink(target, p); err != nil {
+			return err
+		}
+	}
+	if fi, err := os.Stat(filepath.Join(root, "etc/docker")); err == nil && fi.IsDir() {
+		daemon := filepath.Join(root, "etc/docker/daemon.json")
+		if _, err := os.Stat(daemon); err != nil {
+			os.WriteFile(daemon, []byte(`{"log-driver":"json-file","log-opts":{"max-size":"10m","max-file":"2"}}`+"\n"), 0o644)
+		}
+	}
+	return ensureRootFstab(filepath.Join(root, "etc/fstab"))
+}
+
+// fileIn says whether rel is a file in the tree at root, following only
+// symbolic links that stay inside it (an image's /lib may be one to usr/lib).
+func fileIn(root, rel string) bool {
+	p, err := filepath.EvalSymlinks(filepath.Join(root, rel))
+	if err != nil {
+		return false
+	}
+	r, err := filepath.EvalSymlinks(root)
+	if err != nil || !strings.HasPrefix(p, r+string(filepath.Separator)) {
+		return false
+	}
+	fi, err := os.Stat(p)
+	return err == nil && fi.Mode().IsRegular()
+}
+
+// ensureRootFstab adds a line for the root disk to an fstab that has none: a
+// cloud image has one, a container image doesn't, and Edorax's storage labs
+// check that the learner kept it.
+func ensureRootFstab(path string) error {
+	b, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		f := strings.Fields(line)
+		if len(f) >= 2 && !strings.HasPrefix(f[0], "#") && f[1] == "/" {
+			return nil
+		}
+	}
+	s := string(b)
+	if s != "" && !strings.HasSuffix(s, "\n") {
+		s += "\n"
+	}
+	return os.WriteFile(path, []byte(s+"/dev/vda / ext4 defaults 0 1\n"), 0o644)
 }
 
 // waitGuest waits for the guest agent to answer a ping.
@@ -1058,7 +1871,7 @@ func waitGuest(ctx context.Context, vm *microvm.Machine, limit time.Duration) er
 	for time.Now().Before(deadline) {
 		select {
 		case <-vm.Done():
-			return fmt.Errorf("the machine stopped while starting; see %s", filepath.Join(vm.Dir, microvm.ConsoleLog))
+			return fmt.Errorf("the machine stopped while starting; see %s", vm.Console)
 		case <-ctx.Done():
 			return ctx.Err()
 		default:
@@ -1133,7 +1946,7 @@ func (m *labManager) evict(id, why string) bool {
 	if s == nil || s.busy || s.report.State != proto.LabReady {
 		return false
 	}
-	s.stopMachines()
+	m.stopMachines(s)
 	s.report = proto.LabReport{ID: s.spec.ID, Generation: s.spec.Generation, State: proto.LabFailed, Error: why}
 	return true
 }
@@ -1146,7 +1959,7 @@ func (m *labManager) stopAll() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, s := range m.sessions {
-		s.stopMachines()
+		m.stopMachines(s)
 	}
 }
 

@@ -21,7 +21,7 @@ import (
 
 // labBundle is the files of a lab tools bundle (scripts/labs-tools.sh), each
 // with the mode it gets.
-var labBundle = map[string]os.FileMode{"firecracker": 0o755, "vmlinux": 0o644, "labguest": 0o755, "SHA256SUMS": 0o644, "VERSIONS": 0o644}
+var labBundle = map[string]os.FileMode{"firecracker": 0o755, "jailer": 0o755, "vmlinux": 0o644, "labguest": 0o755, "SHA256SUMS": 0o644, "VERSIONS": 0o644}
 
 // labTools downloads this CPU's lab tools from the platform and unpacks them
 // into the agent's state folder (labs-tools/, internal/agent/labs.go).
@@ -59,7 +59,7 @@ func labTools(server string) {
 }
 
 // unpackLabTools checks a bundle against its SHA256SUMS and puts it in dir
-// whole, in place of what was there. It takes nothing but the bundle's five
+// whole, in place of what was there. It takes nothing but the bundle's six
 // files.
 func unpackLabTools(bundle, dir string) error {
 	f, err := os.Open(bundle)
@@ -102,7 +102,7 @@ func unpackLabTools(bundle, dir string) error {
 			sums[f[1]] = f[0]
 		}
 	}
-	for _, name := range []string{"firecracker", "vmlinux", "labguest"} {
+	for _, name := range []string{"firecracker", "jailer", "vmlinux", "labguest"} {
 		sum := sha256.Sum256(got[name])
 		if sums[name] != hex.EncodeToString(sum[:]) {
 			return fmt.Errorf("%s doesn't match its SHA-256", name)

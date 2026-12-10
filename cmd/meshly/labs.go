@@ -1,6 +1,6 @@
 package main
 
-// Lab tools (AIDocs D97): with them a server can run Edorax's lab machines
+// Lab tools: with them a server can run Edorax's lab machines
 // once its owner says so (meshly labs on). join installs them when the server
 // has KVM and the platform has them for its CPU; the agent finds them in its
 // state folder.

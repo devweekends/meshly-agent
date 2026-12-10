@@ -1,5 +1,5 @@
 #!/bin/bash
-# Packs the lab tools a machine needs to run Edorax's labs (AIDocs D97): the
+# Packs the lab tools a machine needs to run Edorax's labs: the
 # Firecracker binary and its jailer, the lab kernel and the guest agent, with
 # their SHA256SUMS and VERSIONS, as labs-linux-ARCH.tar.gz. The installers unpack
 # it into the agent's state folder (labs-tools/), where the agent finds it:

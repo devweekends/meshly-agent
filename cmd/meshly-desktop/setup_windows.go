@@ -3,13 +3,11 @@
 package main
 
 import (
-	"bytes"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 	"unicode/utf16"
@@ -69,13 +67,6 @@ func keepAwake() {
 	}
 }
 
-var setup struct {
-	mu   sync.Mutex
-	busy bool
-}
-
-func setupLogPath() string { return filepath.Join(filepath.Dir(userConfigPath()), "setup.log") }
-
 func wsl(args ...string) *exec.Cmd {
 	cmd := exec.Command("wsl.exe", args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNoWindow}
@@ -123,44 +114,6 @@ func toWSLPath(p string) string {
 		return "/mnt/" + strings.ToLower(p[:1]) + strings.ReplaceAll(p[2:], `\`, "/")
 	}
 	return strings.ReplaceAll(p, `\`, "/")
-}
-
-func agentRunning() bool {
-	c := http.Client{Timeout: 1500 * time.Millisecond}
-	resp, err := c.Get(currentConfig().AgentAPI + "/local/status")
-	if err != nil {
-		return false
-	}
-	resp.Body.Close()
-	return resp.StatusCode == 200
-}
-
-func fileExists(p string) bool {
-	_, err := os.Stat(p)
-	return err == nil
-}
-
-func tail(path string, n int) string {
-	b, _ := os.ReadFile(path)
-	if len(b) > n {
-		b = b[len(b)-n:]
-	}
-	return string(b)
-}
-
-func runLogged(cmd *exec.Cmd) error {
-	f, err := os.OpenFile(setupLogPath(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	var buf bytes.Buffer
-	cmd.Stdout, cmd.Stderr = f, &buf
-	err = cmd.Run()
-	if buf.Len() > 0 {
-		f.Write(buf.Bytes())
-	}
-	return err
 }
 
 func setupRoutes(mux *http.ServeMux) {
@@ -257,20 +210,4 @@ func afterAddressChange(c Config) string {
 		return "Saved, but the agent could not be restarted with the new addresses; see This laptop."
 	}
 	return "Saved. The agent on this laptop now uses the new addresses."
-}
-
-func startSetup() bool {
-	setup.mu.Lock()
-	defer setup.mu.Unlock()
-	if setup.busy {
-		return false
-	}
-	setup.busy = true
-	return true
-}
-
-func endSetup() {
-	setup.mu.Lock()
-	setup.busy = false
-	setup.mu.Unlock()
 }

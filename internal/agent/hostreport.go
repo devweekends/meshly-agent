@@ -112,8 +112,12 @@ func (h *HostReporter) MaxOffer() (cpuMilli, memMB int) {
 }
 
 // osName is what the control plane shows for this machine: windows-wsl inside
-// WSL, mac, or linux.
+// WSL, mac in the Mac's Linux VM (its desktop app's start script says so in
+// MESHLY_HOST_OS), or linux.
 func osName() string {
+	if os.Getenv("MESHLY_HOST_OS") == "mac" {
+		return "mac"
+	}
 	switch {
 	case runtime.GOOS == "darwin":
 		return "mac"

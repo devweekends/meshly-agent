@@ -1,15 +1,18 @@
 // meshly-desktop is Meshly's provider app: people who share a laptop use it. It
-// shows a native window (WebView2 on Windows) with three views:
+// shows a native window (WebView2 on Windows; on a Mac, a tab in the default
+// browser) with three views:
 //
-//   - This laptop: set it up once (the agent runs inside WSL), share it, set
-//     limits, pause, and watch live graphs of the whole laptop and Meshly's part.
+//   - This laptop: set it up once (the agent runs inside WSL on Windows, and in
+//     a Linux VM made with Lima on a Mac), share it, set limits, pause, and
+//     watch live graphs of the whole laptop and Meshly's part.
 //   - Earnings: credits earned, time in the pool, how much apps ran here.
 //   - Settings: the account, and Meshly's server addresses.
 //
 // The app is only a front end: the agent enforces every limit, so closing the
 // app changes nothing about what the laptop shares. On Windows it also keeps
 // Ubuntu running while the agent runs, and that outlives the window too
-// (keepAwake in setup_windows.go). Consumers use the web app.
+// (keepAwake in setup_windows.go); on a Mac, Lima keeps the VM running.
+// Consumers use the web app.
 package main
 
 import (
@@ -45,6 +48,9 @@ var appKey = func() string {
 const appCookie = "meshly_app"
 
 func main() {
+	if handOff() { // a Mac: Meshly serves in the background (window_darwin.go)
+		return
+	}
 	loadConfig()
 	go deviceLoop()
 
@@ -70,7 +76,7 @@ func main() {
 	api.HandleFunc("GET /api/device", handleDeviceHistory)
 	api.HandleFunc("GET /api/config", handleGetConfig)
 	api.HandleFunc("POST /api/config", handleSaveConfig)
-	setupRoutes(api) // This-laptop setup: install and start the agent (Windows + WSL)
+	setupRoutes(api) // This-laptop setup: install and start the agent (Windows: WSL; Mac: a Lima VM)
 	mux.Handle("/api/", ownWindowOnly(host, api))
 
 	go http.Serve(l, mux)

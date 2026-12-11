@@ -79,3 +79,27 @@ func diskDir(mnt, path string) (string, error) {
 	}
 	return filepath.Join(mnt, filepath.FromSlash(strings.Trim(path, "/"))), nil
 }
+
+// diskMtab makes /etc/mtab in the disk a link to the list of mounts, as every
+// Linux system has it, unless the disk has one already (incident 2026-12-11).
+// The runtime makes it when an image has none (ubuntu:24.04 hasn't), but from
+// the machine's side: through the idmapped mount of a VPS with user ids of its
+// own, the machine's root is nobody, and making it fails with "value too large
+// for defined data type". Made here, it belongs to the disk's root, like the
+// image's files. A disk without a folder /etc of its own (none, or a symlink)
+// is left alone.
+func diskMtab(mnt string) error {
+	const how = unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS | unix.RESOLVE_NO_XDEV
+	etc, err := inDisk(mnt, "etc", unix.O_PATH|unix.O_DIRECTORY, how)
+	switch {
+	case errors.Is(err, unix.ENOENT), errors.Is(err, unix.ELOOP), errors.Is(err, unix.ENOTDIR):
+		return nil
+	case err != nil:
+		return fmt.Errorf("/etc in its disk: %w", err)
+	}
+	defer unix.Close(etc)
+	if err := unix.Symlinkat("../proc/self/mounts", etc, "mtab"); err != nil && !errors.Is(err, unix.EEXIST) {
+		return fmt.Errorf("making /etc/mtab in its disk: %w", err)
+	}
+	return nil
+}

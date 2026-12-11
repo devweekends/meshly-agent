@@ -39,9 +39,14 @@ case "$1" in
   run)
     if [ -f "$D/prepTouch" ]; then f=$(cat "$D/prepTouch"); mkdir -p "$(dirname "$f")" && touch "$f"; fi ;;
   create)
+    echo "$*" > "$D/lastCreate"
     if [ -f "$D/failCreate" ]; then
       w=$(head -1 "$D/failCreate"); msg=$(tail -1 "$D/failCreate")
       case "$*" in *"$w"*) echo "$msg"; exit 125 ;; esac
+    fi ;;
+  start)
+    if [ -f "$D/failStartUserns" ] && grep -q -- --userns "$D/lastCreate" 2>/dev/null; then
+      cat "$D/failStartUserns"; exit 125
     fi ;;
   exec)
     shift
@@ -93,6 +98,12 @@ func (f *fakeRT) has(machine string, boxes map[string]string) {
 
 func (f *fakeRT) failCreate(word, msg string) {
 	os.WriteFile(filepath.Join(f.dir, "failCreate"), []byte(word+"\n"+msg+"\n"), 0o644)
+}
+
+// failStartUserns fails `start` with msg while the last container made had a
+// user namespace, as Podman does when it can't give the disk to one.
+func (f *fakeRT) failStartUserns(msg string) {
+	os.WriteFile(filepath.Join(f.dir, "failStartUserns"), []byte(msg+"\n"), 0o644)
 }
 
 // settle waits for the VPS manager's background steps to finish.

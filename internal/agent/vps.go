@@ -283,6 +283,11 @@ func (m *vpsManager) ensureStore() *vpsdisk.Store {
 		m.storeErr = err.Error()
 		return nil
 	}
+	// The machine's root only: the folder above lets others pass (prepDisk),
+	// and an XFS store's own root is made 0755.
+	if err := os.Chmod(st.Dir, 0o700); err != nil {
+		log.Printf("vps: making the VPS store private: %v", err)
+	}
 	m.store, m.storeErr, m.useNBD, m.storeCheck = st, "", useNBD, time.Now()
 	if m.notify != nil {
 		go m.notify() // the next host report says this machine can keep VPSs
@@ -544,7 +549,7 @@ func (m *vpsManager) reconcile(specs []proto.VPSSpec, remove []string, fresh, pa
 		case !running:
 			m.restarted[s.ID] = s.Restart
 			s := s
-			m.do(s.ID, "starting", func() error { return m.start(s) })
+			m.do(s.ID, "starting", func() error { return m.startMade(s) })
 		case asked:
 			m.restarted[s.ID] = s.Restart
 			s := s
@@ -699,6 +704,7 @@ func (m *vpsManager) create(s proto.VPSSpec) error {
 	if err := m.openDisk(s, d); err != nil {
 		return err
 	}
+	m.prepDisk(s.Name, d) // for user ids of its own (incident 2026-12-11)
 	// systemd as its first program when its disk has it and this machine can
 	// (decision 0035); Meshly's own init otherwise.
 	mode, systemd, note := m.bootMode(d)
@@ -773,12 +779,21 @@ func (m *vpsManager) create(s proto.VPSSpec) error {
 		}
 		out, err := m.run(full...)
 		if err == nil {
-			break
+			m.mu.Lock()
+			m.sized[s.ID] = sizeKey(s) // made with its size (decision 0038)
+			m.mu.Unlock()
+			// The runtime takes a user namespace at create and may refuse it
+			// only at start (incident 2026-12-11): made again without one.
+			err = m.start(s)
+			if err == nil || !userns || !usernsRefused(err.Error(), d.mnt) {
+				return err
+			}
+			out = err.Error()
 		}
 		low := strings.ToLower(out)
 		m.mu.Lock()
 		switch {
-		case userns && usernsRefused(out):
+		case userns && usernsRefused(out, d.mnt):
 			m.noUserns = true
 			log.Printf("vps: no user namespaces for containers here (%s): VPSs run without one", lastLines(out, 1))
 		case init && (strings.Contains(low, "catatonit") || strings.Contains(low, "init binary") || strings.Contains(low, "--init")):
@@ -791,10 +806,7 @@ func (m *vpsManager) create(s proto.VPSSpec) error {
 		m.mu.Unlock()
 		m.run("rm", "-f", name) // in case the refused try left one behind; it was made here, just now
 	}
-	m.mu.Lock()
-	m.sized[s.ID] = sizeKey(s) // made with its size (decision 0038)
-	m.mu.Unlock()
-	return m.start(s)
+	return errors.New("the runtime refused its container, with and without the options it can do without")
 }
 
 // makeDisk makes a VPS's disk: restored from its newest copy when the control
@@ -904,12 +916,14 @@ func (m *vpsManager) network(id string) string {
 }
 
 // start starts a VPS's container, its disk opened first (a reboot of the
-// machine unmounts it).
+// machine unmounts it), and readied for user ids of its own: a container an
+// older agent made on an unready disk starts now (incident 2026-12-11).
 func (m *vpsManager) start(s proto.VPSSpec) error {
 	if d, ok := m.disk(s.ID); ok && exists(d.img) {
 		if err := m.openDisk(s, d); err != nil {
 			return err
 		}
+		m.prepDisk(s.Name, d)
 	}
 	name := vpsContainer(s.ID)
 	mode := proto.BootBasic
@@ -932,6 +946,24 @@ func (m *vpsManager) start(s proto.VPSSpec) error {
 	m.mu.Unlock()
 	go m.afterStart(s, mode)
 	return nil
+}
+
+// startMade starts VPS s's container, made earlier and stopped. One whose
+// user namespace the runtime refuses (incident 2026-12-11) is made again
+// without one, as create does: else its VPS would stay Failed, refused again
+// at every try. Its files are on its disk; the container holds none.
+func (m *vpsManager) startMade(s proto.VPSSpec) error {
+	err := m.start(s)
+	d, _ := m.disk(s.ID)
+	if err == nil || isDocker(m.bin) || !usernsRefused(err.Error(), d.mnt) {
+		return err
+	}
+	m.mu.Lock()
+	m.noUserns = true
+	m.mu.Unlock()
+	log.Printf("vps: no user namespaces for containers here (%s): VPSs run without one", lastLines(err.Error(), 1))
+	m.run("rm", "-f", vpsContainer(s.ID))
+	return m.create(s)
 }
 
 // stop gives the VPS vpsStopWait to finish, then stops it; its files stay. A

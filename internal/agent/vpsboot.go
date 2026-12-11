@@ -252,15 +252,70 @@ func (m *vpsManager) setNote(id, note string) {
 	m.mu.Unlock()
 }
 
-// usernsRefused says the runtime refused a container a user namespace of its own.
-func usernsRefused(out string) bool {
+// usernsRefused says the runtime refused a container a user namespace of its
+// own. root is the disk's mount point: the runtime opens it as the container's
+// root, so a "permission denied" about it is the user namespace's too.
+// "Value too large for defined data type" (EOVERFLOW) means a file the runtime
+// made there could belong to no one in it (incident 2026-12-11). prepDisk
+// prevents both; this keeps a machine where something else still stands in
+// the way from failing its VPSs: they run without user ids of their own.
+func usernsRefused(out, root string) bool {
 	low := strings.ToLower(out)
-	for _, w := range []string{"userns", "subuid", "subgid", "user namespace", "newuidmap", "idmap"} {
+	for _, w := range []string{"userns", "subuid", "subgid", "user namespace", "newuidmap", "idmap",
+		"value too large for defined data type"} {
 		if strings.Contains(low, w) {
 			return true
 		}
 	}
-	return false
+	return root != "" && strings.Contains(low, "permission denied") && strings.Contains(out, root)
+}
+
+// prepDisk readies VPS disk d, mounted, for a container with user ids of its
+// own (incident 2026-12-11), before the runtime makes or starts one on it.
+// Neither step stops the VPS when it fails: the runtime then refuses the user
+// namespace, and the VPS runs without one (usernsRefused).
+//
+//   - The disk gets /etc/mtab (diskMtab).
+//   - Every folder on the way to its mount point lets others pass (0711, as
+//     Podman's own storage): the runtime opens the disk as the container's
+//     root, an unprivileged user on the machine.
+//   - So what the agent keeps in its own folder stays private, the VPSs'
+//     folder (metadata, host keys) is made 0700, as the store of disk images
+//     is (ensureStore). The runtime reads what it bind-mounts as the machine's
+//     root, so these needn't be passable.
+func (m *vpsManager) prepDisk(name string, d vpsDisk) {
+	if err := diskMtab(d.mnt); err != nil {
+		log.Printf("vps: %s: %v", name, err)
+	}
+	if err := passable(m.stateDir, filepath.Dir(d.mnt)); err != nil {
+		log.Printf("vps: %s: letting its container reach its disk: %v", name, err)
+	}
+	err := os.MkdirAll(m.dir, 0o700)
+	if err == nil {
+		err = os.Chmod(m.dir, 0o700)
+	}
+	if err != nil {
+		log.Printf("vps: %s: making the VPSs' folder private: %v", name, err)
+	}
+}
+
+// passable lets others pass through each folder (adds 0011), making it if missing.
+func passable(dirs ...string) error {
+	for _, dir := range dirs {
+		if err := os.MkdirAll(dir, 0o711); err != nil {
+			return err
+		}
+		st, err := os.Stat(dir)
+		if err != nil {
+			return err
+		}
+		if mode := st.Mode().Perm(); mode&0o011 != 0o011 {
+			if err := os.Chmod(dir, mode|0o011); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // installSystemdInto puts systemd into VPS s's disk d, which is mounted and
@@ -268,6 +323,7 @@ func usernsRefused(out string) bool {
 // container on its own network.
 func (m *vpsManager) installSystemdInto(s proto.VPSSpec, d vpsDisk) error {
 	name := "fyp-vpsprep-" + s.ID
+	m.prepDisk(s.Name, d)
 	for try := 0; try < 2; try++ {
 		m.run("rm", "-f", name) // a try an agent restart cut short
 		m.mu.Lock()
@@ -292,10 +348,11 @@ func (m *vpsManager) installSystemdInto(s proto.VPSSpec, d vpsDisk) error {
 		case timedOut:
 			m.run("rm", "-f", name)
 			return errors.New("it took longer than 10 minutes")
-		case err != nil && userns && usernsRefused(string(out)):
+		case err != nil && userns && usernsRefused(string(out), d.mnt):
 			m.mu.Lock()
 			m.noUserns = true
 			m.mu.Unlock()
+			log.Printf("vps: no user namespaces for containers here (%s): VPSs run without one", lastLines(strings.TrimSpace(string(out)), 1))
 			continue
 		case err != nil:
 			return fmt.Errorf("%s", lastLines(strings.TrimSpace(string(out)), 2))

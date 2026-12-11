@@ -26,13 +26,18 @@ if [ -n "$HOLD" ]; then
   fi
   echo "Another program ($HOLDER) is using $LOCAL, the address Meshly's window uses to reach its agent, so the agent was not started."
   if [ "$HOLDER" = ccloud-agent ] || [ "$HOLDER" = meshly-agent ]; then
-    echo "It is a server agent, installed with 'meshly join' (or 'ccloud join', its old name). Turn it off by running this in PowerShell, then try again in Meshly:"
-    echo "  wsl -d ${WSL_DISTRO_NAME:-Ubuntu} -u root -- systemctl disable --now $HOLDER"
+    echo "It is a server agent, installed with 'meshly join' (or 'ccloud join', its old name). Turn it off, then try again in Meshly:"
+    if grep -qi microsoft /proc/version 2>/dev/null; then
+      echo "  in PowerShell: wsl -d ${WSL_DISTRO_NAME:-Ubuntu} -u root -- systemctl disable --now $HOLDER"
+    else
+      echo "  in Terminal: limactl shell meshly sudo systemctl disable --now $HOLDER"
+    fi
   fi
   exit 1
 fi
 NAME=${NAME:-$(hostname)}
-setsid /opt/meshly/agent -cp "$CP" -piko-url "$PIKO" -key "$KEY" -name "$NAME" \
+# MESHLY_HOST_OS: in the Mac's VM the agent says it is a Mac (older agents ignore it).
+MESHLY_HOST_OS=${HOST_OS:-} setsid /opt/meshly/agent -cp "$CP" -piko-url "$PIKO" -key "$KEY" -name "$NAME" \
   -cpu "${CPU:-2000}" -mem "${MEM:-2048}" -state-dir /var/lib/meshly-agent -local "$LOCAL" \
   >> /var/log/meshly-agent.log 2>&1 < /dev/null &
 PID=$!

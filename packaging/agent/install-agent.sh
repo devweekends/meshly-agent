@@ -1,14 +1,28 @@
 #!/bin/bash
-# Installs the Meshly agent inside WSL Ubuntu (run as root). The Meshly app runs
-# this for you from "This laptop" -> "Share this laptop", with a one-time key
-# from Meshly's server. Running it again joins afresh (after the laptop was
-# removed, or the server was reset).
-# Usage: install-agent.sh COORDINATOR_URL PIKO_UPSTREAM_URL ENROLLMENT_KEY
+# Installs the Meshly agent inside WSL Ubuntu on Windows, or in Meshly's Lima VM
+# on a Mac (run as root). The Meshly app runs this for you from "This laptop" ->
+# "Share this laptop", with a one-time key from Meshly's server. Running it
+# again joins afresh (after the laptop was removed, or the server was reset).
+# Usage: [NAME=...] [HOST_OS=mac] install-agent.sh COORDINATOR_URL PIKO_UPSTREAM_URL ENROLLMENT_KEY
+#   NAME     the machine's name in the dashboard (default: this Linux's hostname)
+#   HOST_OS  mac when this Linux is the Mac's VM: the dashboard shows it
 set -euo pipefail
 CP=$1
 PIKO=$2
 KEY=$3
 HERE=$(cd "$(dirname "$0")" && pwd)
+case $(uname -m) in x86_64) ARCH=amd64 ;; aarch64) ARCH=arm64 ;; *) ARCH=$(uname -m) ;; esac
+
+# Meshly.zip brings the agent along. The Mac's app carries only these scripts:
+# the agent, and the lab tools when the server has them for this CPU, come from
+# Meshly's server.
+if [ ! -f "$HERE/meshly-agent" ]; then
+  echo "Downloading the agent ($ARCH) from $CP..."
+  curl -fsSL --retry 3 -o "$HERE/meshly-agent" "$CP/download/agent-linux-$ARCH" ||
+    { rm -f "$HERE/meshly-agent"; echo "Could not download the agent for $ARCH from $CP."; exit 1; }
+  curl -fsSL --retry 3 -o "$HERE/labs-linux-$ARCH.tar.gz" "$CP/download/labs-linux-$ARCH.tar.gz" 2>/dev/null ||
+    rm -f "$HERE/labs-linux-$ARCH.tar.gz"
+fi
 
 echo "[1/4] Installing Podman, the container runtime (first time only, takes a minute)..."
 if ! command -v podman >/dev/null; then
@@ -59,8 +73,7 @@ rm -f /opt/meshly/piko # tunnels now open inside the agent (Piko's Go library)
 # when this package has them: with them the owner may share the laptop with
 # Edorax's labs from the app. The agent finds them in its state folder. Only
 # the bundle's six files are taken, and only if they match its SHA256SUMS.
-case $(uname -m) in x86_64) LABS=amd64 ;; aarch64) LABS=arm64 ;; *) LABS=$(uname -m) ;; esac
-LABS="$HERE/labs-linux-$LABS.tar.gz"
+LABS="$HERE/labs-linux-$ARCH.tar.gz"
 if [ -f "$LABS" ]; then
   T=$(mktemp -d "$STATE/labs-tools.new.XXXXXX")
   if tar -xzmf "$LABS" -C "$T" --no-same-owner firecracker jailer vmlinux labguest SHA256SUMS VERSIONS 2>/dev/null &&
@@ -71,7 +84,7 @@ if [ -f "$LABS" ]; then
     [ ! -d "$STATE/labs-tools" ] || mv "$STATE/labs-tools" "$STATE/labs-tools.old"
     mv "$T" "$STATE/labs-tools"
     rm -rf "$STATE/labs-tools.old"
-    [ -e /dev/kvm ] || echo "    Note: WSL has no /dev/kvm here, so this laptop can't run Edorax's labs (sharing apps is fine)."
+    [ -e /dev/kvm ] || echo "    Note: this laptop's Linux has no /dev/kvm, so it can't run Edorax's labs (sharing apps is fine)."
   else
     rm -rf "$T"
     echo "warning: the lab tools in this package don't check out: this laptop can't run Edorax's labs"
@@ -86,6 +99,8 @@ CP=$CP
 PIKO=$PIKO
 KEY=$KEY
 EOF
+[ -z "${NAME:-}" ] || printf 'NAME=%q\n' "$NAME" >> /opt/meshly/agent.env
+[ -z "${HOST_OS:-}" ] || printf 'HOST_OS=%q\n' "$HOST_OS" >> /opt/meshly/agent.env
 
 echo "[4/4] Starting the agent..."
 bash /opt/meshly/start-agent.sh

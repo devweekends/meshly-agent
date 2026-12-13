@@ -276,6 +276,7 @@ details pre{margin:0 24px 20px;padding:12px;max-height:260px;overflow:auto;borde
         <label id="name-row" hidden>Your name<input id="a-name" autocomplete="name"></label>
         <label>Email<input id="a-email" type="email" autocomplete="email"></label>
         <label>Password<input id="a-pass" type="password" autocomplete="current-password"></label>
+        <button class="linkbtn small" type="button" id="a-forgot">Forgot password?</button>
         <p class="small muted" id="cloud-row" hidden>Laptops share into the community cloud. An organization's admin and server maintainers add its servers with the ccloud CLI and their own server keys.</p>
         <div class="err" id="auth-err" role="alert"></div>
         <button class="btn primary lg block" type="submit" id="auth-btn">Log in</button>
@@ -462,7 +463,7 @@ let account = null, signup = false;
 function setTab(isSignup) {
   signup = isSignup;
   $("tab-login").setAttribute("aria-selected", !isSignup); $("tab-signup").setAttribute("aria-selected", isSignup);
-  $("name-row").hidden = !isSignup; $("cloud-row").hidden = !isSignup; $("a-pass").autocomplete = isSignup ? "new-password" : "current-password";
+  $("name-row").hidden = !isSignup; $("cloud-row").hidden = !isSignup; $("a-forgot").hidden = isSignup; $("a-pass").autocomplete = isSignup ? "new-password" : "current-password";
   $("auth-btn").textContent = isSignup ? "Create account" : "Log in"; $("auth-title").textContent = isSignup ? "Create your account" : "Log in"; $("auth-err").textContent = "";
 }
 $("tab-login").onclick = () => setTab(false);
@@ -495,6 +496,11 @@ async function showAuth() {
   account = null; $("shell").hidden = true; $("auth").hidden = false;
   try { const a = await api("/api/account"); $("auth-server").textContent = a.coordinator.replace(/^https?:\/\//, ""); } catch (e) {}
 }
+// Forgot password: the server's page opens in the person's own browser (decision 0043).
+$("a-forgot").onclick = async () => {
+  try { await api("/api/forgot", {method: "POST", body: JSON.stringify({email: $("a-email").value.trim()})}); }
+  catch (e) { $("auth-err").textContent = e.message; }
+};
 $("logout").onclick = async () => { await api("/api/logout", {method: "POST", body: "{}"}).catch(() => {}); showAuth(); };
 
 // ---------- This laptop

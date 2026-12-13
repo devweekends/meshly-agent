@@ -71,6 +71,7 @@ func main() {
 	api.HandleFunc("POST /api/login", handleSignIn("/api/v1/auth/login"))
 	api.HandleFunc("POST /api/signup", handleSignIn("/api/v1/auth/signup"))
 	api.HandleFunc("POST /api/logout", handleLogout)
+	api.HandleFunc("POST /api/forgot", handleForgot) // forgot.go
 	api.Handle("/api/cp/", proxy(func(c Config) (string, string) { return c.Coordinator, "" }, "/api/cp", true))
 	api.Handle("/api/local/", proxy(func(c Config) (string, string) { return c.AgentAPI, "/local" }, "/api/local", false))
 	api.HandleFunc("GET /api/device", handleDeviceHistory)

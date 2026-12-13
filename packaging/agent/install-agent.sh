@@ -32,6 +32,15 @@ if ! command -v nft >/dev/null; then
   { apt-get install -y -qq nftables >/dev/null 2>&1 || { apt-get update -qq && apt-get install -y -qq nftables >/dev/null; }; } \
     || echo "warning: nftables could not be installed: VPSs here aren't kept off the home network"
 fi
+# WireGuard's tools make VPSs' tunnels to Meshly's gateways: their private
+# network, a fixed outgoing address, a public address of their own (decision
+# 0043). Without them the laptop still hosts VPSs, only off that network.
+if ! command -v wg >/dev/null; then
+  export DEBIAN_FRONTEND=noninteractive
+  { apt-get install -y -qq --no-install-recommends wireguard-tools >/dev/null 2>&1 \
+      || { apt-get update -qq && apt-get install -y -qq --no-install-recommends wireguard-tools >/dev/null; }; } \
+    || echo "warning: wireguard-tools could not be installed: VPSs here can't join Meshly's private network"
+fi
 for f in /etc/subuid /etc/subgid; do
   if ! grep -q '^containers:' "$f" 2>/dev/null; then
     [ -s "$f" ] && [ -n "$(tail -c1 "$f")" ] && echo >> "$f"

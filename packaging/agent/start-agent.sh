@@ -32,6 +32,16 @@ if [ -n "$HOLD" ]; then
   exit 1
 fi
 NAME=${NAME:-$(hostname)}
+# WireGuard's tools make VPSs' tunnels to Meshly's gateways (decision 0043). A
+# laptop set up before them gets them here, in the background: the agent
+# notices them within minutes, with no restart. Nothing of it reaches this
+# script's output (the window waits for that to close).
+if ! command -v wg >/dev/null && command -v apt-get >/dev/null; then
+  setsid bash -c 'export DEBIAN_FRONTEND=noninteractive
+    apt-get install -y -qq --no-install-recommends wireguard-tools \
+      || { apt-get update -qq && apt-get install -y -qq --no-install-recommends wireguard-tools; }' \
+    >/dev/null 2>&1 < /dev/null &
+fi
 setsid /opt/meshly/agent -cp "$CP" -piko-url "$PIKO" -key "$KEY" -name "$NAME" \
   -cpu "${CPU:-2000}" -mem "${MEM:-2048}" -state-dir /var/lib/meshly-agent -local "$LOCAL" \
   >> /var/log/meshly-agent.log 2>&1 < /dev/null &

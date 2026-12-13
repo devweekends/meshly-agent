@@ -53,8 +53,12 @@ func guardTable(machine string) string {
 
 // guardRules is the whole table for these bridges. resolvers are the private
 // name servers the machine itself uses: a VPS network without Podman's
-// resolver is given the machine's, which DNS alone may reach.
-func guardRules(table string, bridges []string, resolvers []string) string {
+// resolver is given the machine's, which DNS alone may reach. egress are the
+// bridges of VPSs whose traffic goes through a gateway (decision 0043):
+// nothing they send goes past the machine but DNS (their traffic leaves in
+// their tunnels, which the machine itself sends), so without its tunnel such
+// a VPS has no internet, never the home's.
+func guardRules(table string, bridges, egress, resolvers []string) string {
 	var b strings.Builder
 	// add then delete: the table goes whether or not it was there, and the
 	// new one takes its place in the same transaction.
@@ -68,11 +72,21 @@ func guardRules(table string, bridges []string, resolvers []string) string {
 		fmt.Fprintf(&b, "\t\telements = { %s }\n", strings.Join(q, ", "))
 	}
 	b.WriteString("\t}\n")
+	b.WriteString("\tset egress {\n\t\ttype ifname\n")
+	if len(egress) > 0 {
+		q := make([]string, len(egress))
+		for i, br := range egress {
+			q[i] = `"` + br + `"`
+		}
+		fmt.Fprintf(&b, "\t\telements = { %s }\n", strings.Join(q, ", "))
+	}
+	b.WriteString("\t}\n")
 	b.WriteString("\tchain out {\n\t\ttype filter hook forward priority -10; policy accept;\n")
 	b.WriteString("\t\tiifname @vps tcp dport 25 drop\n")
 	if len(resolvers) > 0 {
 		fmt.Fprintf(&b, "\t\tiifname @vps ip daddr { %s } meta l4proto { tcp, udp } th dport 53 accept\n", strings.Join(resolvers, ", "))
 	}
+	b.WriteString("\t\tiifname @egress drop\n")
 	fmt.Fprintf(&b, "\t\tiifname @vps ip daddr { %s } drop\n", guardPrivate4)
 	fmt.Fprintf(&b, "\t\tiifname @vps ip6 daddr { %s } drop\n", guardPrivate6)
 	b.WriteString("\t}\n")
@@ -113,21 +127,27 @@ func (m *vpsManager) guard(ids []string) string {
 	if isDocker(m.bin) {
 		return "" // builders host no VPSs
 	}
-	var bridges []string
+	var bridges, egress []string
 	for _, id := range ids {
 		if br := m.bridge(id); br != "" {
 			bridges = append(bridges, br)
+			m.mu.Lock()
+			if m.egress[id] {
+				egress = append(egress, br)
+			}
+			m.mu.Unlock()
 		}
 	}
 	sort.Strings(bridges)
-	key := strings.Join(bridges, ",")
+	sort.Strings(egress)
+	key := strings.Join(bridges, ",") + "|" + strings.Join(egress, ",")
 	m.mu.Lock()
 	same := m.guardKey == key && m.guardErr == "" && time.Since(m.guardAt) < guardEvery
 	m.mu.Unlock()
 	if same {
 		return ""
 	}
-	rules := guardRules(guardTable(m.machine), bridges, privateResolvers("/etc/resolv.conf"))
+	rules := guardRules(guardTable(m.machine), bridges, egress, privateResolvers("/etc/resolv.conf"))
 	cmd := exec.Command(m.nft, "-f", "-")
 	cmd.Stdin = strings.NewReader(rules)
 	out, err := cmd.CombinedOutput()

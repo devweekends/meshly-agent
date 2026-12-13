@@ -315,13 +315,15 @@ func readPassword() string {
 
 // vpsTools gets a server ready for VPSs, installing what is missing:
 // xfsprogs, for the store that clones their disks (decision 0021); nftables,
-// for the guardrails that keep them off the network around the server; and a
-// range of user ids for their own user namespaces, where root inside is
+// for the guardrails that keep them off the network around the server;
+// wireguard-tools, for their tunnels to Meshly's gateways (decision 0043);
+// and a range of user ids for their own user namespaces, where root inside is
 // nobody on the server. Without them the server still joins and runs apps.
 func vpsTools() {
 	for _, p := range []struct{ bin, pkg, without string }{
 		{"mkfs.xfs", "xfsprogs", "this server can't host VPSs (apps are fine)"},
 		{"nft", "nftables", "VPSs here aren't kept off the network around this server"},
+		{"wg", "wireguard-tools", "VPSs here can't join Meshly's private network"},
 	} {
 		if has(p.bin) {
 			continue

@@ -35,10 +35,19 @@ type vpsPID struct {
 	ns  string // the namespace's link, net:[inode]
 }
 
+// ownNetns is the agent's own network namespace's link, read from the thread
+// asking, never the process: a thread that went into a VPS's namespace
+// (dialInNetns) stays there, and when that thread was the main one,
+// /proc/self names the VPS's namespace from then on.
+func ownNetns() string {
+	link, _ := os.Readlink("/proc/thread-self/ns/net")
+	return link
+}
+
 // netns is the network namespace of VPS id's running container, as a path.
 // It is never the agent's own: a VPS port must never reach the machine's.
 func (m *vpsManager) netns(id string) (string, error) {
-	own, _ := os.Readlink("/proc/self/ns/net")
+	own := ownNetns()
 	m.mu.Lock()
 	c, ok := m.pids[id]
 	m.mu.Unlock()

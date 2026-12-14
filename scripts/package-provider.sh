@@ -13,6 +13,7 @@
 #                                    install.sh makes it Meshly.app; it runs the agent in a
 #                                    Lima VM, which downloads agent-linux-arm64 at setup
 #   dist/download/agent-linux-arm64  the agent for ARM Linux: the Mac's VM
+#   dist/download/meshly-gateway-*   Meshly's gateway, for Meshly's own servers (decision 0044)
 #   dist/download/labs-linux-amd64.tar.gz  the x86-64 lab tools (Firecracker, the
 #                                    lab kernel, the guest agent), also in Meshly.zip's
 #                                    agent folder, for Linux servers with KVM and
@@ -47,6 +48,11 @@ GOOS=linux GOARCH=amd64 go build -ldflags "-s -w" -o dist/download/ccloud-linux-
 GOOS=darwin GOARCH=arm64 go build -ldflags "-s -w" -o dist/download/ccloud-macos-arm64 ./cmd/meshly
 GOOS=darwin GOARCH=amd64 go build -ldflags "-s -w" -o dist/download/ccloud-macos-amd64 ./cmd/meshly
 GOOS=windows GOARCH=amd64 go build -ldflags "-s -w" -o dist/download/ccloud-windows-amd64.exe ./cmd/meshly
+# Meshly's gateway (decision 0044), for the servers Meshly rents near its
+# providers: install-gateway.sh fetches it. Named meshly-gateway-ARCH, a name
+# the live server's meshly-deploy already accepts.
+GOOS=linux GOARCH=amd64 go build -ldflags "-s -w" -o dist/download/meshly-gateway-amd64 ./cmd/gateway
+GOOS=linux GOARCH=arm64 go build -ldflags "-s -w" -o dist/download/meshly-gateway-arm64 ./cmd/gateway
 for f in packaging/agent/*.sh; do sed 's/\r$//' "$f" > "$OUT/agent/$(basename "$f")"; done
 if [ -n "${LABS_KERNEL:-}" ]; then
   bash scripts/labs-tools.sh amd64 "$LABS_KERNEL" dist/download/labs-linux-amd64.tar.gz ${LABS_FIRECRACKER:+"$LABS_FIRECRACKER"}

@@ -146,6 +146,18 @@ type vpsManager struct {
 	// pids are running VPSs' first programs, to reach their ports
 	// (vpsports.go).
 	pids map[string]vpsPID
+	// Tunnels to Meshly's gateways (decision 0044, vpsnet.go): nets, each
+	// VPS's as last made; egress, the VPSs whose traffic goes through one
+	// (their networks fail closed, vpsguard.go); netCanOK and netCanWhy,
+	// whether this machine can make tunnels, asked at netCanAt by netProbe;
+	// netCmd runs ip, wg and nsenter (tests put stand-ins in both).
+	nets      map[string]netState
+	egress    map[string]bool
+	netCanOK  bool
+	netCanWhy string
+	netCanAt  time.Time
+	netProbe  func() (bool, string)
+	netCmd    func(stdin, name string, args ...string) (string, error)
 	// setup is how each VPS's setup script goes, as last read inside it
 	// (vpsinside.go); sized, the CPU and memory last given to each one's
 	// container (sizeKey).
@@ -173,7 +185,7 @@ type vpsManager struct {
 }
 
 func newVPSManager(bin, machine, stateDir string, storeGB int, notify func()) *vpsManager {
-	return &vpsManager{bin: bin, machine: machine, dir: filepath.Join(stateDir, "vps"), stateDir: stateDir, storeGB: storeGB, notify: notify,
+	m := &vpsManager{bin: bin, machine: machine, dir: filepath.Join(stateDir, "vps"), stateDir: stateDir, storeGB: storeGB, notify: notify,
 		have: map[string]vpsBox{}, busy: map[string]string{}, errs: map[string]string{}, failedAt: map[string]time.Time{},
 		failPower: map[string]string{}, restarted: map[string]int64{}, signers: map[string]ssh.Signer{},
 		copied: map[string]time.Time{}, copyErr: map[string]string{}, servers: map[string]*diskServer{}, drained: map[string]drainMark{},
@@ -181,7 +193,10 @@ func newVPSManager(bin, machine, stateDir string, storeGB int, notify func()) *v
 		systemdHost: !isDocker(bin) && cgroup2(), prepSystemd: true, bootSteps: true,
 		systemdAsked: map[string]int64{}, startupDone: map[string]string{}, failedUnits: map[string][]string{}, notes: map[string]string{},
 		nft: "nft", bridges: map[string]string{}, pids: map[string]vpsPID{}, setup: map[string]setupInfo{}, sized: map[string]string{},
-		copyNowDone: map[string]int64{}, grown: map[string]int{}, growDisks: true}
+		copyNowDone: map[string]int64{}, grown: map[string]int{}, growDisks: true,
+		nets: map[string]netState{}, egress: map[string]bool{}, netCmd: execNet}
+	m.netProbe = m.probeNet
+	return m
 }
 
 // guardIDs are the VPSs whose networks the guardrails cover: those listed to
@@ -399,6 +414,16 @@ func (m *vpsManager) reconcile(specs []proto.VPSSpec, remove []string, fresh, pa
 	}
 	m.sweepIfDue()
 	have, err := m.list()
+	// A VPS whose traffic goes through a gateway (decision 0044) fails closed:
+	// its network gets no further than this machine but through its tunnel.
+	m.mu.Lock()
+	m.egress = map[string]bool{}
+	for _, s := range specs {
+		if s.Net != nil && s.Net.Egress {
+			m.egress[s.ID] = true
+		}
+	}
+	m.mu.Unlock()
 	// The guardrails cover every VPS network here (vpsguard.go): written again
 	// when the networks change, and now and then anyway.
 	if err == nil && (len(specs) > 0 || len(have) > 0) {
@@ -554,6 +579,11 @@ func (m *vpsManager) reconcile(specs []proto.VPSSpec, remove []string, fresh, pa
 			m.restarted[s.ID] = s.Restart
 			s := s
 			m.do(s.ID, "restarting", func() error { return m.restart(s) })
+		case m.netWanted(s, box):
+			// Its tunnel to its gateway (decision 0044): made, looked at, or
+			// taken down. One that fails doesn't fail the VPS (vpsnet.go).
+			s := s
+			m.do(s.ID, "connecting its network", func() error { m.connectNet(s); return nil })
 		case m.sized[s.ID] != sizeKey(s):
 			// It runs, with a new size (decision 0038), or one not applied since
 			// this agent started: changed in place.
@@ -944,6 +974,9 @@ func (m *vpsManager) start(s proto.VPSSpec) error {
 	m.mu.Lock()
 	delete(m.failedUnits, s.ID) // what failed in its last boot says nothing about this one
 	m.mu.Unlock()
+	if s.Net != nil {
+		m.connectNet(s) // its tunnel at once, in its new namespace (decision 0044)
+	}
 	go m.afterStart(s, mode)
 	return nil
 }
@@ -1100,6 +1133,7 @@ func (m *vpsManager) reports(specs []proto.VPSSpec, remove []string) []proto.VPS
 		r.FailedUnits, r.Note = m.failedUnits[s.ID], m.notes[s.ID]
 		r.Setup, r.SetupExit = m.setup[s.ID].state, m.setup[s.ID].exit // decision 0037
 		r.Listening = listen[s.ID]                                     // decision 0036
+		m.netReport(s, &r)                                             // decision 0044
 		if sg := m.signers[s.ID]; sg != nil {
 			r.HostKey = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sg.PublicKey())))
 		} else if sg, err := m.loadSigner(s.ID); err == nil {

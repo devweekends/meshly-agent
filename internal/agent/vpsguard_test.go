@@ -12,7 +12,7 @@ import (
 // destination dropped on the way out, nothing of the machine but DNS; and
 // nftables takes it (checked without applying, where nft can).
 func TestGuardRules(t *testing.T) {
-	rules := guardRules(guardTable("m-1"), []string{"podman1", "podman3"}, []string{"10.255.255.254"})
+	rules := guardRules(guardTable("m-1"), []string{"podman1", "podman3"}, []string{"podman3"}, []string{"10.255.255.254"})
 	for _, want := range []string{
 		"add table inet meshly_vps_m_1\ndelete table inet meshly_vps_m_1\ntable inet meshly_vps_m_1 {",
 		`elements = { "podman1", "podman3" }`,
@@ -23,6 +23,10 @@ func TestGuardRules(t *testing.T) {
 		"iifname @vps ip6 daddr { ::1/128, fc00::/7, fe80::/10, ff00::/8 } drop",
 		"type filter hook input priority -10; policy accept;",
 		"iifname @vps meta l4proto { tcp, udp } th dport 53 accept\n\t\tiifname @vps drop",
+		// A VPS whose traffic goes through a gateway (decision 0044): its
+		// network fails closed, DNS to the machine's resolvers aside.
+		"set egress {\n\t\ttype ifname\n\t\telements = { \"podman3\" }",
+		"th dport 53 accept\n\t\tiifname @egress drop",
 	} {
 		if !strings.Contains(rules, want) {
 			t.Fatalf("no %q in\n%s", want, rules)
@@ -34,7 +38,7 @@ func TestGuardRules(t *testing.T) {
 	if guardTable("m-x.y/z") != "meshly_vps_m_x_y_z" || len(guardTable(strings.Repeat("a", 100))) != 64 {
 		t.Fatalf("table names: %q", guardTable("m-x.y/z"))
 	}
-	empty := guardRules("meshly_vps_t", nil, nil)
+	empty := guardRules("meshly_vps_t", nil, nil, nil)
 	if strings.Contains(empty, "elements") || strings.Contains(empty, "dport 53 accept\n\t\tiifname @vps ip daddr {") {
 		t.Fatalf("no bridges, no resolvers:\n%s", empty)
 	}

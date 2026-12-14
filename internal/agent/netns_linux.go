@@ -15,7 +15,8 @@ import (
 // nsPath: a VPS's own, where a program that listens on localhost only answers
 // too. A socket belongs to the namespace it was made in, so the thread that
 // makes it switches namespace first. That thread stays locked, and Go ends a
-// locked thread with its goroutine: no other goroutine ever runs in the VPS's
+// locked thread with its goroutine (the main thread it parks for good
+// instead, see ownNetns): no other goroutine ever runs in the VPS's
 // namespace.
 func dialInNetns(nsPath, addr string, timeout time.Duration) (net.Conn, error) {
 	ns, err := os.Open(nsPath)

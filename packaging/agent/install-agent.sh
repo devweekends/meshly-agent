@@ -20,8 +20,10 @@ if [ ! -f "$HERE/meshly-agent" ]; then
   echo "Downloading the agent ($ARCH) from $CP..."
   curl -fsSL --retry 3 -o "$HERE/meshly-agent" "$CP/download/agent-linux-$ARCH" ||
     { rm -f "$HERE/meshly-agent"; echo "Could not download the agent for $ARCH from $CP."; exit 1; }
-  curl -fsSL --retry 3 -o "$HERE/labs-linux-$ARCH.tar.gz" "$CP/download/labs-linux-$ARCH.tar.gz" 2>/dev/null ||
+  curl -fsSL --retry 3 -o "$HERE/labs-linux-$ARCH.tar.gz" "$CP/download/labs-linux-$ARCH.tar.gz" 2>/dev/null || {
     rm -f "$HERE/labs-linux-$ARCH.tar.gz"
+    echo "    Note: Meshly's server has no lab tools for $ARCH yet: this machine can't run Edorax's labs (sharing apps is fine)."
+  }
 fi
 
 echo "[1/4] Installing Podman, the container runtime (first time only, takes a minute)..."
@@ -84,7 +86,13 @@ if [ -f "$LABS" ]; then
     [ ! -d "$STATE/labs-tools" ] || mv "$STATE/labs-tools" "$STATE/labs-tools.old"
     mv "$T" "$STATE/labs-tools"
     rm -rf "$STATE/labs-tools.old"
-    [ -e /dev/kvm ] || echo "    Note: this laptop's Linux has no /dev/kvm, so it can't run Edorax's labs (sharing apps is fine)."
+    if [ ! -e /dev/kvm ]; then
+      if [ "${HOST_OS:-}" = mac ]; then
+        echo "    Note: this Mac's VM has no /dev/kvm, so it can't run Edorax's labs (sharing apps is fine; labs need an Apple M3 chip or later, macOS 15 or later and Lima 1.0 or later)."
+      else
+        echo "    Note: this laptop's Linux has no /dev/kvm, so it can't run Edorax's labs (sharing apps is fine)."
+      fi
+    fi
   else
     rm -rf "$T"
     echo "warning: the lab tools in this package don't check out: this laptop can't run Edorax's labs"

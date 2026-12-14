@@ -294,6 +294,181 @@ func TestLabMakeRoom(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "templates", "another")); err != nil {
 		t.Fatal("no budget, nothing goes")
 	}
+
+	// The owner's disk (a Mac's, under its VM): within the store's budget,
+	// templates still go while it has less than labHostReserveMB free, and
+	// what they held counts as freed at once.
+	hostReserve := labHostReserveMB
+	labHostReserveMB = 5
+	defer func() { labHostReserveMB = hostReserve }()
+	os.RemoveAll(filepath.Join(dir, "templates"))
+	m.storeMB = 1000
+	make2MB("a", 3*time.Hour, true)
+	make2MB("b", 2*time.Hour, true)
+	make2MB("c", time.Hour, true)
+	m.hostFreeMB = func() int { return 1 }
+	if free := m.makeRoom(); free < 5 || free > 6 {
+		t.Fatalf("two 2 MB templates bring 1 MB free past 5 MB: reckoned %d", free)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "templates", "a")); err == nil {
+		t.Fatal("the least recently used template goes for the owner's disk")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "templates", "c")); err != nil {
+		t.Fatal("once the owner's disk has room, nothing more goes")
+	}
+	m.hostFreeMB = func() int { return -1 }
+	if free := m.makeRoom(); free != -1 {
+		t.Fatalf("an owner's disk nothing measures stays unmeasured: %d", free)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "templates", "c")); err != nil {
+		t.Fatal("an unmeasured owner's disk removes nothing")
+	}
+}
+
+// A template is not made while the owner's disk has less free than labs
+// leave it, and the error says so.
+func TestLabBuildLeavesTheOwnersDisk(t *testing.T) {
+	m := &labManager{templates: map[string]*labTemplate{}, hostFreeMB: func() int { return 4096 }}
+	tpl := &labTemplate{dir: filepath.Join(t.TempDir(), "templates", "k")}
+	err := m.build(tpl, "disk", proto.LabMachineSpec{Name: "m", Image: "docker.io/library/ubuntu:24.04"}, func(string, int, string) {})
+	if err == nil || !strings.Contains(err.Error(), "has 4.0 GB free, and labs leave 10 GB free for its owner") {
+		t.Fatalf("a full owner's disk stops the build: %v", err)
+	}
+	if _, err := os.Stat(tpl.dir); err == nil {
+		t.Fatal("nothing is made for it")
+	}
+}
+
+// Short of room on the owner's disk, the machine tells the control plane it
+// takes no new session (hostInfo), until there is room again. Not measured:
+// nothing to say.
+func TestLabDiskWait(t *testing.T) {
+	var none *labManager
+	if w := none.diskWait(); w != "" {
+		t.Fatalf("no lab manager: %q", w)
+	}
+	m := &labManager{}
+	if w := m.diskWait(); w != "" {
+		t.Fatalf("no app to measure: %q", w)
+	}
+	free := 4096
+	m.hostFreeMB = func() int { return free }
+	if w := m.diskWait(); !strings.Contains(w, "has 4.0 GB free, and labs leave 10 GB free for its owner: no new lab session comes here") {
+		t.Fatalf("4 GB free: %q", w)
+	}
+	for _, free = range []int{-1, 10240, 40960} {
+		if w := m.diskWait(); w != "" {
+			t.Fatalf("%d MB free: %q", free, w)
+		}
+	}
+}
+
+// fakeLabPodman stands in for podman in a bake: it records every call in
+// calls, has the images listed in images (one a line), pulls by adding to
+// them (or fails with the text in pullFail), says every image is built for
+// the platform in platform, and exports the folder root as a tar.
+const fakeLabPodman = `#!/bin/sh
+D=$(dirname "$0")
+echo "$*" >> "$D/calls"
+case "$1" in
+  image)
+    case "$2" in
+      exists) grep -qxF "$3" "$D/images" 2>/dev/null ;;
+      inspect) cat "$D/platform" ;;
+    esac ;;
+  pull)
+    if [ -f "$D/pullFail" ]; then cat "$D/pullFail"; exit 125; fi
+    echo "$3" >> "$D/images" ;;
+  commit) echo "$4" >> "$D/images" ;;
+  export) tar -c -f - -C "$D/root" . ;;
+esac
+`
+
+// A lab's disk is baked only from an image built for this machine's CPU: a
+// missing image is pulled first, and nothing is made or run from an image for
+// another CPU, nor from a kept bake of one.
+func TestLabBakeChecksTheCPU(t *testing.T) {
+	want, other := "linux/"+runtime.GOARCH, "linux/amd64"
+	if runtime.GOARCH == "amd64" {
+		other = "linux/arm64"
+	}
+	spelled := map[string]string{"amd64": "linux/x86_64", "arm64": "linux/aarch64"}[runtime.GOARCH]
+	const image = "docker.io/library/ubuntu:24.04"
+	baked := bakedImage(image, installScript([]string{"cron"}))
+	for _, c := range []struct {
+		name, platform, pullFail, err string
+		images, packages, calls, not  []string
+	}{
+		{name: "here, for this CPU", platform: want, images: []string{image},
+			calls: []string{"image inspect", "create --name bake " + image, "export bake"}, not: []string{"pull"}},
+		{name: "missing, so pulled first", platform: want,
+			calls: []string{"pull -q " + image, "image inspect", "create --name bake " + image}},
+		{name: "for another CPU", platform: other, images: []string{image},
+			err: image + " is built for " + other + ", not for this machine's CPU (" + want + ")", not: []string{"create", "run", "export"}},
+		{name: "for another CPU, with packages", platform: other, images: []string{image}, packages: []string{"cron"},
+			err: image + " is built for " + other, not: []string{"run", "export"}},
+		{name: "a kept bake, for this CPU", platform: want, images: []string{baked}, packages: []string{"cron"},
+			calls: []string{"create --name bake " + baked + " /bin/true", "export bake"}, not: []string{"pull", "run"}},
+		{name: "a kept bake, for another CPU", platform: other, images: []string{baked}, packages: []string{"cron"},
+			err: image + " is built for " + other, not: []string{"pull", "create", "run"}},
+		{name: "no build for this CPU", pullFail: `Error: choosing an image from manifest list docker://` + image + `: no image found in image index for architecture "arm64", variant "v8", OS "linux"`,
+			err: image + " has no build for this machine's CPU (" + want + ")", not: []string{"create", "run"}},
+		{name: "after a warning, spelled another way", platform: "WARN[0000] a warning\n" + spelled, images: []string{image},
+			calls: []string{"create --name bake " + image}},
+		{name: "not said: let through", platform: "/", images: []string{image},
+			calls: []string{"create --name bake " + image}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir, mnt := t.TempDir(), t.TempDir()
+			os.WriteFile(filepath.Join(dir, "podman"), []byte(fakeLabPodman), 0o755)
+			os.WriteFile(filepath.Join(dir, "platform"), []byte(c.platform+"\n"), 0o644)
+			if len(c.images) > 0 {
+				os.WriteFile(filepath.Join(dir, "images"), []byte(strings.Join(c.images, "\n")+"\n"), 0o644)
+			}
+			if c.pullFail != "" {
+				os.WriteFile(filepath.Join(dir, "pullFail"), []byte(c.pullFail+"\n"), 0o644)
+			}
+			os.MkdirAll(filepath.Join(dir, "root", "etc"), 0o755)
+			os.WriteFile(filepath.Join(dir, "root", "etc", "os-release"), []byte("ID=ubuntu\n"), 0o644)
+			m := &labManager{podman: filepath.Join(dir, "podman")}
+			err := m.bake(proto.LabMachineSpec{Name: "main", Image: "ubuntu:24.04", Packages: c.packages}, mnt, "bake")
+			if c.err == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := os.Stat(filepath.Join(mnt, "etc", "os-release")); err != nil {
+					t.Fatalf("the image's files are not in the disk: %v", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), c.err) {
+				t.Fatalf("got %v, want %q", err, c.err)
+			}
+			b, _ := os.ReadFile(filepath.Join(dir, "calls"))
+			calls, at := "\n"+string(b), 0
+			for _, w := range c.calls {
+				i := strings.Index(calls[at:], "\n"+w)
+				if i < 0 {
+					t.Fatalf("no %q (in this order) in the calls:%s", w, calls)
+				}
+				at += i + 1
+			}
+			for _, w := range c.not {
+				if strings.Contains(calls, "\n"+w) {
+					t.Fatalf("%q in the calls:%s", w, calls)
+				}
+			}
+		})
+	}
+}
+
+// A setup that could not start says why (the guest's error, as an image for
+// another CPU gives), not the empty output it left.
+func TestLabExecDetail(t *testing.T) {
+	if got := execDetail(labguest.ExecResult{ExitCode: -1, Error: "fork/exec /usr/bin/bash: exec format error"}, 3); got != "fork/exec /usr/bin/bash: exec format error" {
+		t.Fatalf("could not start: %q", got)
+	}
+	if got := execDetail(labguest.ExecResult{ExitCode: 2, Output: "one\ntwo\nthree\nfour\n"}, 3); got != "two | three | four" {
+		t.Fatalf("failed: %q", got)
+	}
 }
 
 func TestLabBakedImage(t *testing.T) {

@@ -505,6 +505,11 @@ $("logout").onclick = async () => { await api("/api/logout", {method: "POST", bo
 
 // ---------- This laptop
 let local = null, limitsDirty = false, setupAction = null;
+// What setup says of this computer (platform; on a Mac, whether it can nest,
+// whether its VM does, how a setup is going and what it said about labs).
+// Read while labs can't run here: every 30 seconds (Lima may be upgraded in
+// the meantime), and at every refresh while a setup runs.
+let setupInfo = null, setupInfoAt = 0, labsAgain = false;
 // The sliders show their value and fill up to the thumb.
 function showLimits() {
   const c = $("lim-cpu"), m = $("lim-mem");
@@ -523,6 +528,10 @@ async function refreshLaptop() {
   ["share-card","labs-card","live","controls","running-card"].forEach(id => $(id).hidden = !local || rejected);
   if (!local || rejected) { await refreshSetup(rejected); return; }
   $("setup-card").hidden = true;
+  if (local.labs && !local.labs.possible && (!setupInfo || setupInfo.busy || Date.now() - setupInfoAt > 30000)) {
+    setupInfo = await api("/api/setup/status").catch(() => setupInfo);
+    setupInfoAt = Date.now();
+  }
 
   const h = local.host, dev = h.device;
   const btn = $("pause-btn");
@@ -578,17 +587,30 @@ async function refreshLaptop() {
 
 // Edorax labs: with the owner's yes, learners' lab sessions run here instead
 // of apps (the agent's POST /local/labs); the agent refuses when this laptop
-// can't run them, and says why.
+// can't run them, and says why. A Mac that can nest but can't run labs yet
+// (its VM was made without nested virtualization, or has no lab tools) is set
+// up again from here: the same setup as Share this laptop.
 function refreshLabs() {
   const L = local.labs || {}, labs = local.instances.filter(i => i.kind === "lab");
-  const btn = $("labs-btn");
-  btn.textContent = L.share ? "Stop sharing with Edorax" : "Share with Edorax";
+  const btn = $("labs-btn"), mac = !!setupInfo && setupInfo.platform === "darwin";
+  // Setting a Mac up again helps when its VM lacks nested virtualization or
+  // the lab tools; for any other reason the card says why instead.
+  const settingUp = mac && !L.possible && setupInfo.busy;
+  labsAgain = mac && setupInfo.nest && !L.share && !L.possible && !settingUp && (!setupInfo.nested || !!L.no_tools);
+  btn.textContent = settingUp ? "Setting up this Mac…" : labsAgain ? "Set up this Mac again" : L.share ? "Stop sharing with Edorax" : "Share with Edorax";
   btn.className = L.share ? "btn secondary" : "btn primary";
-  btn.disabled = !L.share && !L.possible;
+  btn.disabled = settingUp || (!labsAgain && !L.share && !L.possible);
+  const said = mac && (setupInfo.labs_notes || []).length
+    ? " The last setup said: " + setupInfo.labs_notes.map(n => n.replace(/^(Note|warning): /, "")).join(" ") : "";
   let note = "", kind = "", orb = "";
   if (L.share && !L.possible) { kind = "bad"; orb = "bad"; note = "This laptop can't run labs right now: " + L.problem; }
-  else if (!L.share && !L.possible) { kind = "warn"; note = "This laptop can't run labs: " + L.problem; }
+  else if (settingUp) { note = "Meshly is setting this Mac up again. Apps running here move to other laptops while its VM restarts; this card comes back when the agent does."; }
+  else if (!L.share && !L.possible && mac && !setupInfo.nest) { kind = "warn"; note = "This Mac can't run Edorax's labs: they need an Apple M3 chip or later, macOS 15 or later and Lima 1.0 or later (brew upgrade lima). It shares apps as before."; }
+  else if (labsAgain && !setupInfo.nested) { kind = "warn"; note = "This Mac can run Edorax's labs once Meshly's VM is set up again: that turns on nested virtualization and installs the lab tools. Apps running here move to other laptops while the VM restarts." + said; }
+  else if (labsAgain) { kind = "warn"; note = "The lab tools aren't installed in Meshly's VM: setting this Mac up again installs them. Apps running here move to other laptops while it runs." + said; }
+  else if (!L.share && !L.possible) { kind = "warn"; note = "This laptop can't run labs: " + L.problem + "." + said; }
   else if (L.share && local.paused) { orb = "warn"; note = "Sharing is paused: labs start here again when you resume."; }
+  else if (L.waiting) { kind = "warn"; orb = L.share ? "warn" : ""; note = L.share ? "Labs running here go on, but " + L.waiting + "." : "No lab can come here now: " + L.waiting + "."; }
   else if (L.share) orb = "ok";
   $("labs-orb").className = "orb " + orb;
   $("labs-state").textContent = L.share ? "Sharing with Edorax" : "Edorax labs";
@@ -605,6 +627,12 @@ function refreshLabs() {
     stat("Earning now", perMin + (perMin === 1 ? " credit" : " credits") + " a minute");
 }
 $("labs-btn").addEventListener("click", async () => {
+  if (labsAgain) {
+    if (!confirm("Set up this Mac again?\n\nMeshly restarts its Linux VM with nested virtualization, installs the lab tools and joins this Mac again. Apps running here now move to other laptops. It takes a few minutes.")) return;
+    $("labs-btn").disabled = true; $("labs-err").textContent = "";
+    try { await api("/api/setup/install", {method: "POST"}); setupInfo = null; } catch (e) { $("labs-err").textContent = e.message; }
+    $("labs-btn").disabled = false; refresh(); return;
+  }
   const L = (local && local.labs) || {}, share = !L.share;
   const n = L.running || 0;
   if (share && !confirm("Share this laptop with Edorax?\n\nIt will run learners' labs instead of apps. Apps running here now move to other laptops. You can stop at any time.")) return;
@@ -667,7 +695,7 @@ async function refreshSetup(rejected) {
     body.html = !st.bundle
       ? `<p><b>Unzip first.</b> Meshly was started from inside the zip, so it cannot find its <code>agent</code> folder. Close Meshly, right-click Meshly.zip → <b>Extract All…</b>, then open Meshly.exe from the extracted folder.</p>`
       : rejected ? `<p>Meshly's server no longer knows this laptop (it was removed from the pool, or the server was reset). Join again to keep sharing.</p>`
-      : mac ? `<p>Meshly makes a small Linux VM with Lima, installs its agent and the Podman container runtime in it, joins this Mac to your account, and starts sharing. The VM can't see your files. You can pause or change what you share at any time.</p>`
+      : mac ? `<p>Meshly makes a small Linux VM with Lima, installs its agent and the Podman container runtime in it, joins this Mac to your account, and starts sharing. The VM can't see your files. You can pause or change what you share at any time.${st.nest ? " This Mac can also run Edorax's labs, if you choose to share with Edorax." : ""}</p>`
       : `<p>Meshly installs its agent and the Podman container runtime inside ${esc(st.distro)}, joins this laptop to your account, and starts sharing. You can pause or change what you share at any time.</p>`;
     if (st.bundle) { b.hidden = false; b.textContent = rejected ? "Join again" : "Share this laptop"; setupAction = "install"; }
   } else {

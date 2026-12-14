@@ -135,12 +135,17 @@ func localError(w http.ResponseWriter, code int, msg string) {
 }
 
 // labsPossible says whether this machine can run lab sessions, and why not.
+// On a Mac the agent runs in the Meshly app's VM, which the app sets up again.
 func (a *Agent) labsPossible() (bool, string) {
 	if a.labs == nil {
-		return false, "the lab tools (Firecracker, the lab kernel and the guest agent) aren't installed: set the agent up again with the Meshly app or meshly join, once the platform ships them"
+		const missing = "the lab tools (Firecracker, the lab kernel and the guest agent) aren't installed"
+		if osName() == "mac" {
+			return false, missing + " in Meshly's VM: update the Meshly app and press Set up this Mac again in its Edorax labs card (labs need an Apple M3 chip or later, macOS 15 or later and Lima 1.0 or later)"
+		}
+		return false, missing + ": set this machine up again (the Meshly app, or meshly join)"
 	}
-	ok, why, _ := a.labs.hostInfo()
-	return ok, why
+	why := a.labs.problem()
+	return why == "", why
 }
 
 // The owner's choices that outlive a restart, in owner.json: for now, whether
@@ -221,7 +226,7 @@ func (a *Agent) localStatus() proto.LocalStatus {
 	}
 	// Lab sessions kept here (labs.go): the size of their machines, not
 	// whose they are. While paused or not shared, none run (labsLoop).
-	st.Labs = proto.LocalLabs{Share: a.labsShare.Load(), Possible: labsOK, Problem: labsWhy}
+	st.Labs = proto.LocalLabs{Share: a.labsShare.Load(), Possible: labsOK, Problem: labsWhy, NoTools: a.labs == nil, Waiting: a.labs.diskWait()}
 	if !st.Paused && st.Labs.Share {
 		for _, l := range a.desired.Labs {
 			cpu, mem := 0, 0

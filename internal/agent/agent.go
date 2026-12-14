@@ -197,6 +197,17 @@ func (a *Agent) Run(ctx context.Context) error {
 	if a.labs != nil && a.cfg.LabsStoreGB != 0 {
 		a.labs.storeMB = max(0, a.cfg.LabsStoreGB) << 10
 	}
+	if a.labs != nil {
+		// The app reports every few seconds; a figure some minutes old still
+		// says more about the owner's disk than none, an older one doesn't
+		// (the app was quit, and the owner may have freed or filled the disk).
+		a.labs.hostFreeMB = func() int {
+			if d, _ := a.host.Device(); d.DiskFreeMB > 0 && time.Since(time.UnixMilli(d.At)) < labDiskReportFresh {
+				return d.DiskFreeMB
+			}
+			return -1
+		}
+	}
 	defer a.labs.stopAll()
 	a.loadState()
 	a.loadOwner()
@@ -364,6 +375,7 @@ func (a *Agent) watchLoop(ctx context.Context) {
 		}
 		a.guardOwner(h)
 		key := a.reportKey(a.report())
+		labsOK, _, _ := a.labs.hostInfo()
 		a.mu.Lock()
 		// What runs here changed: report at once. Free capacity moved a lot: report
 		// too, but at most every hostKickEvery, since a busy laptop's numbers move
@@ -378,7 +390,9 @@ func (a *Agent) watchLoop(ctx context.Context) {
 		// then holds each sync for a second only, and every sync carries the new
 		// lines. Ending the held sync every round meant no sync ever finished, and
 		// after syncFence the tunnels closed.
-		changed := key != a.lastSent || hostKick
+		// Whether lab sessions may come here changed (the owner's disk filled,
+		// or has room again): report at once, so none is placed here meanwhile.
+		changed := key != a.lastSent || hostKick || labsOK != a.lastSentHost.Labs
 		a.mu.Unlock()
 		if changed {
 			signal(a.kick)

@@ -178,6 +178,10 @@ type labManager struct {
 	notify                    func()
 	key                       string // what every template's key includes: the agent's tools
 	storeMB                   int    // the most the store keeps before old templates go (0: no limit)
+	// hostFreeMB is the free space on the disk under the agent's machine as
+	// the desktop app last measured it (a Mac's VM grows on the Mac's disk),
+	// or -1 when nothing measures it there.
+	hostFreeMB func() int
 
 	mu        sync.Mutex
 	store     *vpsdisk.Store
@@ -294,9 +298,12 @@ func (m *labManager) check() string {
 }
 
 // kvmProblem says why /dev/kvm doesn't open, with the likely cause in WSL,
-// where Windows laptops run the agent.
+// where Windows laptops run the agent, and in the Meshly app's VM on a Mac.
 func kvmProblem() string {
 	why := "/dev/kvm doesn't open here"
+	if osName() == "mac" {
+		return why + " (on a Mac, labs need an Apple M3 chip or later, macOS 15 or later and Lima 1.0 or later; on such a Mac, update the Meshly app and press Set up this Mac again in its Edorax labs card: its VM restarts with nested virtualization)"
+	}
 	if b, err := os.ReadFile("/proc/version"); err == nil && strings.Contains(strings.ToLower(string(b)), "microsoft") {
 		why += " (in WSL 2 it needs Windows 11, a CPU with virtualization switched on, and nestedVirtualization not turned off in .wslconfig)"
 	}
@@ -716,8 +723,25 @@ func (m *labManager) hostInfo() (ok bool, why, arch string) {
 	if m == nil {
 		return false, "", runtime.GOARCH
 	}
-	why = m.problem()
+	if why = m.problem(); why == "" {
+		why = m.diskWait()
+	}
 	return why == "", why, runtime.GOARCH
+}
+
+// diskWait says why no new lab session should come here, though this machine
+// can run them: the owner's own disk (a Mac's, as its app measures it) has
+// less free than labs leave for its owner (labHostReserveMB). Sessions already
+// here go on; the control plane places new ones elsewhere until there is room.
+func (m *labManager) diskWait() string {
+	if m == nil || m.hostFreeMB == nil {
+		return ""
+	}
+	if free := m.hostFreeMB(); free >= 0 && free < labHostReserveMB {
+		return fmt.Sprintf("this computer's disk has %.1f GB free, and labs leave %d GB free for its owner: no new lab session comes here until more is free",
+			float64(free)/1024, labHostReserveMB>>10)
+	}
+	return ""
 }
 
 func (m *labManager) reports() []proto.LabReport {
@@ -1158,7 +1182,7 @@ func (m *labManager) startMany(ctx context.Context, s *labSession, fresh bool) e
 				return fmt.Errorf("%s's setup: %w", machine.Name, err)
 			}
 			if r.ExitCode != 0 {
-				return fmt.Errorf("%s's setup failed (exit %d): %s", machine.Name, r.ExitCode, lastLines(r.Output, 3))
+				return fmt.Errorf("%s's setup failed (exit %d): %s", machine.Name, r.ExitCode, execDetail(r, 3))
 			}
 		}
 	} else {
@@ -1339,15 +1363,33 @@ const labTemplateInUse = 10 * time.Minute
 // variable for tests).
 var labStoreReserveMB = 3072
 
+// labHostReserveMB is the room labs leave free on the owner's own disk, when
+// the desktop app measures it (hostFreeMB): a Mac's VM grows on the Mac's
+// disk, and what the VM frees goes back to the Mac (its disk is discarded
+// through). Below it idle templates go, no new one is made, and the control
+// plane sends no new session here (diskWait); sessions already here go on.
+// A variable for tests.
+var labHostReserveMB = 10240
+
+// labDiskReportFresh is how long the desktop app's figure of the owner's free
+// disk counts (it reports every few seconds while it runs).
+const labDiskReportFresh = 5 * time.Minute
+
 // makeRoom keeps the lab store within its budget (storeMB) before a template
-// is made, and room free on its disk: the least recently used templates go
-// first, never one being made, used in the last labTemplateInUse, or named in
-// keep. A session restored from a template that goes keeps running: its disk
-// is its own copy, and the template's memory file stays readable until the
-// session ends.
-func (m *labManager) makeRoom(keep ...string) {
+// is made, and room free on its disk and on the owner's (labHostReserveMB):
+// the least recently used templates go first, never one being made, used in
+// the last labTemplateInUse, or named in keep. A session restored from a
+// template that goes keeps running: its disk is its own copy, and the
+// template's memory file stays readable until the session ends. It returns
+// the owner's free disk as it reckons it after that (-1: not measured): the
+// desktop app's figure only catches up a few seconds later.
+func (m *labManager) makeRoom(keep ...string) (hostFree int) {
+	hostFree = -1
+	if m.hostFreeMB != nil {
+		hostFree = m.hostFreeMB()
+	}
 	if m.storeMB <= 0 || m.store == nil {
-		return
+		return hostFree
 	}
 	dir := filepath.Join(m.store.Dir, "templates")
 	type candidate struct {
@@ -1387,8 +1429,9 @@ func (m *labManager) makeRoom(keep ...string) {
 	m.mu.Unlock()
 	sort.Slice(old, func(i, j int) bool { return old[i].used.Before(old[j].used) })
 	for _, c := range old {
-		if m.storeUsedMB() <= m.storeMB && m.store.FreeMB() >= labStoreReserveMB {
-			return
+		used := m.storeUsedMB()
+		if used <= m.storeMB && m.store.FreeMB() >= labStoreReserveMB && (hostFree < 0 || hostFree >= labHostReserveMB) {
+			return hostFree
 		}
 		m.mu.Lock()
 		delete(m.templates, c.key)
@@ -1399,8 +1442,12 @@ func (m *labManager) makeRoom(keep ...string) {
 			// the space its files freed is trimmed.
 			exec.Command("fstrim", m.store.Dir).Run()
 		}
-		log.Printf("labs: removed the template %s, last used %s, to keep the lab store under %d GB", c.key, c.used.Format(time.RFC3339), m.storeMB>>10)
+		if hostFree >= 0 {
+			hostFree += max(0, used-m.storeUsedMB())
+		}
+		log.Printf("labs: removed the template %s, last used %s, to keep the lab store under %d GB and room on the disk", c.key, c.used.Format(time.RFC3339), m.storeMB>>10)
 	}
+	return hostFree
 }
 
 // storeUsedMB is how much the lab store holds: its file system's use when it
@@ -1436,7 +1483,9 @@ func (m *labManager) build(t *labTemplate, kind string, machine proto.LabMachine
 	if base != "" {
 		keep = append(keep, m.templateKey(base, machine))
 	}
-	m.makeRoom(keep...)
+	if free := m.makeRoom(keep...); free >= 0 && free < labHostReserveMB {
+		return fmt.Errorf("this computer's disk has %.1f GB free, and labs leave %d GB free for its owner: no lab can be made here until more is free", float64(free)/1024, labHostReserveMB>>10)
+	}
 	os.RemoveAll(t.dir)
 	run, mnt := filepath.Join(t.dir, "run"), filepath.Join(t.dir, "mnt")
 	for _, d := range []string{run, mnt} {
@@ -1499,7 +1548,7 @@ func (m *labManager) build(t *labTemplate, kind string, machine proto.LabMachine
 			return err
 		}
 		if r.ExitCode != 0 {
-			return fmt.Errorf("the lab's setup failed (exit %d): %s", r.ExitCode, lastLines(r.Output, 3))
+			return fmt.Errorf("the lab's setup failed (exit %d): %s", r.ExitCode, execDetail(r, 3))
 		}
 	}
 	if machine.Boot != "" {
@@ -1706,7 +1755,8 @@ func bakedImage(image, script string) string {
 
 // bake fills mnt with the image's files after its packages and build script.
 // The first bake of an image and script keeps its result (bakedImage); later
-// ones start from that, with no network.
+// ones start from that, with no network. Whichever it starts from must be
+// built for this machine's CPU (imageForThisCPU).
 func (m *labManager) bake(machine proto.LabMachineSpec, mnt, name string) error {
 	machine.Image = qualified(machine.Image)
 	podman := func(args ...string) (string, error) {
@@ -1718,10 +1768,16 @@ func (m *labManager) bake(machine proto.LabMachineSpec, mnt, name string) error 
 	if script := installScript(machine.Packages) + machine.Build; strings.TrimSpace(script) != "" {
 		baked := bakedImage(machine.Image, script)
 		if _, err := podman("image", "exists", baked); err == nil {
+			if err := imageForThisCPU(podman, baked, machine.Image); err != nil {
+				return err
+			}
 			if out, err := podman("create", "--name", name, baked, "/bin/true"); err != nil { // never run: only exported
 				return fmt.Errorf("%s", lastLines(out, 3))
 			}
 		} else {
+			if err := imageForThisCPU(podman, machine.Image, machine.Image); err != nil {
+				return err
+			}
 			if out, err := podman("run", "--name", name, "--network", "host", "--entrypoint", "bash", machine.Image, "-c", script); err != nil {
 				return fmt.Errorf("packages and build: %s", lastLines(out, 3))
 			}
@@ -1729,8 +1785,13 @@ func (m *labManager) bake(machine proto.LabMachineSpec, mnt, name string) error 
 				log.Printf("labs: keeping the bake of %s: %s", machine.Image, lastLines(out, 2)) // the next bake downloads again
 			}
 		}
-	} else if out, err := podman("create", "--name", name, machine.Image); err != nil {
-		return fmt.Errorf("%s", lastLines(out, 3))
+	} else {
+		if err := imageForThisCPU(podman, machine.Image, machine.Image); err != nil {
+			return err
+		}
+		if out, err := podman("create", "--name", name, machine.Image); err != nil {
+			return fmt.Errorf("%s", lastLines(out, 3))
+		}
 	}
 	export := exec.Command(m.podman, "export", name)
 	untar := exec.Command("tar", "-x", "-p", "--numeric-owner", "-f", "-", "-C", mnt)
@@ -1750,6 +1811,44 @@ func (m *labManager) bake(machine proto.LabMachineSpec, mnt, name string) error 
 	}
 	if err := untar.Wait(); err != nil {
 		return fmt.Errorf("tar: %v %s", err, lastLines(untarErr.String(), 2))
+	}
+	return nil
+}
+
+// imageForThisCPU makes sure image (pulled first when this machine lacks it)
+// is built for this machine's CPU, linux/runtime.GOARCH: lab machines are
+// amd64 or arm64 (a Mac's VM), and an image for the other CPU makes a disk
+// whose programs can't run in the lab's machine (exec format error). The
+// control plane places labs by what their registries listed; this checks the
+// image this machine has. name is the lab's image, for the message. An image
+// that doesn't say what it was built for is let through, as before.
+func imageForThisCPU(podman func(...string) (string, error), image, name string) error {
+	want := "linux/" + runtime.GOARCH
+	if _, err := podman("image", "exists", image); err != nil {
+		if out, err := podman("pull", "-q", image); err != nil {
+			// Podman's words for a multi-platform image without this CPU's build:
+			// "no image found in image index (or manifest list) for architecture ...".
+			if strings.Contains(out, "no image found in") {
+				return fmt.Errorf("%s has no build for this machine's CPU (%s)", name, want)
+			}
+			return fmt.Errorf("pulling %s: %s", image, lastLines(out, 2))
+		}
+	}
+	out, err := podman("image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", image)
+	if err != nil {
+		log.Printf("labs: can't read what %s is built for: %s", image, lastLines(out, 2)) // the bake goes on, as before this check
+		return nil
+	}
+	got := out[strings.LastIndex(out, "\n")+1:] // the last line: Podman's warnings come before it
+	goos, arch, _ := strings.Cut(got, "/")
+	switch arch { // as some image builders spell them
+	case "aarch64":
+		arch = "arm64"
+	case "x86_64", "x86-64":
+		arch = "amd64"
+	}
+	if (goos != "" && goos != "linux") || (arch != "" && arch != runtime.GOARCH) {
+		return fmt.Errorf("%s is built for %s, not for this machine's CPU (%s)", name, got, want)
 	}
 	return nil
 }
@@ -1903,6 +2002,16 @@ func execGuest(ctx context.Context, vm *microvm.Machine, req labguest.Request) (
 	return labguest.Exec(conn, req)
 }
 
+// execDetail says how a script the guest ran ended: why it could not start,
+// when it couldn't (bash from an image built for another CPU gives "exec
+// format error", and no output at all), else the last lines of its output.
+func execDetail(r labguest.ExecResult, lines int) string {
+	if r.Error != "" {
+		return r.Error
+	}
+	return lastLines(r.Output, lines)
+}
+
 // vmFor is a running session's machine, for a tunnel stream: the one named,
 // or the main machine.
 func (m *labManager) vmFor(lab, machine string) (*microvm.Machine, error) {
@@ -1970,6 +2079,7 @@ func (a *Agent) labsLoop(ctx context.Context) {
 	}
 	t := time.NewTicker(2 * time.Second)
 	defer t.Stop()
+	var lastRoom time.Time
 	for {
 		a.mu.Lock()
 		want := append([]proto.LabSpec(nil), a.desired.Labs...)
@@ -1985,6 +2095,13 @@ func (a *Agent) labsLoop(ctx context.Context) {
 		}
 		if fresh { // only once the control plane has answered since this agent started
 			a.labs.reconcile(ctx, want)
+		}
+		// Short of room on the owner's disk, idle templates go, once a minute
+		// at most: the desktop app's figure takes a few seconds to show what
+		// the last one freed.
+		if a.labs.diskWait() != "" && time.Since(lastRoom) >= time.Minute {
+			lastRoom = time.Now()
+			a.labs.makeRoom()
 		}
 		select {
 		case <-ctx.Done():

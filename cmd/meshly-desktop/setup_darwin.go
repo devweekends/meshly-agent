@@ -64,22 +64,43 @@ func inVM(args ...string) *exec.Cmd {
 
 // vmStatus is the VM's state as Lima tells it: Running, Stopped or Broken; ""
 // when there is no VM (or no Lima).
-func vmStatus() string {
+func vmStatus() string { return vmInfo().status }
+
+// vmState is what Lima says of the VM: its state (as vmStatus), and two
+// settings a VM made by an older Meshly app may lack (see vmTemplate).
+type vmState struct {
+	status  string
+	nested  bool // nested virtualization, for Edorax's labs
+	noVsock bool // SSH over the forwarded local port, not over vsock
+}
+
+func vmInfo() vmState {
 	if limactl() == "" {
-		return ""
+		return vmState{}
 	}
 	out, err := lima("list", "--json", vmName).Output()
 	if err != nil {
-		return ""
+		return vmState{}
 	}
 	var v struct {
 		Status string `json:"status"`
+		Config struct {
+			NestedVirtualization *bool `json:"nestedVirtualization"`
+			SSH                  struct {
+				OverVsock *bool `json:"overVsock"`
+			} `json:"ssh"`
+		} `json:"config"`
 	}
 	line, _, _ := bytes.Cut(out, []byte("\n"))
 	if json.Unmarshal(line, &v) != nil {
-		return ""
+		return vmState{}
 	}
-	return v.Status
+	c := v.Config
+	return vmState{
+		status:  v.Status,
+		nested:  c.NestedVirtualization != nil && *c.NestedVirtualization,
+		noVsock: c.SSH.OverVsock != nil && !*c.SSH.OverVsock,
+	}
 }
 
 // installedMark says the installer finished in the VM: a stopped VM can't be
@@ -105,19 +126,50 @@ func logSetup(s string) {
 	}
 }
 
+// canNest says whether this Mac can give Meshly's VM nested virtualization,
+// the /dev/kvm Edorax's labs need for their microVMs: Apple's Virtualization
+// framework offers it on an Apple M3 chip or later with macOS 15 or later, and
+// Lima asks for it since version 1.0. Without it the Mac shares apps, not labs.
+func canNest() bool {
+	brand, _ := unix.Sysctl("machdep.cpu.brand_string") // "Apple M3 Pro"
+	var chip int
+	if _, err := fmt.Sscanf(brand, "Apple M%d", &chip); err != nil || chip < 3 {
+		return false
+	}
+	release, _ := unix.Sysctl("kern.osproductversion") // "15.1"
+	var macOS int
+	if _, err := fmt.Sscanf(release, "%d", &macOS); err != nil || macOS < 15 {
+		return false
+	}
+	// "limactl version 2.3.0". A version this can't read is a development
+	// build, so it counts as new enough.
+	var major int
+	if out, err := lima("--version").Output(); err == nil {
+		if _, err := fmt.Sscanf(string(out), "limactl version %d.", &major); err == nil && major < 1 {
+			return false
+		}
+	}
+	return true
+}
+
 // vmTemplate is the VM Meshly asks Lima for: Ubuntu 26.04 for the Mac's CPU,
 // all its cores (the agent keeps Meshly to what the owner shares), and half
 // its memory, at least 2 GB: the most the owner can share; the VM takes it
 // from the Mac only as it uses it. No folder of the Mac goes in, no Lima
 // containerd, no SSH keys of the owner's; only the agent's local API comes out.
-func vmTemplate() string {
+// With nest, nested virtualization, for Edorax's labs.
+func vmTemplate(nest bool) string {
 	mem, _ := unix.SysctlUint64("hw.memsize")
+	nested := ""
+	if nest {
+		nested = "# Edorax's labs run in microVMs in here: they need /dev/kvm.\nnestedVirtualization: true\n"
+	}
 	return fmt.Sprintf(`# Meshly's VM: the Meshly app made it, and the agent shares this Mac from it.
 minimumLimaVersion: "1.0.0"
 vmType: vz
 cpus: %d
 memory: "%dMiB"
-images:
+%simages:
 - location: "https://cloud-images.ubuntu.com/releases/resolute/release-20261016/ubuntu-26.04-server-cloudimg-arm64.img"
   arch: "aarch64"
   digest: "sha256:8eb876c2ccc4b6ff89e4a65d511815923b285e04503ba465809bf587f763da24"
@@ -136,6 +188,11 @@ containerd:
 ssh:
   loadDotSSHPubKeys: false
   forwardAgent: false
+  # Over the forwarded local port, not over vsock (Lima's default with vz): on
+  # macOS 27 with Lima 2.3, Lima's vsock forwarder failed at a new VM's first
+  # start and logged the same error in a tight loop, gigabytes in minutes,
+  # until the start timed out.
+  overVsock: false
 portForwards:
 - guestIP: "127.0.0.1"
   guestPort: %d
@@ -147,7 +204,7 @@ portForwards:
   guestIPMustBeZero: false
   proto: any
   ignore: true
-`, runtime.NumCPU(), max(2048, int(mem>>20)/2), agentPort, agentPort)
+`, runtime.NumCPU(), max(2048, int(mem>>20)/2), nested, agentPort, agentPort)
 }
 
 // scriptsTar is the agent's scripts as a tar stream, for the VM.
@@ -213,24 +270,57 @@ func vmAnswers() bool {
 // startVM starts the VM, creating it the first time. A VM that runs but can't
 // be reached is stopped and started again: once, in testing, Lima's start hung
 // at a new VM's first SSH check and left it so; its next start was fine.
-func startVM() error {
-	switch vmStatus() {
+//
+// A VM made by an older Meshly app gets the template's newer settings at its
+// next start: SSH not over vsock, and, on a Mac that can nest (canNest),
+// nested virtualization. For nesting, with restart (as when the owner shares
+// this Mac again), a running VM is stopped.
+func startVM(restart bool) error {
+	vm := vmInfo()
+	nest := canNest()
+	switch vm.status {
 	case "Running":
-		if vmAnswers() {
+		answers := vmAnswers()
+		upgrade := restart && nest && !vm.nested
+		if answers && !upgrade {
 			return nil
 		}
-		logSetup("Meshly's Linux VM is running but does not answer: restarting it…\n")
-		if err := runLima(lima("stop", "--force", vmName)); err != nil {
+		stop := lima("stop", vmName) // shut down cleanly when it answers
+		if answers {
+			logSetup("Restarting Meshly's Linux VM to turn on nested virtualization, for Edorax's labs…\n")
+		} else {
+			logSetup("Meshly's Linux VM is running but does not answer: restarting it…\n")
+			stop = lima("stop", "--force", vmName)
+		}
+		if err := runLima(stop); err != nil {
 			return fmt.Errorf("Lima could not stop the VM: %w", err)
 		}
 	case "":
 		tmpl := filepath.Join(dataDir(), "lima-meshly.yaml")
-		if err := os.WriteFile(tmpl, []byte(vmTemplate()), 0o644); err != nil {
+		if err := os.WriteFile(tmpl, []byte(vmTemplate(nest)), 0o644); err != nil {
 			return err
 		}
 		logSetup("Creating Meshly's Linux VM with Lima (the first time, Lima downloads Ubuntu: about 900 MB)…\n")
+		if !nest {
+			logSetup("This Mac shares apps. Edorax's labs need an Apple M3 chip or later, macOS 15 or later and Lima 1.0 or later.\n")
+		}
 		if err := runLima(lima("create", "--name="+vmName, "--tty=false", tmpl)); err != nil {
 			return fmt.Errorf("Lima could not create the VM: %w", err)
+		}
+		vm = vmState{nested: nest, noVsock: true}
+	}
+	var set []string
+	if !vm.noVsock {
+		set = append(set, ".ssh.overVsock = false")
+	}
+	if nest && !vm.nested {
+		set = append(set, ".nestedVirtualization = true")
+		logSetup("Turning on nested virtualization in Meshly's Linux VM, for Edorax's labs…\n")
+	}
+	if len(set) > 0 {
+		// When Lima refuses, the VM starts as it was: it shares apps, not labs.
+		if err := runLima(lima("edit", "--tty=false", "--set", strings.Join(set, " | "), vmName)); err != nil {
+			logSetup("Lima could not change the VM's settings (" + err.Error() + "); starting it as it is.\n")
 		}
 	}
 	logSetup("Starting Meshly's Linux VM…\n")
@@ -240,9 +330,28 @@ func startVM() error {
 	return nil
 }
 
+// labsNotes is what the last setup said about Edorax's labs (its log holds
+// only the last one): why this Mac still can't run them, if it said why. The
+// labs card shows it next to Set up this Mac again.
+func labsNotes() []string {
+	b, err := os.ReadFile(setupLogPath())
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, l := range strings.Split(string(b), "\n") {
+		l = strings.TrimSpace(l)
+		if strings.HasPrefix(l, "Setup failed:") || strings.HasPrefix(l, "Lima could not change the VM's settings") ||
+			((strings.HasPrefix(l, "Note:") || strings.HasPrefix(l, "warning:")) && strings.Contains(l, "Edorax's labs")) {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
 // installInVM makes the VM ready and runs the agent's installer in it.
 func installInVM(c Config, key string) error {
-	if err := startVM(); err != nil {
+	if err := startVM(true); err != nil {
 		return err
 	}
 	scripts, err := scriptsTar()
@@ -260,13 +369,14 @@ func installInVM(c Config, key string) error {
 
 func setupRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/setup/status", func(w http.ResponseWriter, r *http.Request) {
-		vm := vmStatus()
+		vm := vmInfo()
 		setup.mu.Lock()
 		busy := setup.busy
 		setup.mu.Unlock()
 		writeJSON(w, 200, map[string]any{
-			"supported": true, "platform": "darwin", "lima": limactl() != "", "vm": vm,
-			"installed": vm != "" && fileExists(installedMark()), "running": agentRunning(), "busy": busy,
+			"supported": true, "platform": "darwin", "lima": limactl() != "", "vm": vm.status,
+			"nest": canNest(), "nested": vm.nested, "labs_notes": labsNotes(),
+			"installed": vm.status != "" && fileExists(installedMark()), "running": agentRunning(), "busy": busy,
 			"bundle": true, // the scripts are in the app; the agent comes from the server
 			"log":    tail(setupLogPath(), 4000),
 		})
@@ -316,7 +426,7 @@ func setupRoutes(mux *http.ServeMux) {
 			return
 		}
 		defer endSetup()
-		if err := startVM(); err != nil {
+		if err := startVM(false); err != nil {
 			writeJSON(w, 500, map[string]string{"error": err.Error() + "; see the setup log"})
 			return
 		}

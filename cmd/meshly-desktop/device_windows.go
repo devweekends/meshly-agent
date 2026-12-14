@@ -48,3 +48,7 @@ func readDevice() (cpuPct float64, totalMB, availMB int, ok bool) {
 	}
 	return max(0, min(100, cpuPct)), int(m.TotalPhys >> 20), int(m.AvailPhys >> 20), true
 }
+
+// diskFreeMB: not measured on Windows yet (WSL's disk grows on the
+// computer's own disk too), so labs there keep only the agent's own reserve.
+func diskFreeMB() int { return 0 }

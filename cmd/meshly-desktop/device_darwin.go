@@ -5,6 +5,7 @@ package main
 import (
 	"bufio"
 	"log"
+	"os"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -35,6 +36,22 @@ func readDevice() (cpuPct float64, totalMB, availMB int, ok bool) {
 	}
 	totalMB = int(total >> 20)
 	return cpu, totalMB, totalMB * int(level) / 100, true
+}
+
+// diskFreeMB is the free space on the volume that holds the user's home,
+// where Lima keeps Meshly's VM: its disk grows on the Mac's own disk, and the
+// agent inside it keeps lab templates within this (labHostReserveMB). 0: not
+// known.
+func diskFreeMB() int {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return 0
+	}
+	var st unix.Statfs_t
+	if unix.Statfs(home, &st) != nil {
+		return 0
+	}
+	return int(st.Bavail * uint64(st.Bsize) >> 20)
 }
 
 var cpuSampler struct {

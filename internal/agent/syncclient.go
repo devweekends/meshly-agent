@@ -40,7 +40,7 @@ func (a *Agent) syncOnce(ctx context.Context, leaving bool) (proto.SyncResponse,
 			host.VPSCan = []string{proto.VPSCanRescue, proto.VPSCanSetup, proto.VPSCanMetadata, // decision 0037
 				proto.VPSCanSnapshot, proto.VPSCanGrow} // decisions 0039, 0038
 			if ok, _ := a.vps.netCan(); ok {
-				host.VPSCan = append(host.VPSCan, proto.VPSCanNet) // decision 0043
+				host.VPSCan = append(host.VPSCan, proto.VPSCanNet) // decision 0044
 			}
 		}
 	}

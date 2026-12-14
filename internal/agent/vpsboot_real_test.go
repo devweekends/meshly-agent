@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -224,7 +225,12 @@ func TestVPSBootReal(t *testing.T) {
 	b := make([]byte, 4)
 	rand.Read(b)
 	tag := hex.EncodeToString(b)
-	m := newVPSManager("podman", "m-boottest-"+tag, t.TempDir(), 1, nil)
+	stateDir := t.TempDir()
+	// The folder above the agent's own lets others pass, as /var/lib does.
+	if err := os.Chmod(filepath.Dir(stateDir), 0o711); err != nil {
+		t.Fatal(err)
+	}
+	m := newVPSManager("podman", "m-boottest-"+tag, stateDir, 1, nil)
 	m.store = &vpsdisk.Store{Dir: t.TempDir()}
 	m.reserveMB = 0
 	m.mountDisk = func(img, mnt string) error { return os.MkdirAll(mnt, 0o700) }
@@ -312,6 +318,19 @@ func TestVPSBootReal(t *testing.T) {
 	}
 	if got := exe(sd.ID, "cat", "/proc/1/comm"); got != "systemd" {
 		t.Fatalf("first program: %q", got)
+	}
+	// With a range of user ids for containers, a VPS gets user ids of its own:
+	// running without them is the fallback for machines that can't, not the
+	// way out of a disk the agent didn't ready (incident 2026-12-11).
+	if subuid, _ := os.ReadFile("/etc/subuid"); strings.Contains("\n"+string(subuid), "\ncontainers:") {
+		if m.noUserns {
+			t.Fatal("the machine has user ids for containers, but the VPS fell back to running without its own")
+		}
+		if got := strings.Fields(exe(sd.ID, "cat", "/proc/self/uid_map")); len(got) < 3 || got[1] == "0" {
+			t.Fatalf("its root is the machine's root: uid_map %q", got)
+		}
+	} else {
+		t.Log("no user ids for containers in /etc/subuid: VPSs run without their own")
 	}
 	waitFor("the startup service", func() bool { return exe(sd.ID, "systemctl", "is-active", "meshly-startup") == "active" })
 	if pid := exe(sd.ID, "systemctl", "show", "-p", "MainPID", "--value", "meshly-startup"); !strings.Contains(exe(sd.ID, "cat", "/proc/"+pid+"/cmdline"), "100001") {

@@ -54,7 +54,7 @@ func guardTable(machine string) string {
 // guardRules is the whole table for these bridges. resolvers are the private
 // name servers the machine itself uses: a VPS network without Podman's
 // resolver is given the machine's, which DNS alone may reach. egress are the
-// bridges of VPSs whose traffic goes through a gateway (decision 0043):
+// bridges of VPSs whose traffic goes through a gateway (decision 0044):
 // nothing they send goes past the machine but DNS (their traffic leaves in
 // their tunnels, which the machine itself sends), so without its tunnel such
 // a VPS has no internet, never the home's.

@@ -20,7 +20,7 @@ import (
 )
 
 // TestVPSNetReal sends real traffic through real WireGuard tunnels (decision
-// 0043), made the way the agent and the gateway make them, in network
+// 0044), made the way the agent and the gateway make them, in network
 // namespaces of its own: a provider's machine, a gateway and the internet,
 // each joined by a cable (veth), and three VPSs on the machine. Nothing
 // outside those namespaces is touched. It needs root and ip, wg, nft,

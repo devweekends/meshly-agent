@@ -276,6 +276,7 @@ details pre{margin:0 24px 20px;padding:12px;max-height:260px;overflow:auto;borde
         <label id="name-row" hidden>Your name<input id="a-name" autocomplete="name"></label>
         <label>Email<input id="a-email" type="email" autocomplete="email"></label>
         <label>Password<input id="a-pass" type="password" autocomplete="current-password"></label>
+        <button class="linkbtn small" type="button" id="a-forgot">Forgot password?</button>
         <p class="small muted" id="cloud-row" hidden>Laptops share into the community cloud. An organization's admin and server maintainers add its servers with the ccloud CLI and their own server keys.</p>
         <div class="err" id="auth-err" role="alert"></div>
         <button class="btn primary lg block" type="submit" id="auth-btn">Log in</button>
@@ -462,7 +463,7 @@ let account = null, signup = false;
 function setTab(isSignup) {
   signup = isSignup;
   $("tab-login").setAttribute("aria-selected", !isSignup); $("tab-signup").setAttribute("aria-selected", isSignup);
-  $("name-row").hidden = !isSignup; $("cloud-row").hidden = !isSignup; $("a-pass").autocomplete = isSignup ? "new-password" : "current-password";
+  $("name-row").hidden = !isSignup; $("cloud-row").hidden = !isSignup; $("a-forgot").hidden = isSignup; $("a-pass").autocomplete = isSignup ? "new-password" : "current-password";
   $("auth-btn").textContent = isSignup ? "Create account" : "Log in"; $("auth-title").textContent = isSignup ? "Create your account" : "Log in"; $("auth-err").textContent = "";
 }
 $("tab-login").onclick = () => setTab(false);
@@ -495,6 +496,11 @@ async function showAuth() {
   account = null; $("shell").hidden = true; $("auth").hidden = false;
   try { const a = await api("/api/account"); $("auth-server").textContent = a.coordinator.replace(/^https?:\/\//, ""); } catch (e) {}
 }
+// Forgot password: the server's page opens in the person's own browser (decision 0043).
+$("a-forgot").onclick = async () => {
+  try { await api("/api/forgot", {method: "POST", body: JSON.stringify({email: $("a-email").value.trim()})}); }
+  catch (e) { $("auth-err").textContent = e.message; }
+};
 $("logout").onclick = async () => { await api("/api/logout", {method: "POST", body: "{}"}).catch(() => {}); showAuth(); };
 
 // ---------- This laptop
@@ -642,25 +648,32 @@ async function refreshSetup(rejected) {
   // Before the first install, a missing agent is expected, not an error.
   if (!st.installed && !rejected) setConn("agent", "", st.busy ? "Installing…" : "Not installed");
   let ico = "i-share";
+  // On a Mac the agent runs in a Linux VM that Meshly makes with Lima; on Windows, in WSL.
+  const mac = st.platform === "darwin", where = mac ? "Meshly's Linux VM" : st.distro;
   if (!st.supported) {
     $("setup-title").textContent = "Share this laptop"; ico = "i-terminal";
     body.html = `<p>On ${esc(st.platform)}, run <code>agent/install-agent.sh</code> as root to install the agent.</p>`;
-  } else if (!st.wsl) {
+  } else if (mac && !st.lima) {
+    $("setup-title").textContent = "One step before sharing"; ico = "i-terminal";
+    body.html = `<p>Meshly runs shared apps in a small Linux VM, made with Lima. Install Lima: open <b>Terminal</b>, run the command below (it needs <a href="https://brew.sh" target="_blank" rel="noopener">Homebrew</a>), then come back here.</p><pre>brew install lima</pre>`;
+  } else if (!mac && !st.wsl) {
     $("setup-title").textContent = "One step before sharing"; ico = "i-terminal";
     body.html = `<p>Meshly runs shared apps inside WSL (Linux on Windows). Open <b>PowerShell as administrator</b>, run the command below, restart the PC, open <b>Ubuntu</b> from the Start menu once to finish its setup, then come back here.</p><pre>wsl --install -d Ubuntu</pre>`;
   } else if (st.busy) {
     $("setup-title").textContent = "Setting up this laptop…";
-    body.html = `<p style="display:flex;align-items:center;gap:10px"><span class="spin" aria-hidden="true"></span>Installing in ${esc(st.distro)}. This takes a minute or two the first time.</p>`;
+    body.html = `<p style="display:flex;align-items:center;gap:10px"><span class="spin" aria-hidden="true"></span>${mac ? "Setting up Meshly's Linux VM and its agent. The first time, this takes a few minutes." : `Installing in ${esc(st.distro)}. This takes a minute or two the first time.`}</p>`;
   } else if (!st.installed || rejected) {
     $("setup-title").textContent = rejected ? "Join Meshly again" : "Share this laptop"; ico = rejected ? "i-refresh" : "i-share";
     body.html = !st.bundle
       ? `<p><b>Unzip first.</b> Meshly was started from inside the zip, so it cannot find its <code>agent</code> folder. Close Meshly, right-click Meshly.zip → <b>Extract All…</b>, then open Meshly.exe from the extracted folder.</p>`
       : rejected ? `<p>Meshly's server no longer knows this laptop (it was removed from the pool, or the server was reset). Join again to keep sharing.</p>`
+      : mac ? `<p>Meshly makes a small Linux VM with Lima, installs its agent and the Podman container runtime in it, joins this Mac to your account, and starts sharing. The VM can't see your files. You can pause or change what you share at any time.</p>`
       : `<p>Meshly installs its agent and the Podman container runtime inside ${esc(st.distro)}, joins this laptop to your account, and starts sharing. You can pause or change what you share at any time.</p>`;
     if (st.bundle) { b.hidden = false; b.textContent = rejected ? "Join again" : "Share this laptop"; setupAction = "install"; }
   } else {
     $("setup-title").textContent = "Start sharing"; ico = "i-play";
-    body.html = `<p>The agent is installed in ${esc(st.distro)} but not running (WSL may have been shut down).</p>`;
+    body.html = mac ? `<p>The agent is installed in ${where} but not running${st.vm === "Running" ? "" : " (the VM stops when the Mac restarts)"}.</p>`
+      : `<p>The agent is installed in ${esc(st.distro)} but not running (WSL may have been shut down).</p>`;
     b.hidden = false; b.textContent = "Start sharing"; setupAction = "start";
   }
   $("setup-ico").html = icon(ico);

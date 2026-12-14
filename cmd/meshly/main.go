@@ -316,7 +316,7 @@ func readPassword() string {
 // vpsTools gets a server ready for VPSs, installing what is missing:
 // xfsprogs, for the store that clones their disks (decision 0021); nftables,
 // for the guardrails that keep them off the network around the server;
-// wireguard-tools, for their tunnels to Meshly's gateways (decision 0043);
+// wireguard-tools, for their tunnels to Meshly's gateways (decision 0044);
 // and a range of user ids for their own user namespaces, where root inside is
 // nobody on the server. Without them the server still joins and runs apps.
 func vpsTools() {

@@ -62,3 +62,40 @@ func TestDiskDirRefusesSymlinks(t *testing.T) {
 		t.Fatal("the journal's folder may be a symlink out of the disk")
 	}
 }
+
+// /etc/mtab is made in a disk that has none (incident 2026-12-11), an
+// existing one is kept, and nothing is made through a symlinked /etc.
+func TestDiskMtab(t *testing.T) {
+	mnt := t.TempDir()
+	if err := diskMtab(mnt); err != nil { // no /etc: nothing to do
+		t.Fatal(err)
+	}
+	os.Mkdir(filepath.Join(mnt, "etc"), 0o755)
+	for i := 0; i < 2; i++ { // made once, then kept
+		if err := diskMtab(mnt); err != nil {
+			t.Fatal(err)
+		}
+		if l, err := os.Readlink(filepath.Join(mnt, "etc/mtab")); err != nil || l != "../proc/self/mounts" {
+			t.Fatalf("/etc/mtab: %q, %v", l, err)
+		}
+	}
+
+	own := t.TempDir()
+	os.Mkdir(filepath.Join(own, "etc"), 0o755)
+	os.WriteFile(filepath.Join(own, "etc/mtab"), []byte("its own\n"), 0o644)
+	if err := diskMtab(own); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(own, "etc/mtab")); string(b) != "its own\n" {
+		t.Fatalf("its own /etc/mtab was replaced: %q", b)
+	}
+
+	linked, outside := t.TempDir(), t.TempDir()
+	os.Symlink(outside, filepath.Join(linked, "etc"))
+	if err := diskMtab(linked); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(outside, "mtab")); err == nil {
+		t.Fatal("made /etc/mtab outside the disk, through its symlinked /etc")
+	}
+}

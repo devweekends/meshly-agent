@@ -23,7 +23,7 @@ func TestGuardRules(t *testing.T) {
 		"iifname @vps ip6 daddr { ::1/128, fc00::/7, fe80::/10, ff00::/8 } drop",
 		"type filter hook input priority -10; policy accept;",
 		"iifname @vps meta l4proto { tcp, udp } th dport 53 accept\n\t\tiifname @vps drop",
-		// A VPS whose traffic goes through a gateway (decision 0043): its
+		// A VPS whose traffic goes through a gateway (decision 0044): its
 		// network fails closed, DNS to the machine's resolvers aside.
 		"set egress {\n\t\ttype ifname\n\t\telements = { \"podman3\" }",
 		"th dport 53 accept\n\t\tiifname @egress drop",

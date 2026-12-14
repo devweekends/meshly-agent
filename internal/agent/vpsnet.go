@@ -17,7 +17,7 @@ import (
 	"fyp/internal/wgkey"
 )
 
-// A VPS's tunnel to its gateway (decision 0043). Its WireGuard interface is
+// A VPS's tunnel to its gateway (decision 0044). Its WireGuard interface is
 // made here, in the machine's own network namespace, so that its UDP socket
 // stays on the machine's internet; then it moves into the VPS's namespace,
 // where it is meshly0 with the VPS's private address, and routes send the

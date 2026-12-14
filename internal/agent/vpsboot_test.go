@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -266,5 +267,111 @@ func TestTmpSize(t *testing.T) {
 		if got := tmpSize(mem); got != want {
 			t.Errorf("tmpSize(%d) = %d, want %d", mem, got, want)
 		}
+	}
+}
+
+// What the runtime says when it can't give a VPS user ids of its own (incident
+// 2026-12-11), and what it says about everything else.
+func TestUsernsRefused(t *testing.T) {
+	root := "/var/lib/meshly-server/vps-root/v-1"
+	for out, want := range map[string]bool{
+		`Error: cannot find mappings for user containers: no subuid ranges found for user "containers"`:                    true,
+		`Error: unable to start container "7c97": creating /etc/mtab symlink: value too large for defined data type`:       true,
+		"Error: unable to start container \"39886c\": crun: open `" + root + "`: Permission denied: OCI permission denied": true,
+		"Error: crun: open `/some/other/path`: Permission denied: OCI permission denied":                                   false,
+		"Error: crun: something the runtime refused":                                                                       false,
+	} {
+		if got := usernsRefused(out, root); got != want {
+			t.Errorf("usernsRefused(%q) = %v, want %v", out, got, want)
+		}
+	}
+}
+
+// passable lets others pass through folders (0711 at least), keeping what
+// else they allowed, and makes missing ones.
+func TestPassable(t *testing.T) {
+	dir := t.TempDir()
+	priv, open, missing := filepath.Join(dir, "priv"), filepath.Join(dir, "open"), filepath.Join(dir, "new")
+	os.Mkdir(priv, 0o700)
+	os.Mkdir(open, 0o755)
+	os.Chmod(open, 0o755)
+	if err := passable(priv, open, missing); err != nil {
+		t.Fatal(err)
+	}
+	for p, want := range map[string]os.FileMode{priv: 0o711, open: 0o755, missing: 0o711} {
+		st, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := st.Mode().Perm(); got != want && runtime.GOOS != "windows" {
+			t.Errorf("%s: %o, want %o", filepath.Base(p), got, want)
+		}
+	}
+}
+
+// A runtime that takes a VPS's user namespace at create but refuses it at
+// start, as Podman did on 2026-12-11 (its disk lacked /etc/mtab, or its
+// mount point was out of reach): the VPS is made again without one, and
+// runs. Its disk was readied for one first: /etc/mtab, passable folders.
+func TestVPSUsernsRefusedAtStart(t *testing.T) {
+	for _, msg := range []string{
+		`Error: unable to start container "7c97": creating /etc/mtab symlink: value too large for defined data type`,
+		"Error: unable to start container \"39886c\": crun: open `MNT`: Permission denied: OCI permission denied",
+	} {
+		f := newFakeRT(t)
+		m := newTestVPSManager(t, f)
+		os.Chmod(m.stateDir, 0o700) // as the agent makes it
+		spec := proto.VPSSpec{ID: "v-1", Name: "box", Image: "docker.io/library/ubuntu:24.04", CPUMilli: 500, MemMB: 512,
+			Power: proto.VPSOn, Generation: 1}
+		d := readyDisk(t, m, "v-1")
+		os.MkdirAll(filepath.Join(d.mnt, "etc"), 0o755)
+		f.failStartUserns(strings.ReplaceAll(msg, "MNT", d.mnt))
+		m.reconcile([]proto.VPSSpec{spec}, nil, true, false, false)
+		settle(t, m)
+		calls := f.calls()
+		if e := m.errs["v-1"]; e != "" || !m.noUserns {
+			t.Fatalf("%s\nerror %q, without user namespaces %v\n%s", msg, e, m.noUserns, calls)
+		}
+		if strings.Count(calls, "create --name fyp-vps-v-1") != 2 || strings.Count(calls, "--userns") != 1 ||
+			strings.Count(calls, "start fyp-vps-v-1") != 2 || !strings.Contains(calls, "rm -f fyp-vps-v-1") {
+			t.Fatalf("%s\nnot made again without a user namespace:\n%s", msg, calls)
+		}
+		if runtime.GOOS == "linux" {
+			if l, err := os.Readlink(filepath.Join(d.mnt, "etc/mtab")); err != nil || l != "../proc/self/mounts" {
+				t.Fatalf("/etc/mtab: %q %v", l, err)
+			}
+			for _, p := range []string{m.stateDir, filepath.Dir(d.mnt)} {
+				if st, _ := os.Stat(p); st == nil || st.Mode().Perm()&0o011 != 0o011 {
+					t.Fatalf("%s can't be passed through", p)
+				}
+			}
+			if st, _ := os.Stat(m.dir); st == nil || st.Mode().Perm() != 0o700 {
+				t.Fatalf("the VPSs' folder isn't private: %v", st)
+			}
+		}
+	}
+}
+
+// A stopped container an older agent made with a user namespace, which the
+// runtime refuses at start, is made again without one: its VPS doesn't stay
+// Failed (incident 2026-12-11).
+func TestVPSUsernsRefusedMadeEarlier(t *testing.T) {
+	f := newFakeRT(t)
+	m := newTestVPSManager(t, f)
+	spec := proto.VPSSpec{ID: "v-1", Name: "box", Image: "docker.io/library/ubuntu:24.04", CPUMilli: 500, MemMB: 512,
+		Power: proto.VPSOn, Generation: 1}
+	readyDisk(t, m, "v-1")
+	f.has("m-1", map[string]string{"v-1": "exited"})
+	os.WriteFile(filepath.Join(f.dir, "lastCreate"), []byte("create --name fyp-vps-v-1 --userns=auto:size=65536\n"), 0o644)
+	f.failStartUserns(`Error: unable to start container "7c97": creating /etc/mtab symlink: value too large for defined data type`)
+	m.reconcile([]proto.VPSSpec{spec}, nil, true, false, false)
+	settle(t, m)
+	calls := f.calls()
+	if e := m.errs["v-1"]; e != "" || !m.noUserns {
+		t.Fatalf("error %q, without user namespaces %v\n%s", e, m.noUserns, calls)
+	}
+	if strings.Count(calls, "start fyp-vps-v-1") != 2 || !strings.Contains(calls, "rm -f fyp-vps-v-1") ||
+		strings.Count(calls, "create --name fyp-vps-v-1") != 1 || strings.Contains(calls, "--userns") {
+		t.Fatalf("not made again without a user namespace:\n%s", calls)
 	}
 }

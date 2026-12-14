@@ -1,10 +1,10 @@
 #!/bin/bash
-# Packs the lab tools a machine needs to run Edorax's labs: the
-# Firecracker binary and its jailer, the lab kernel and the guest agent, with
-# their SHA256SUMS and VERSIONS, as labs-linux-ARCH.tar.gz. The installers unpack
-# it into the agent's state folder (labs-tools/), where the agent finds it:
-# meshly join downloads it from the control plane, and the Meshly app's
-# install-agent.sh takes it from Meshly.zip.
+# Packs the lab tools a machine needs to run Edorax's labs: the Firecracker
+# binary and its jailer, the lab kernel and the guest agent, with their
+# SHA256SUMS and VERSIONS, as labs-linux-ARCH.tar.gz. The installers unpack it
+# into the agent's state folder (labs-tools/), where the agent finds it: meshly
+# join downloads it from the control plane, and the Meshly app's install-agent.sh
+# takes it from Meshly.zip on Windows and from the control plane in a Mac's VM.
 #
 # Usage: scripts/labs-tools.sh ARCH KERNEL OUT [FIRECRACKER]
 #   ARCH         amd64 or arm64
@@ -67,6 +67,17 @@ else:
     shutil.copyfile(fc, os.path.join(tools, "firecracker"))
     shutil.copyfile(os.path.join(os.path.dirname(fc), "jailer"), os.path.join(tools, "jailer"))
     versions.append(f"firecracker {os.path.basename(fc)} and the jailer beside it (given as binaries: development only)")
+# The kernel must be for this CPU: an x86-64 ELF vmlinux, or an arm64 Image
+# ("ARM\x64" at 0x38). Both are called vmlinux in the bundle, so a mix-up would
+# only show at the first lab's boot.
+with open(kernel, "rb") as f:
+    head = f.read(64)
+if fcarch == "x86_64":
+    right = head[:4] == b"\x7fELF" and int.from_bytes(head[18:20], "little") == 0x3E
+else:
+    right = head[0x38:0x3C] == b"ARM\x64"
+if not right:
+    sys.exit(f"labs-tools.sh: {kernel} is not a lab kernel for {fcarch}")
 shutil.copyfile(kernel, os.path.join(tools, "vmlinux"))
 versions.append(f"kernel {os.path.basename(kernel)} (scripts/labs-kernel/build.sh)")
 versions.append(f"labguest {commit}")

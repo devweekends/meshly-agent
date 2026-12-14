@@ -13,17 +13,21 @@
 #                                    install.sh makes it Meshly.app; it runs the agent in a
 #                                    Lima VM, which downloads agent-linux-arm64 at setup
 #   dist/download/agent-linux-arm64  the agent for ARM Linux: the Mac's VM
-#   dist/download/labs-linux-amd64.tar.gz  the lab tools (Firecracker, the lab
-#                                    kernel, the guest agent), also in Meshly.zip's
-#                                    agent folder: laptops and servers with KVM can
-#                                    then share with Edorax's labs (scripts/labs-tools.sh)
+#   dist/download/labs-linux-amd64.tar.gz  the x86-64 lab tools (Firecracker, the
+#                                    lab kernel, the guest agent), also in Meshly.zip's
+#                                    agent folder, for Linux servers with KVM and
+#                                    Windows laptops whose WSL has it: they can then
+#                                    share with Edorax's labs (scripts/labs-tools.sh)
+#   dist/download/labs-linux-arm64.tar.gz  the ARM ones, for Macs (M3 or later and
+#                                    macOS 15 or later): their VM downloads them at setup
 # Copy dist/Meshly.zip and dist/download/* to the control plane's -download-dir.
-# Usage: [LABS_KERNEL=vmlinux] package-provider.sh SERVER_URL TUNNEL_URL
+# Usage: [LABS_KERNEL=vmlinux] [LABS_KERNEL_ARM64=Image] package-provider.sh SERVER_URL TUNNEL_URL
 #   e.g. package-provider.sh https://meshly.vendorzone.tech https://tunnel.meshly.vendorzone.tech
-#   LABS_KERNEL is the x86-64 lab kernel (scripts/labs-kernel/build.sh; CI
-#   builds it): without it the package has no lab tools, and says so.
+#   LABS_KERNEL is the x86-64 lab kernel, LABS_KERNEL_ARM64 the ARM one
+#   (scripts/labs-kernel/build.sh; CI builds both): without one, the package
+#   has no lab tools for that CPU, and says so.
 #   LABS_FIRECRACKER may name Firecracker's x86-64 release tarball, already
-#   downloaded (checked all the same).
+#   downloaded (checked all the same); LABS_FIRECRACKER_ARM64 the ARM one.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 CP=${1%/}
@@ -48,7 +52,12 @@ if [ -n "${LABS_KERNEL:-}" ]; then
   bash scripts/labs-tools.sh amd64 "$LABS_KERNEL" dist/download/labs-linux-amd64.tar.gz ${LABS_FIRECRACKER:+"$LABS_FIRECRACKER"}
   cp dist/download/labs-linux-amd64.tar.gz "$OUT/agent/"
 else
-  echo "package-provider.sh: no LABS_KERNEL, so no lab tools: machines from this package can't share with Edorax's labs" >&2
+  echo "package-provider.sh: no LABS_KERNEL, so no x86-64 lab tools: Linux servers and Windows laptops can't share with Edorax's labs" >&2
+fi
+if [ -n "${LABS_KERNEL_ARM64:-}" ]; then
+  bash scripts/labs-tools.sh arm64 "$LABS_KERNEL_ARM64" dist/download/labs-linux-arm64.tar.gz ${LABS_FIRECRACKER_ARM64:+"$LABS_FIRECRACKER_ARM64"}
+else
+  echo "package-provider.sh: no LABS_KERNEL_ARM64, so no ARM lab tools: Macs can't share with Edorax's labs" >&2
 fi
 sed 's/$/\r/' packaging/README-PROVIDER.txt > "$OUT/README.txt"
 python3 - <<'PY'

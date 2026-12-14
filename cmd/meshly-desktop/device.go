@@ -42,7 +42,7 @@ func deviceLoop() {
 		cpu, total, avail, ok := readDevice()
 		if ok {
 			p.CPUPct, p.MemTotal, p.MemUsedMB = cpu, total, total-avail
-			body, _ := json.Marshal(map[string]any{"cpu_busy_pct": cpu, "mem_total_mb": total, "mem_avail_mb": avail})
+			body, _ := json.Marshal(map[string]any{"cpu_busy_pct": cpu, "mem_total_mb": total, "mem_avail_mb": avail, "disk_free_mb": diskFreeMB()})
 			if resp, err := client.Post(currentConfig().AgentAPI+"/local/device", "application/json", bytes.NewReader(body)); err == nil {
 				resp.Body.Close()
 			}

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -72,6 +73,26 @@ func TestLocalLabsChoice(t *testing.T) {
 	a.paused.Store(true)
 	if ls := a.localStatus(); len(ls.Instances) != 0 || ls.Labs.Running != 0 {
 		t.Fatalf("status while paused: %+v %+v", ls.Instances, ls.Labs)
+	}
+}
+
+// Why a machine can't run labs tells its owner what to do: on a Mac, in the
+// Meshly app's Edorax labs card; elsewhere, set the machine up again.
+func TestLocalLabsWhyOnAMac(t *testing.T) {
+	t.Setenv("MESHLY_HOST_OS", "mac")
+	a := &Agent{} // no lab tools
+	if ok, why := a.labsPossible(); ok || !strings.HasPrefix(why, "the lab tools") || !strings.Contains(why, "in Meshly's VM: update the Meshly app and press Set up this Mac again") {
+		t.Fatalf("a Mac without the lab tools: %v %q", ok, why)
+	}
+	if why := kvmProblem(); !strings.HasPrefix(why, "/dev/kvm doesn't open here (on a Mac") || !strings.Contains(why, "Lima 1.0 or later") || !strings.Contains(why, "Set up this Mac again") {
+		t.Fatalf("a Mac without /dev/kvm: %q", why)
+	}
+	if runtime.GOOS == "darwin" {
+		return // the agent on a Mac itself always says mac
+	}
+	t.Setenv("MESHLY_HOST_OS", "")
+	if _, why := a.labsPossible(); !strings.HasSuffix(why, "aren't installed: set this machine up again (the Meshly app, or meshly join)") {
+		t.Fatalf("another machine without the lab tools: %q", why)
 	}
 }
 

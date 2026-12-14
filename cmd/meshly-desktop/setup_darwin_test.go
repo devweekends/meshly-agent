@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"os"
 	"strings"
 	"testing"
 )
@@ -59,16 +60,51 @@ func TestVMURL(t *testing.T) {
 	}
 }
 
-// Only the agent's local API comes out of the VM, and no folder of the Mac goes in.
+// Only the agent's local API comes out of the VM, and no folder of the Mac goes
+// in; nested virtualization only when asked for.
 func TestVMTemplate(t *testing.T) {
-	y := vmTemplate()
+	if strings.Contains(vmTemplate(false), "nestedVirtualization") || !strings.Contains(vmTemplate(true), "\nnestedVirtualization: true\n") {
+		t.Errorf("nested virtualization is not as asked:\n%s", vmTemplate(true))
+	}
+	y := vmTemplate(true)
 	for _, want := range []string{
-		"vmType: vz", "mounts: []", "loadDotSSHPubKeys: false",
+		"vmType: vz", "mounts: []", "loadDotSSHPubKeys: false", "overVsock: false",
 		"guestPort: 7070\n  hostIP: \"127.0.0.1\"\n  hostPort: 7070",
 		"guestIP: \"0.0.0.0\"\n  guestIPMustBeZero: false\n  proto: any\n  ignore: true",
 	} {
 		if !strings.Contains(y, want) {
 			t.Errorf("the VM template lacks %q:\n%s", want, y)
 		}
+	}
+}
+
+// The labs card shows what the last setup said about Edorax's labs, from its
+// log: the installer's notes on labs, Lima refusing the VM's settings, a
+// failed setup. Nothing else from the log.
+func TestLabsNotes(t *testing.T) {
+	t.Setenv("MESHLY_DATA", t.TempDir())
+	if got := labsNotes(); got != nil {
+		t.Fatalf("no log: %q", got)
+	}
+	log := `Setting up this Mac…
+Lima could not change the VM's settings (exit status 1); starting it as it is.
+Starting Meshly's Linux VM…
+Downloading the agent (arm64) from http://host.lima.internal:9080...
+    Note: Meshly's server has no lab tools for arm64 yet: this machine can't run Edorax's labs (sharing apps is fine).
+warning: nftables could not be installed: VPSs here aren't kept off the home network
+[1/4] Installing Podman, the container runtime (first time only, takes a minute)...
+
+Setup failed: exit status 1
+`
+	if err := os.WriteFile(setupLogPath(), []byte(log), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"Lima could not change the VM's settings (exit status 1); starting it as it is.",
+		"Note: Meshly's server has no lab tools for arm64 yet: this machine can't run Edorax's labs (sharing apps is fine).",
+		"Setup failed: exit status 1",
+	}
+	if got := labsNotes(); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("got %q\nwant %q", got, want)
 	}
 }

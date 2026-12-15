@@ -1753,6 +1753,12 @@ func bakedImage(image, script string) string {
 	return "localhost/cc-labs-bake:" + hex.EncodeToString(sum[:12])
 }
 
+// bakeTrap goes before a bake's script (not into its cache key): when a line
+// stops the script, its last line of output says which, even when the line
+// sent its own output to /dev/null, as a build's warm-up often does.
+const bakeTrap = `trap 's=$?; echo "the build stopped at: $BASH_COMMAND (exit $s)" >&2' ERR
+`
+
 // bake fills mnt with the image's files after its packages and build script.
 // The first bake of an image and script keeps its result (bakedImage); later
 // ones start from that, with no network. Whichever it starts from must be
@@ -1778,7 +1784,7 @@ func (m *labManager) bake(machine proto.LabMachineSpec, mnt, name string) error 
 			if err := imageForThisCPU(podman, machine.Image, machine.Image); err != nil {
 				return err
 			}
-			if out, err := podman("run", "--name", name, "--network", "host", "--entrypoint", "bash", machine.Image, "-c", script); err != nil {
+			if out, err := podman("run", "--name", name, "--network", "host", "--entrypoint", "bash", machine.Image, "-c", bakeTrap+script); err != nil {
 				return fmt.Errorf("packages and build: %s", lastLines(out, 3))
 			}
 			if out, err := podman("commit", "-q", name, baked); err != nil {

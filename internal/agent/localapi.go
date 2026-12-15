@@ -159,7 +159,8 @@ func (a *Agent) labsPossible() (bool, string) {
 // The owner's choices that outlive a restart, in owner.json: whether lab
 // sessions may run here, and what the machine offers once the owner changed it
 // (0: not changed, the -cpu and -mem flags say). Until the owner chooses, the
-// flags say.
+// flags say. meshly join drops the offer (cmd/meshly forgetOffer): what join
+// asked for is the newer choice.
 type ownerChoices struct {
 	LabsShare bool `json:"labs_share"`
 	CPUMilli  int  `json:"cpu_milli,omitempty"`

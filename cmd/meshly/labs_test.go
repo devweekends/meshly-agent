@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -99,5 +100,30 @@ func TestLabsPossible(t *testing.T) {
 		if got := labsPossible(c.st); got != c.want {
 			t.Errorf("%v: %v, want %v", c.st, got, c.want)
 		}
+	}
+}
+
+// A re-join's share wins over the offer saved later with meshly limits or the
+// app: join drops it from owner.json and keeps the owner's other choices.
+func TestForgetOffer(t *testing.T) {
+	dir := t.TempDir()
+	if forgot, err := forgetOffer(dir); forgot || err != nil {
+		t.Fatalf("no owner.json: %v %v", forgot, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "owner.json")); !os.IsNotExist(err) {
+		t.Fatalf("made an owner.json: %v", err)
+	}
+	p := filepath.Join(dir, "owner.json")
+	os.WriteFile(p, []byte(`{"labs_share": true, "cpu_milli": 3000, "mem_mb": 3072}`), 0o600)
+	if forgot, err := forgetOffer(dir); !forgot || err != nil {
+		t.Fatalf("an offer to drop: %v %v", forgot, err)
+	}
+	var c map[string]any
+	b, _ := os.ReadFile(p)
+	if json.Unmarshal(b, &c) != nil || c["labs_share"] != true || c["cpu_milli"] != nil || c["mem_mb"] != nil {
+		t.Fatalf("owner.json is now %s", b)
+	}
+	if forgot, err := forgetOffer(dir); forgot || err != nil {
+		t.Fatalf("no offer left: %v %v", forgot, err)
 	}
 }

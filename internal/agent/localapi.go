@@ -114,8 +114,16 @@ func (a *Agent) localMux() *http.ServeMux {
 			return
 		}
 		a.mu.Lock()
-		a.cfg.CPUMilli, a.cfg.MemMB = l.CPUMilli, l.MemMB
+		was, wasChanged := [2]int{a.cfg.CPUMilli, a.cfg.MemMB}, a.offerChanged
+		a.cfg.CPUMilli, a.cfg.MemMB, a.offerChanged = l.CPUMilli, l.MemMB, true
 		a.mu.Unlock()
+		if err := a.saveOwner(); err != nil { // kept, so a restart offers the same
+			a.mu.Lock()
+			a.cfg.CPUMilli, a.cfg.MemMB, a.offerChanged = was[0], was[1], wasChanged
+			a.mu.Unlock()
+			localError(w, http.StatusInternalServerError, "could not save the offer: "+err.Error())
+			return
+		}
 		log.Printf("owner changed the offer to %d mCPU, %d MB", l.CPUMilli, l.MemMB)
 		signal(a.kick)
 		writeLocal(w, a.localStatus())
@@ -148,10 +156,14 @@ func (a *Agent) labsPossible() (bool, string) {
 	return why == "", why
 }
 
-// The owner's choices that outlive a restart, in owner.json: for now, whether
-// lab sessions may run here. Until the owner chooses, the -labs-share flag says.
+// The owner's choices that outlive a restart, in owner.json: whether lab
+// sessions may run here, and what the machine offers once the owner changed it
+// (0: not changed, the -cpu and -mem flags say). Until the owner chooses, the
+// flags say.
 type ownerChoices struct {
 	LabsShare bool `json:"labs_share"`
+	CPUMilli  int  `json:"cpu_milli,omitempty"`
+	MemMB     int  `json:"mem_mb,omitempty"`
 }
 
 func (a *Agent) loadOwner() {
@@ -160,6 +172,11 @@ func (a *Agent) loadOwner() {
 		var c ownerChoices
 		if json.Unmarshal(b, &c) == nil {
 			a.labsShare.Store(c.LabsShare)
+			if c.CPUMilli > 0 && c.MemMB > 0 { // Run caps it at what the machine has
+				a.mu.Lock()
+				a.cfg.CPUMilli, a.cfg.MemMB, a.offerChanged = c.CPUMilli, c.MemMB, true
+				a.mu.Unlock()
+			}
 		}
 	}
 	if a.labsShare.Load() {
@@ -170,7 +187,13 @@ func (a *Agent) loadOwner() {
 }
 
 func (a *Agent) saveOwner() error {
-	b, _ := json.MarshalIndent(ownerChoices{LabsShare: a.labsShare.Load()}, "", "  ")
+	c := ownerChoices{LabsShare: a.labsShare.Load()}
+	a.mu.Lock()
+	if a.offerChanged {
+		c.CPUMilli, c.MemMB = a.cfg.CPUMilli, a.cfg.MemMB
+	}
+	a.mu.Unlock()
+	b, _ := json.MarshalIndent(c, "", "  ")
 	tmp := filepath.Join(a.cfg.StateDir, "owner.json.tmp")
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return err

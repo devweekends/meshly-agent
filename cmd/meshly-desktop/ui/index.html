@@ -681,9 +681,6 @@ async function refreshSetup(rejected) {
   if (!st.supported) {
     $("setup-title").textContent = "Share this laptop"; ico = "i-terminal";
     body.html = `<p>On ${esc(st.platform)}, run <code>agent/install-agent.sh</code> as root to install the agent.</p>`;
-  } else if (mac && !st.lima) {
-    $("setup-title").textContent = "One step before sharing"; ico = "i-terminal";
-    body.html = `<p>Meshly runs shared apps in a small Linux VM, made with Lima. Install Lima: open <b>Terminal</b>, run the command below (it needs <a href="https://brew.sh" target="_blank" rel="noopener">Homebrew</a>), then come back here.</p><pre>brew install lima</pre>`;
   } else if (!mac && !st.wsl) {
     $("setup-title").textContent = "One step before sharing"; ico = "i-terminal";
     body.html = `<p>Meshly runs shared apps inside WSL (Linux on Windows). Open <b>PowerShell as administrator</b>, run the command below, restart the PC, open <b>Ubuntu</b> from the Start menu once to finish its setup, then come back here.</p><pre>wsl --install -d Ubuntu</pre>`;
@@ -695,7 +692,7 @@ async function refreshSetup(rejected) {
     body.html = !st.bundle
       ? `<p><b>Unzip first.</b> Meshly was started from inside the zip, so it cannot find its <code>agent</code> folder. Close Meshly, right-click Meshly.zip → <b>Extract All…</b>, then open Meshly.exe from the extracted folder.</p>`
       : rejected ? `<p>Meshly's server no longer knows this laptop (it was removed from the pool, or the server was reset). Join again to keep sharing.</p>`
-      : mac ? `<p>Meshly makes a small Linux VM with Lima, installs its agent and the Podman container runtime in it, joins this Mac to your account, and starts sharing. The VM can't see your files. You can pause or change what you share at any time.${st.nest ? " This Mac can also run Edorax's labs, if you choose to share with Edorax." : ""}</p>`
+      : mac ? `<p>Meshly makes a small Linux VM with Lima${st.lima ? "" : ` (it downloads Lima first, ${esc(String(st.lima_size_mb || 50))} MB, once)`}, installs its agent and the Podman container runtime in it, joins this Mac to your account, and starts sharing. The VM can't see your files. You can pause or change what you share at any time.${st.nest ? " This Mac can also run Edorax's labs, if you choose to share with Edorax." : ""}</p>`
       : `<p>Meshly installs its agent and the Podman container runtime inside ${esc(st.distro)}, joins this laptop to your account, and starts sharing. You can pause or change what you share at any time.</p>`;
     if (st.bundle) { b.hidden = false; b.textContent = rejected ? "Join again" : "Share this laptop"; setupAction = "install"; }
   } else {

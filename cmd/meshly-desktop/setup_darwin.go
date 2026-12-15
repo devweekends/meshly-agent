@@ -41,9 +41,13 @@ const (
 	agentPort  = 7070                    // the agent's local API (start-agent.sh)
 )
 
-// limactl finds Lima's command: on the PATH, or where Homebrew puts it (an app
-// opened from Finder gets a PATH without Homebrew's folders).
+// limactl finds Lima's command: the app's own (lima.go), or one on the PATH or
+// where Homebrew puts it (an app opened from Finder gets a PATH without
+// Homebrew's folders).
 func limactl() string {
+	if p := ownLimactl(); p != "" {
+		return p
+	}
 	if p, err := exec.LookPath("limactl"); err == nil {
 		return p
 	}
@@ -141,15 +145,45 @@ func canNest() bool {
 	if _, err := fmt.Sscanf(release, "%d", &macOS); err != nil || macOS < 15 {
 		return false
 	}
-	// "limactl version 2.3.0". A version this can't read is a development
-	// build, so it counts as new enough.
+	return !limaTooOld()
+}
+
+// limaTooOld says the Lima found is older than 1.0, which Meshly's VM needs
+// (nested virtualization, its settings). "limactl version 2.3.0"; a version
+// this can't read is a development build, so it counts as new enough.
+func limaTooOld() bool {
 	var major int
 	if out, err := lima("--version").Output(); err == nil {
 		if _, err := fmt.Sscanf(string(out), "limactl version %d.", &major); err == nil && major < 1 {
-			return false
+			return true
 		}
 	}
-	return true
+	return false
+}
+
+// ensureLima makes sure there is a Lima to use: the one found, if it is 1.0
+// or later, or else the app's own, which it fetches now (lima.go) and shows
+// in the setup log as it comes.
+func ensureLima() error {
+	if limactl() != "" && !limaTooOld() {
+		return nil
+	}
+	logSetup(fmt.Sprintf("Getting Lima %s, which runs Meshly's Linux VM (%d MB, once)…\n", limaVersion, limaSizeMB))
+	last := -1
+	err := fetchLima(context.Background(), limaURL, limaSHA256, limaDir(), func(done, total int64) {
+		if total <= 0 {
+			return
+		}
+		if pct := int(done * 100 / total); pct/20 > last {
+			last = pct / 20
+			logSetup(fmt.Sprintf("  %d%%\n", last*20))
+		}
+	})
+	if err != nil {
+		return err
+	}
+	logSetup("Lima " + limaVersion + " is ready.\n")
+	return nil
 }
 
 // vmTemplate is the VM Meshly asks Lima for: Ubuntu 26.04 for the Mac's CPU,
@@ -374,7 +408,7 @@ func setupRoutes(mux *http.ServeMux) {
 		busy := setup.busy
 		setup.mu.Unlock()
 		writeJSON(w, 200, map[string]any{
-			"supported": true, "platform": "darwin", "lima": limactl() != "", "vm": vm.status,
+			"supported": true, "platform": "darwin", "lima": limactl() != "" && !limaTooOld(), "lima_size_mb": limaSizeMB, "vm": vm.status,
 			"nest": canNest(), "nested": vm.nested, "labs_notes": labsNotes(),
 			"installed": vm.status != "" && fileExists(installedMark()), "running": agentRunning(), "busy": busy,
 			"bundle": true, // the scripts are in the app; the agent comes from the server
@@ -383,11 +417,7 @@ func setupRoutes(mux *http.ServeMux) {
 	})
 	mux.HandleFunc("POST /api/setup/install", func(w http.ResponseWriter, r *http.Request) {
 		c := currentConfig()
-		switch {
-		case limactl() == "":
-			writeJSON(w, 400, map[string]string{"error": "Lima is not installed: run brew install lima in Terminal"})
-			return
-		case c.PikoUpstream == "":
+		if c.PikoUpstream == "" {
 			writeJSON(w, 400, map[string]string{"error": "enter the tunnel address in Settings first"})
 			return
 		}
@@ -407,6 +437,10 @@ func setupRoutes(mux *http.ServeMux) {
 		os.Remove(installedMark())
 		go func() {
 			defer endSetup()
+			if err := ensureLima(); err != nil {
+				logSetup("\nSetup failed: " + err.Error() + "\n")
+				return
+			}
 			if err := installInVM(c, key); err != nil {
 				logSetup("\nSetup failed: " + err.Error() + "\n")
 				return

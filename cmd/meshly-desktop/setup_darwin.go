@@ -17,6 +17,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	agentfiles "fyp/packaging/agent"
@@ -330,16 +332,8 @@ func startVM(restart bool) error {
 			return fmt.Errorf("Lima could not stop the VM: %w", err)
 		}
 	case "":
-		tmpl := filepath.Join(dataDir(), "lima-meshly.yaml")
-		if err := os.WriteFile(tmpl, []byte(vmTemplate(nest)), 0o644); err != nil {
+		if err := createVM(nest); err != nil {
 			return err
-		}
-		logSetup("Creating Meshly's Linux VM with Lima (the first time, Lima downloads Ubuntu: about 900 MB)…\n")
-		if !nest {
-			logSetup("This Mac shares apps. Edorax's labs need an Apple M3 chip or later, macOS 15 or later and Lima 1.0 or later.\n")
-		}
-		if err := runLima(lima("create", "--name="+vmName, "--tty=false", tmpl)); err != nil {
-			return fmt.Errorf("Lima could not create the VM: %w", err)
 		}
 		vm = vmState{nested: nest, noVsock: true}
 	}
@@ -362,6 +356,64 @@ func startVM(restart bool) error {
 		return fmt.Errorf("Lima could not start the VM: %w", err)
 	}
 	return nil
+}
+
+// createVM makes the VM from the app's template and leaves it stopped. Lima's
+// create downloads Ubuntu the first time (about 900 MB) and makes the VM's
+// disk (checked with Lima 2.3), so the slow part of a first setup is done.
+func createVM(nest bool) error {
+	tmpl := filepath.Join(dataDir(), "lima-meshly.yaml")
+	if err := os.WriteFile(tmpl, []byte(vmTemplate(nest)), 0o644); err != nil {
+		return err
+	}
+	logSetup("Creating Meshly's Linux VM with Lima (the first time, Lima downloads Ubuntu: about 900 MB)…\n")
+	if !nest {
+		logSetup("This Mac shares apps. Edorax's labs need an Apple M3 chip or later, macOS 15 or later and Lima 1.0 or later.\n")
+	}
+	if err := runLima(lima("create", "--name="+vmName, "--tty=false", tmpl)); err != nil {
+		return fmt.Errorf("Lima could not create the VM: %w", err)
+	}
+	return nil
+}
+
+// Getting this Mac ready needs no account: Lima, and the VM made but not
+// started. On a first run the app does it while the person signs up
+// (prepareAhead), so after they sign in only the agent's install is left.
+var (
+	prepMu    sync.Mutex
+	preparing atomic.Bool
+)
+
+// prepareVM gets Lima (lima.go) and creates the VM when there is none. A call
+// while another runs waits for it, then finds both there.
+func prepareVM() error {
+	prepMu.Lock()
+	defer prepMu.Unlock()
+	preparing.Store(true)
+	defer preparing.Store(false)
+	if err := ensureLima(); err != nil {
+		return err
+	}
+	if vmStatus() == "" {
+		return createVM(canNest())
+	}
+	return nil
+}
+
+// prepareAhead starts prepareVM in the background on a first run: no setup has
+// run on this Mac (no setup log) and there is no VM. A Mac whose owner removed
+// the VM later is not set up again unasked.
+func prepareAhead() {
+	if fileExists(setupLogPath()) || vmStatus() != "" {
+		return
+	}
+	os.MkdirAll(filepath.Dir(setupLogPath()), 0o755)
+	os.WriteFile(setupLogPath(), []byte("Getting this Mac ready while you sign in…\n"), 0o644)
+	go func() {
+		if err := prepareVM(); err != nil {
+			logSetup("\nGetting this Mac ready failed: " + err.Error() + ". Share this laptop tries again.\n")
+		}
+	}()
 }
 
 // labsNotes is what the last setup said about Edorax's labs (its log holds
@@ -409,7 +461,8 @@ func setupRoutes(mux *http.ServeMux) {
 		setup.mu.Unlock()
 		writeJSON(w, 200, map[string]any{
 			"supported": true, "platform": "darwin", "lima": limactl() != "" && !limaTooOld(), "lima_size_mb": limaSizeMB, "vm": vm.status,
-			"nest": canNest(), "nested": vm.nested, "labs_notes": labsNotes(),
+			// preparing: getting Lima and the VM ready, before the account (prepareAhead)
+			"preparing": preparing.Load(), "nest": canNest(), "nested": vm.nested, "labs_notes": labsNotes(),
 			"installed": vm.status != "" && fileExists(installedMark()), "running": agentRunning(), "busy": busy,
 			"bundle": true, // the scripts are in the app; the agent comes from the server
 			"log":    tail(setupLogPath(), 4000),
@@ -433,11 +486,17 @@ func setupRoutes(mux *http.ServeMux) {
 			return
 		}
 		os.MkdirAll(filepath.Dir(setupLogPath()), 0o755)
-		os.WriteFile(setupLogPath(), []byte("Setting up this Mac…\n"), 0o644)
+		if preparing.Load() { // the log tells how getting Lima and the VM goes: keep it
+			logSetup("\nSetting up this Mac: the agent's install follows once the VM is ready…\n")
+		} else {
+			os.WriteFile(setupLogPath(), []byte("Setting up this Mac…\n"), 0o644)
+		}
 		os.Remove(installedMark())
 		go func() {
 			defer endSetup()
-			if err := ensureLima(); err != nil {
+			// Lima and the VM: done already when the app got them ahead, or
+			// waits for that to finish.
+			if err := prepareVM(); err != nil {
 				logSetup("\nSetup failed: " + err.Error() + "\n")
 				return
 			}

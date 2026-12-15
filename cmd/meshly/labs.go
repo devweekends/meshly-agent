@@ -55,7 +55,7 @@ func labTools(server string) {
 		fmt.Fprintf(os.Stderr, "warning: the lab tools: %v: this server can't run Edorax's labs\n", err)
 		return
 	}
-	fmt.Println("lab tools installed: run meshly labs on to let Edorax's learners use this server")
+	fmt.Println("lab tools installed, for Edorax's labs")
 }
 
 // unpackLabTools checks a bundle against its SHA256SUMS and puts it in dir

@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The agent's scripts reach the VM as a tar stream: a whole archive, every
@@ -106,5 +107,22 @@ Setup failed: exit status 1
 	}
 	if got := labsNotes(); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("got %q\nwant %q", got, want)
+	}
+}
+
+// A Mac whose app has run a setup before (it has a setup log) is not set up
+// again unasked when its VM is gone: its owner may have removed the VM.
+func TestPrepareAheadOnlyOnAFirstRun(t *testing.T) {
+	t.Setenv("MESHLY_DATA", t.TempDir())
+	if err := os.WriteFile(setupLogPath(), []byte("Setting up this Mac…\nDone. This Mac is sharing.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	prepareAhead()
+	time.Sleep(50 * time.Millisecond)
+	if preparing.Load() {
+		t.Fatal("it started getting the Mac ready again")
+	}
+	if b, _ := os.ReadFile(setupLogPath()); !strings.HasSuffix(string(b), "Done. This Mac is sharing.\n") {
+		t.Fatalf("the setup log changed: %q", b)
 	}
 }

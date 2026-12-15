@@ -15,3 +15,5 @@ func setupRoutes(mux *http.ServeMux) {
 		writeJSON(w, 200, map[string]any{"supported": false, "platform": runtime.GOOS})
 	})
 }
+
+func prepareAhead() {}

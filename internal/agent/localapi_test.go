@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -158,5 +159,35 @@ func TestInstalledLabTools(t *testing.T) {
 	// Machines run jailed: without the jailer, this machine can't run labs.
 	if kvmWorks() && !strings.Contains(why, "jailer") {
 		t.Fatalf("no jailer, and the machine runs labs: %v %q", ok, why)
+	}
+}
+
+// The owner's offer (POST /local/limits) is kept in owner.json and wins over
+// the -cpu and -mem flags after a restart; without one, the flags say.
+func TestLocalLimitsKept(t *testing.T) {
+	dir := t.TempDir()
+	a := New(Config{StateDir: dir, CPUMilli: 2000, MemMB: 2048})
+	a.loadOwner()
+	srv := httptest.NewServer(a.localMux())
+	defer srv.Close()
+	maxCPU, maxMem := a.host.MaxOffer()
+	cpu, mem := min(3000, maxCPU), min(3072, maxMem)
+	res, err := http.Post(srv.URL+"/local/limits", "application/json", strings.NewReader(fmt.Sprintf(`{"cpu_milli":%d,"mem_mb":%d}`, cpu, mem)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK || a.cfg.CPUMilli != cpu || a.cfg.MemMB != mem {
+		t.Fatalf("set the offer: %d, now %d mCPU %d MB", res.StatusCode, a.cfg.CPUMilli, a.cfg.MemMB)
+	}
+	again := New(Config{StateDir: dir, CPUMilli: 2000, MemMB: 2048})
+	again.loadOwner()
+	if again.cfg.CPUMilli != cpu || again.cfg.MemMB != mem {
+		t.Fatalf("after a restart the offer is %d mCPU %d MB, not the owner's %d and %d", again.cfg.CPUMilli, again.cfg.MemMB, cpu, mem)
+	}
+	fresh := New(Config{StateDir: t.TempDir(), CPUMilli: 2000, MemMB: 2048})
+	fresh.loadOwner()
+	if fresh.cfg.CPUMilli != 2000 || fresh.cfg.MemMB != 2048 {
+		t.Fatalf("with no owner.json the flags should say: %d mCPU %d MB", fresh.cfg.CPUMilli, fresh.cfg.MemMB)
 	}
 }

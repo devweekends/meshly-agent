@@ -74,10 +74,15 @@ const (
 	labBootSecs        = 60
 	labDiskMB          = 8192 // a template's disk: a sparse file, it takes only what it holds
 	labStoreGB         = 100
-	labGuestWait       = 90 * time.Second
-	labRestoreWait     = 30 * time.Second
-	labNetPrefix       = "10.66.0."
-	labPreloadDir      = "/var/lib/cc-labs/images" // in a VM lab's disk: images Docker loads before setup
+	// labGuestWait is how long a machine that boots (not one restored from a
+	// snapshot) has for its guest agent to answer. It returns at the first
+	// answer, so it costs nothing on a fast machine; on a laptop that runs labs
+	// under nested virtualization (a Mac's Lima VM), a VM lab's systemd can take
+	// minutes to get there while other labs run.
+	labGuestWait   = 5 * time.Minute
+	labRestoreWait = 30 * time.Second
+	labNetPrefix   = "10.66.0."
+	labPreloadDir  = "/var/lib/cc-labs/images" // in a VM lab's disk: images Docker loads before setup
 	// Jailed machines each run as a user of their own, from labJailUID on:
 	// far above people's users and the ranges Podman and systemd-nspawn
 	// give containers, and below 2^31. Their group reads what they share:
@@ -122,6 +127,10 @@ fi`
 // labVMStartSecs bounds labVMStart: the waits for the boot and for Docker,
 // then the image loads.
 const labVMStartSecs = 900
+
+// labVMPrepareSecs is the most a new VM disk's clean-up after its first boot
+// may take (it syncs the disk): 120 s was too little under nested virtualization.
+const labVMPrepareSecs = 600
 
 // labVMPrepareDone ends a vm: true disk's first boot (prepareVMDisk): Docker
 // stops cleanly with the images loaded, and the machine forgets this boot, as
@@ -1237,7 +1246,7 @@ func (m *labManager) prepareVMDisk(machine proto.LabMachineSpec, t *labTemplate,
 	if err := m.vmStart(ctx, machine, vm); err != nil {
 		return err
 	}
-	r, err := execGuest(ctx, vm, labguest.Request{Script: labVMPrepareDone, Timeout: 120})
+	r, err := execGuest(ctx, vm, labguest.Request{Script: labVMPrepareDone, Timeout: labVMPrepareSecs})
 	if err != nil {
 		return err
 	}
@@ -1753,6 +1762,12 @@ func bakedImage(image, script string) string {
 	return "localhost/cc-labs-bake:" + hex.EncodeToString(sum[:12])
 }
 
+// bakeTrap goes before a bake's script (not into its cache key): when a line
+// stops the script, its last line of output says which, even when the line
+// sent its own output to /dev/null, as a build's warm-up often does.
+const bakeTrap = `trap 's=$?; echo "the build stopped at: $BASH_COMMAND (exit $s)" >&2' ERR
+`
+
 // bake fills mnt with the image's files after its packages and build script.
 // The first bake of an image and script keeps its result (bakedImage); later
 // ones start from that, with no network. Whichever it starts from must be
@@ -1778,7 +1793,7 @@ func (m *labManager) bake(machine proto.LabMachineSpec, mnt, name string) error 
 			if err := imageForThisCPU(podman, machine.Image, machine.Image); err != nil {
 				return err
 			}
-			if out, err := podman("run", "--name", name, "--network", "host", "--entrypoint", "bash", machine.Image, "-c", script); err != nil {
+			if out, err := podman("run", "--name", name, "--network", "host", "--entrypoint", "bash", machine.Image, "-c", bakeTrap+script); err != nil {
 				return fmt.Errorf("packages and build: %s", lastLines(out, 3))
 			}
 			if out, err := podman("commit", "-q", name, baked); err != nil {

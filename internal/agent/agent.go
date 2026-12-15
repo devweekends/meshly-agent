@@ -93,6 +93,7 @@ type Agent struct {
 	http *http.Client
 
 	mu            sync.Mutex
+	offerChanged  bool // the owner set the offer (POST /local/limits): owner.json keeps it
 	desired       proto.SyncResponse
 	trafficCarry  map[string]proto.Traffic // by endpoint, until a copy's reading carries it (metrics.go)
 	starting      map[string]bool

@@ -52,6 +52,7 @@ func main() {
 		return
 	}
 	loadConfig()
+	prepareAhead() // a Mac's first run: Lima and the VM while the person signs up
 	go deviceLoop()
 
 	l, err := net.Listen("tcp", listenAddr())
@@ -116,7 +117,10 @@ func ownWindowOnly(host string, h http.Handler) http.Handler {
 
 func handleAccount(w http.ResponseWriter, r *http.Request) {
 	c := currentConfig()
-	writeJSON(w, 200, map[string]any{"signed_in": c.Session != "", "email": c.Email, "name": c.Name, "coordinator": c.Coordinator})
+	// returning: someone signed in on this app before, so it opens on Log in;
+	// a first run opens on Sign up.
+	writeJSON(w, 200, map[string]any{"signed_in": c.Session != "", "email": c.Email, "name": c.Name, "coordinator": c.Coordinator,
+		"returning": c.Returning || c.Email != ""})
 }
 
 func handleSignIn(path string) http.HandlerFunc {
@@ -140,7 +144,7 @@ func handleSignIn(path string) http.HandlerFunc {
 			return
 		}
 		c := currentConfig()
-		c.Session, c.Email, c.Name = reply.Token, reply.User.Email, reply.User.Name
+		c.Session, c.Email, c.Name, c.Returning = reply.Token, reply.User.Email, reply.User.Name, true
 		if err := saveConfig(c); err != nil {
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
 			return

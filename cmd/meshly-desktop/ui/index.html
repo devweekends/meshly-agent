@@ -228,6 +228,7 @@ details pre{margin:0 24px 20px;padding:12px;max-height:260px;overflow:auto;borde
 .auth-box{width:100%;max-width:380px;display:flex;flex-direction:column;gap:24px}
 .auth-box h1{font-size:28px;line-height:34px;font-weight:800;letter-spacing:-.025em}
 .auth-foot{font-size:13px;color:var(--fg-3);text-align:center}
+.prep{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--fg-2)} .prep svg{color:var(--ok-fg)}
 .person{display:flex;align-items:center;gap:12px}
 .avatar{width:40px;height:40px;border-radius:50%;background:var(--surface-3);color:var(--fg-2);display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:600;flex:none}
 
@@ -255,6 +256,7 @@ details pre{margin:0 24px 20px;padding:12px;max-height:260px;overflow:auto;borde
   <symbol id="i-share" viewBox="0 0 24 24"><path d="M12 3v12"/><path d="m8 11 4 4 4-4"/><path d="M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/></symbol>
   <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></symbol>
   <symbol id="i-logout" viewBox="0 0 24 24"><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
   <symbol id="i-box" viewBox="0 0 24 24"><path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z"/><path d="M12 22V12"/><path d="m3.3 7 7.703 4.734a2 2 0 0 0 1.994 0L20.7 7"/></symbol>
   <symbol id="wordmark" viewBox="11 14 431 95.5"><g transform="translate(10.000 9.000) scale(0.9444444)" fill="var(--brand)" stroke="none"><path d="M 48 9 C 52 6 56 6 61 9 L 96 33 C 101 36 103 40 103 45 L 103 78 C 103 85 99 90 93 91 C 88 92 83 90 79 86 C 76 83 76 79 76 76 L 76 58 C 76 55 75 53 72 51 L 39 28 C 33 24 32 20 34 16 C 35 13 40 10 48 9 Z M 23 31 C 27 28 30 29 34 32 L 66 54 C 69 57 70 60 70 63 L 70 74 C 70 81 64 85 58 83 C 56 82 54 81 52 80 L 12 52 C 6 48 5 43 8 39 C 11 36 17 32 23 31 Z M 8 58 C 10 56 13 56 16 58 L 25 64 C 27 65 28 67 28 70 L 28 76 C 28 79 27 81 25 83 L 20 87 C 17 90 14 91 10 91 C 4 91 2 86 2 81 L 2 65 C 2 62 4 59 8 58 Z"/></g><g transform="translate(131.800 90.187) scale(0.89603966 -0.89603966)" fill="var(--fg)" stroke="none"><path d="M 4.688 0.000 L 21.922 0.000 L 21.922 31.500 C 21.922 36.281 21.578 45.016 21.391 53.375 C 23.781 44.875 26.219 36.188 27.734 31.500 L 38.375 0.000 L 52.594 0.000 L 63.031 31.500 C 64.594 36.375 67.094 45.516 69.531 54.344 C 69.344 45.703 68.953 36.469 68.953 31.500 L 68.953 0.000 L 86.188 0.000 L 86.188 72.750 L 60.156 72.750 L 50.875 44.188 C 49.516 39.547 47.312 31.547 45.516 24.656 C 43.703 31.547 41.453 39.547 40.047 44.188 L 30.672 72.750 L 4.688 72.750 L 4.688 0.000 Z M 119.979 -1.172 C 133.010 -1.172 143.416 6.109 145.307 16.500 L 130.229 16.500 C 129.010 13.094 125.494 10.938 120.557 10.938 C 113.916 10.938 110.010 15.094 109.822 21.625 L 145.697 21.625 L 145.697 26.172 C 145.697 41.797 135.010 52.734 119.525 52.734 C 104.244 52.734 93.416 41.500 93.416 25.781 C 93.416 10.062 104.150 -1.172 119.979 -1.172 Z M 109.916 31.688 C 110.650 37.109 114.307 40.328 119.979 40.328 C 125.588 40.328 129.291 37.109 130.025 31.688 L 109.916 31.688 Z M 175.484 -1.266 C 189.938 -1.266 199.703 5.859 199.703 16.453 C 199.703 24.125 194.734 28.562 184.125 30.516 L 173.781 32.422 C 170.219 33.109 168.219 34.516 168.219 36.672 C 168.219 39.203 170.750 41.109 175.141 41.109 C 179.594 41.109 182.812 38.422 182.906 34.812 L 198.391 34.812 C 198.094 45.797 188.969 52.641 174.562 52.641 C 160.203 52.641 151.469 46.094 151.469 35.891 C 151.469 27.734 156.891 22.516 167.047 20.703 L 176.375 19.047 C 180.469 18.312 182.625 16.938 182.625 14.703 C 182.625 12.109 179.891 10.297 175.250 10.297 C 170.312 10.297 167.328 12.703 166.844 16.500 L 150.297 16.500 C 151.219 5.516 161.234 -1.266 175.484 -1.266 Z M 223.389 28.031 C 223.389 35.062 226.811 38.328 232.123 38.328 C 237.451 38.328 240.529 35.016 240.529 28.906 L 240.529 0.000 L 257.326 0.000 L 257.326 32.422 C 257.326 45.125 250.779 52.688 239.607 52.688 C 232.029 52.688 226.857 49.266 223.389 43.609 L 223.389 72.750 L 206.592 72.750 L 206.592 0.000 L 223.389 0.000 L 223.389 28.031 Z M 283.496 72.750 L 266.699 72.750 L 266.699 0.000 L 283.496 0.000 L 283.496 72.750 Z M 294.480 -20.406 L 305.762 -20.406 C 314.402 -20.406 319.340 -16.609 322.855 -7.281 L 345.074 51.562 L 327.684 51.562 L 319.918 27.828 C 318.793 24.266 317.730 20.656 316.746 17.047 C 315.730 20.656 314.699 24.266 313.574 27.828 L 305.965 51.562 L 288.387 51.562 L 308.199 0.094 L 307.324 -2.250 C 306.105 -6.000 305.121 -7.375 301.605 -7.375 L 294.480 -7.375 L 294.480 -20.406 Z"/></g></symbol>
 </svg>
@@ -277,10 +279,12 @@ details pre{margin:0 24px 20px;padding:12px;max-height:260px;overflow:auto;borde
         <label>Email<input id="a-email" type="email" autocomplete="email"></label>
         <label>Password<input id="a-pass" type="password" autocomplete="current-password"></label>
         <button class="linkbtn small" type="button" id="a-forgot">Forgot password?</button>
-        <p class="small muted" id="cloud-row" hidden>Laptops share into the community cloud. An organization's admin and server maintainers add its servers with the ccloud CLI and their own server keys.</p>
+        <p class="small muted" id="cloud-row" hidden>Laptops share into the community cloud. An organization's admin and server maintainers add its servers with the meshly command and their own server keys.</p>
+        <p class="small muted" id="share-row" hidden></p>
         <div class="err" id="auth-err" role="alert"></div>
         <button class="btn primary lg block" type="submit" id="auth-btn">Log in</button>
       </form>
+      <p class="prep" id="prep-row" aria-live="polite" hidden></p>
       <p class="auth-foot">Server <span id="auth-server" class="tnum"></span> · <button class="linkbtn" type="button" id="auth-change">Change</button></p>
       <form id="auth-server-form" class="card card-b" novalidate hidden>
         <label>Meshly server<input id="as-cp" spellcheck="false"></label>
@@ -459,7 +463,9 @@ async function api(path, opts = {}) {
 function setConn(which, kind, text) { $("dot-" + which).className = "dot " + kind; $(which + "-state").textContent = text; }
 
 // ---------- account
-let account = null, signup = false;
+// autoShare: the person just signed in here, so a computer that isn't
+// sharing yet starts at once (the sign-in screen says so).
+let account = null, signup = false, autoShare = false;
 function setTab(isSignup) {
   signup = isSignup;
   $("tab-login").setAttribute("aria-selected", !isSignup); $("tab-signup").setAttribute("aria-selected", isSignup);
@@ -479,7 +485,7 @@ $("auth-form").addEventListener("submit", async e => {
   // Laptops are the community cloud's: organizations bring servers through the CLI.
   const org = {mode: "community"};
   $("auth-btn").disabled = true;
-  try { await api(signup ? "/api/signup" : "/api/login", {method: "POST", body: JSON.stringify(signup ? {email, password, name, role: "provider", org} : {email, password})}); $("a-pass").value = ""; await start(); }
+  try { await api(signup ? "/api/signup" : "/api/login", {method: "POST", body: JSON.stringify(signup ? {email, password, name, role: "provider", org} : {email, password})}); $("a-pass").value = ""; autoShare = true; await start(); }
   catch (err) { $("auth-err").textContent = err.message; }
   $("auth-btn").disabled = false;
 });
@@ -494,7 +500,22 @@ $("auth-server-form").addEventListener("submit", async e => {
 });
 async function showAuth() {
   account = null; $("shell").hidden = true; $("auth").hidden = false;
-  try { const a = await api("/api/account"); $("auth-server").textContent = a.coordinator.replace(/^https?:\/\//, ""); } catch (e) {}
+  // A first run opens on Sign up; someone who signed in here before, on Log in.
+  try { const a = await api("/api/account"); $("auth-server").textContent = a.coordinator.replace(/^https?:\/\//, ""); setTab(!a.returning); } catch (e) {}
+  refreshAuthNotes();
+}
+// Before the account: what signing in starts here, and, on a Mac's first run,
+// how getting it ready goes (Lima and the VM download while the person signs up).
+async function refreshAuthNotes() {
+  const st = await api("/api/setup/status").catch(() => null);
+  const mac = !!st && st.platform === "darwin";
+  const auto = !!st && st.supported && !st.installed && st.bundle && (mac || st.wsl);
+  $("share-row").hidden = !auto;
+  if (auto) $("share-row").textContent = `Once you're signed in, Meshly starts sharing this ${mac ? "Mac" : "laptop"}: up to 2 cores and 2 GB of memory to start, at the lowest priority. You can pause or change it at any time.`;
+  const prep = mac && auto ? (st.preparing ? `<span class="spin" aria-hidden="true"></span><span>Getting this Mac ready while you sign up: Lima and a small Linux VM, about 1 GB, once.</span>`
+    : st.vm ? `${icon("i-check")}<span>This Mac is ready to share.</span>` : "") : "";
+  $("prep-row").hidden = !prep;
+  $("prep-row").html = prep;
 }
 // Forgot password: the server's page opens in the person's own browser (decision 0043).
 $("a-forgot").onclick = async () => {
@@ -521,7 +542,7 @@ function showLimits() {
 }
 ["lim-cpu","lim-mem"].forEach(id => $(id).addEventListener("input", () => { limitsDirty = true; $("lim-err").textContent = ""; showLimits(); }));
 async function refreshLaptop() {
-  try { local = await api("/api/local/status"); setConn("agent", local.paused ? "" : "ok", local.paused ? "Paused" : "Running"); }
+  try { local = await api("/api/local/status"); autoShare = false; setConn("agent", local.paused ? "" : "ok", local.paused ? "Paused" : "Running"); }
   catch (e) { local = null; setConn("agent", "bad", "Not running"); }
   // A laptop that was removed (or a server that was reset) must join again.
   const rejected = local && /unknown machine token/.test(local.last_error || "");
@@ -686,7 +707,7 @@ async function refreshSetup(rejected) {
     body.html = `<p>Meshly runs shared apps inside WSL (Linux on Windows). Open <b>PowerShell as administrator</b>, run the command below, restart the PC, open <b>Ubuntu</b> from the Start menu once to finish its setup, then come back here.</p><pre>wsl --install -d Ubuntu</pre>`;
   } else if (st.busy) {
     $("setup-title").textContent = "Setting up this laptop…";
-    body.html = `<p style="display:flex;align-items:center;gap:10px"><span class="spin" aria-hidden="true"></span>${mac ? "Setting up Meshly's Linux VM and its agent. The first time, this takes a few minutes." : `Installing in ${esc(st.distro)}. This takes a minute or two the first time.`}</p>`;
+    body.html = `<p style="display:flex;align-items:center;gap:10px"><span class="spin" aria-hidden="true"></span>${mac ? (st.preparing ? "Downloading Lima and Meshly's Linux VM, about 1 GB, once. Then Meshly installs its agent and starts sharing." : "Setting up Meshly's Linux VM and its agent. The first time, this takes a few minutes.") : `Installing in ${esc(st.distro)}. This takes a minute or two the first time.`}</p>`;
   } else if (!st.installed || rejected) {
     $("setup-title").textContent = rejected ? "Join Meshly again" : "Share this laptop"; ico = rejected ? "i-refresh" : "i-share";
     body.html = !st.bundle
@@ -695,6 +716,8 @@ async function refreshSetup(rejected) {
       : mac ? `<p>Meshly makes a small Linux VM with Lima${st.lima ? "" : ` (it downloads Lima first, ${esc(String(st.lima_size_mb || 50))} MB, once)`}, installs its agent and the Podman container runtime in it, joins this Mac to your account, and starts sharing. The VM can't see your files. You can pause or change what you share at any time.${st.nest ? " This Mac can also run Edorax's labs, if you choose to share with Edorax." : ""}</p>`
       : `<p>Meshly installs its agent and the Podman container runtime inside ${esc(st.distro)}, joins this laptop to your account, and starts sharing. You can pause or change what you share at any time.</p>`;
     if (st.bundle) { b.hidden = false; b.textContent = rejected ? "Join again" : "Share this laptop"; setupAction = "install"; }
+    // Just signed in on a computer that isn't sharing yet: start at once.
+    if (autoShare && st.bundle && !rejected) { autoShare = false; b.click(); }
   } else {
     $("setup-title").textContent = "Start sharing"; ico = "i-play";
     body.html = mac ? `<p>The agent is installed in ${where} but not running${st.vm === "Running" ? "" : " (the VM stops when the Mac restarts)"}.</p>`
@@ -840,7 +863,7 @@ async function refreshServer() {
   return true;
 }
 async function refresh(full) {
-  if (!account) return;
+  if (!account) { if (!$("auth").hidden) refreshAuthNotes(); return; }
   tick++;
   try {
     if (tick % 5 === 1 || full) { if (!(await refreshServer())) return; }

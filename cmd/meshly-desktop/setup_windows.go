@@ -211,3 +211,7 @@ func afterAddressChange(c Config) string {
 	}
 	return "Saved. The agent on this laptop now uses the new addresses."
 }
+
+// prepareAhead: on Windows, setting up needs the account's key from the start
+// (the installer in WSL joins as it installs), so nothing is fetched ahead.
+func prepareAhead() {}

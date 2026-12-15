@@ -437,6 +437,24 @@ func join(args []string) {
 	if saved.Server != "" && strings.TrimSuffix(saved.Server, "/") != *server {
 		c.Token = "" // a session for another platform
 	}
+	// Everything that needs no account comes first, so the agent starts as
+	// soon as the person allows this computer in the browser.
+	var jc struct {
+		TunnelURL string `json:"tunnel_url"`
+	}
+	if err := call(config{Server: c.Server}, "GET", "/api/v1/join-config", nil, &jc); err != nil || jc.TunnelURL == "" {
+		die("could not read the platform's tunnel address: %v", err)
+	}
+	fmt.Println("downloading the agent…")
+	if err := download(c.Server+"/download/agent-linux-"+runtime.GOARCH, agentBin); err != nil {
+		die("download the agent: %v", err)
+	}
+	if !*builder {
+		labTools(c.Server) // labs.go: for Edorax's labs, when the owner says so
+	}
+	// The owner's own computer (no key from an organization or for a builder):
+	// after it joins, they may share it with Edorax's labs, and its page opens.
+	owner := *key == ""
 	if *key == "" && c.Token == "" {
 		// Allowed in the browser (device.go): the page shows this computer's
 		// name and what it shares, and gives a key once the person allows it.
@@ -457,19 +475,6 @@ func join(args []string) {
 		}
 		*key = out.Join.Key
 		fmt.Printf("promised %d mCPU and %d MB as %q\n", *cpu, *mem, *name)
-	}
-	var jc struct {
-		TunnelURL string `json:"tunnel_url"`
-	}
-	if err := call(config{Server: c.Server}, "GET", "/api/v1/join-config", nil, &jc); err != nil || jc.TunnelURL == "" {
-		die("could not read the platform's tunnel address: %v", err)
-	}
-	fmt.Println("downloading the agent…")
-	if err := download(c.Server+"/download/agent-linux-"+runtime.GOARCH, agentBin); err != nil {
-		die("download the agent: %v", err)
-	}
-	if !*builder {
-		labTools(c.Server) // labs.go: for Edorax's labs, when the owner says so
 	}
 	os.MkdirAll(filepath.Dir(agentEnv), 0o700)
 	env := fmt.Sprintf("CP=%s\nPIKO_URL=%s\nKEY=%s\nNAME=%s\nCPU=%d\nMEM=%d\n", c.Server, jc.TunnelURL, *key, *name, *cpu, *mem)
@@ -509,10 +514,57 @@ WantedBy=multi-user.target
 		time.Sleep(time.Second)
 		if st, err := local("GET", "/local/status", nil); err == nil && st["last_sync_ok"] != nil && st["last_sync_ok"].(float64) > 0 {
 			fmt.Printf("joined as %v: it now shows in the dashboard\n", st["machine_id"])
+			if owner {
+				afterJoin(c.Server, st)
+			} else if labsPossible(st) && !*builder {
+				fmt.Println("it can run Edorax's labs: meshly labs on lets Edorax's learners use it")
+			}
 			return
 		}
 	}
 	fmt.Println("the agent is running but has not synced yet: see meshly logs")
+}
+
+// afterJoin, for the owner's own computer: whether to share it with Edorax's
+// labs too (asked when it can run them and there is a terminal to answer in),
+// then its page in the dashboard, which shows its compute.
+func afterJoin(server string, st map[string]any) {
+	if labsPossible(st) {
+		if interactive() {
+			fmt.Print("\nShare this computer with Edorax's labs too? Learners' hands-on labs then run here instead of apps,\nand you earn credits while they run. [y/N] ")
+			line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+			if a := strings.ToLower(strings.TrimSpace(line)); a == "y" || a == "yes" {
+				if _, err := local("POST", "/local/labs", map[string]bool{"share": true}); err != nil {
+					fmt.Fprintf(os.Stderr, "warning: labs were not switched on (%v): try meshly labs on\n", err)
+				} else {
+					fmt.Println("it now runs Edorax's labs instead of apps; meshly labs off stops that")
+				}
+			} else {
+				fmt.Println("it shares apps; meshly labs on shares it with Edorax's labs at any time")
+			}
+		} else {
+			fmt.Println("it can run Edorax's labs: meshly labs on lets Edorax's learners use it")
+		}
+	}
+	page := fmt.Sprintf("%s/provide/%v", server, st["machine_id"])
+	if openBrowser(page) {
+		fmt.Println("\nyour browser shows this computer's page, with what it shares and earns:\n  " + page)
+	} else {
+		fmt.Println("\nthis computer's page, with what it shares and earns:\n  " + page)
+	}
+}
+
+// labsPossible says the agent can run Edorax's labs here (its local status).
+func labsPossible(st map[string]any) bool {
+	l, _ := st["labs"].(map[string]any)
+	p, _ := l["possible"].(bool)
+	return p
+}
+
+// interactive says a person can answer questions: the input is a terminal.
+func interactive() bool {
+	st, err := os.Stdin.Stat()
+	return err == nil && st.Mode()&os.ModeCharDevice != 0
 }
 
 // most is the most this server can share: all but the system's reserve (a
@@ -527,7 +579,7 @@ func most() (int, int) {
 // Without a terminal (a script), or with --cpu and --mem, nothing is asked.
 func askShare(cpu, mem int) (int, int) {
 	maxCPU, maxMem := most()
-	if st, err := os.Stdin.Stat(); err == nil && st.Mode()&os.ModeCharDevice != 0 && (cpu == 0 || mem == 0) {
+	if interactive() && (cpu == 0 || mem == 0) {
 		fmt.Printf("This server has %d cores and %.1f GB of memory. It can share up to %g cores and %.1f GB; the rest stays for the system.\n",
 			runtime.NumCPU(), float64(memTotalMB())/1024, float64(maxCPU)/1000, float64(maxMem)/1024)
 		in := bufio.NewReader(os.Stdin)

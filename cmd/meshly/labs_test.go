@@ -84,3 +84,20 @@ func TestUnpackLabTools(t *testing.T) {
 		}
 	}
 }
+
+// After joining, the owner is asked about Edorax's labs only when the agent
+// says this computer can run them.
+func TestLabsPossible(t *testing.T) {
+	for _, c := range []struct {
+		st   map[string]any
+		want bool
+	}{
+		{map[string]any{"labs": map[string]any{"possible": true}}, true},
+		{map[string]any{"labs": map[string]any{"possible": false, "problem": "no /dev/kvm"}}, false},
+		{map[string]any{}, false}, // an older agent
+	} {
+		if got := labsPossible(c.st); got != c.want {
+			t.Errorf("%v: %v, want %v", c.st, got, c.want)
+		}
+	}
+}

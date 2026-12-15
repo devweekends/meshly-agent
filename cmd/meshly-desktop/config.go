@@ -20,6 +20,7 @@ type Config struct {
 	Name         string `json:"name,omitempty"`
 	AgentAPI     string `json:"agent_api"`             // the agent's local API on this laptop
 	CapacityID   string `json:"capacity_id,omitempty"` // this laptop's capacity promise, reused when it joins again
+	Returning    bool   `json:"returning,omitempty"`   // someone signed in on this app before (kept when logging out)
 }
 
 var (

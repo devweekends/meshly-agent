@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"time"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // Health checks: a copy that runs is not always a copy that works. An app can

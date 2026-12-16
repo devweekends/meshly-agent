@@ -16,9 +16,9 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"fyp/internal/proto"
-	wire "fyp/internal/tunnel"
-	"fyp/internal/vpsdisk"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
+	wire "github.com/devweekends/meshly-control-plane/pkg/tunnel"
+	"github.com/devweekends/meshly-control-plane/pkg/vpsdisk"
 )
 
 // fakeVPSRuntime is a stand-in for podman: it records every call in calls, prints

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // The rules, step by step: failures in the grace period don't count; a pass

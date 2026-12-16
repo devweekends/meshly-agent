@@ -2,13 +2,13 @@ package agent
 
 // Lab sessions (contracts/labs-api.yaml): on a machine with the labs role,
 // each of a session's machines is a Firecracker microVM (internal/microvm)
-// with the guest agent (internal/labguest) as its init.
+// with the guest agent (the control plane's pkg/labguest) as its init.
 //
 // A lab with one machine starts from a snapshot. Its first session makes the
 // template, once per lab version: the image becomes a disk with the guest
 // agent in it, the machine boots, runs the lab's setup and boot scripts, and
 // is snapshotted. Every session then restores that snapshot on a reflink copy
-// of the template's disk (the VPS disk store, internal/vpsdisk), in a
+// of the template's disk (the VPS disk store, the control plane's pkg/vpsdisk), in a
 // fraction of a second.
 //
 // A lab with more machines (up to five) boots them, each from a reflink copy
@@ -58,11 +58,11 @@ import (
 	"syscall"
 	"time"
 
-	"fyp/internal/labguest"
-	"fyp/internal/microvm"
-	"fyp/internal/proto"
-	wire "fyp/internal/tunnel"
-	"fyp/internal/vpsdisk"
+	"github.com/devweekends/meshly-agent/internal/microvm"
+	"github.com/devweekends/meshly-control-plane/pkg/labguest"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
+	wire "github.com/devweekends/meshly-control-plane/pkg/tunnel"
+	"github.com/devweekends/meshly-control-plane/pkg/vpsdisk"
 )
 
 const (

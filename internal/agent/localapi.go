@@ -10,7 +10,7 @@ import (
 	"runtime"
 	"time"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // Local API: how the desktop app on the same machine talks to the agent. It

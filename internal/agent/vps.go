@@ -23,9 +23,9 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"fyp/internal/nbd"
-	"fyp/internal/proto"
-	"fyp/internal/vpsdisk"
+	"github.com/devweekends/meshly-agent/internal/nbd"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/vpsdisk"
 )
 
 // VPS manager (decisions 0020 and 0021): keeps this machine's VPSs. Each is a

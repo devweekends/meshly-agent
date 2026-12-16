@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // hasGen puts one VPS container in what `ps` lists, made for placement gen.

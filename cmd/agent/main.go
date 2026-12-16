@@ -9,8 +9,8 @@ import (
 	"strings"
 	"syscall"
 
-	"fyp/internal/agent"
-	"fyp/internal/nbd"
+	"github.com/devweekends/meshly-agent/internal/agent"
+	"github.com/devweekends/meshly-agent/internal/nbd"
 )
 
 func main() {

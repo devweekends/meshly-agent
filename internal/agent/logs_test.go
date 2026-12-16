@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 func TestParseLogLines(t *testing.T) {

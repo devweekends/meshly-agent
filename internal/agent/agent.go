@@ -34,7 +34,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 type Config struct {

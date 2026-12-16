@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"fyp/internal/nbd"
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-agent/internal/nbd"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // Whose a VPS disk is (decision 0023). A VPS can come back to a machine that

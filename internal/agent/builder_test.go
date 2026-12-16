@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // repoTarball is a repository as GitHub's codeload sends it: a .tar.gz with

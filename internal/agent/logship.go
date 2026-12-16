@@ -15,10 +15,10 @@ import (
 	"strings"
 	"time"
 
-	"fyp/internal/nbd"
-	"fyp/internal/proto"
-	"fyp/internal/vpsdisk"
-	"fyp/internal/wlog"
+	"github.com/devweekends/meshly-agent/internal/nbd"
+	"github.com/devweekends/meshly-agent/internal/wlog"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/vpsdisk"
 )
 
 // The write log's life on this machine (decision 0022): a VPS's disk server

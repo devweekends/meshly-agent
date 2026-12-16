@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"fyp/internal/labguest"
-	"fyp/internal/microvm"
-	"fyp/internal/proto"
-	"fyp/internal/vpsdisk"
+	"github.com/devweekends/meshly-agent/internal/microvm"
+	"github.com/devweekends/meshly-control-plane/pkg/labguest"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/vpsdisk"
 )
 
 func TestLabLocalImagesStayInTheirFolder(t *testing.T) {

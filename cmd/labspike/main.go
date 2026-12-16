@@ -8,7 +8,7 @@
 //	sudo labspike -firecracker FC -kernel vmlinux -rootfs rootfs.ext4 -guest labguest
 //
 // A spike for the lab design, not a product: the agent's lab manager will
-// use internal/microvm and internal/labguest the same way.
+// use internal/microvm and the control plane's pkg/labguest the same way.
 package main
 
 import (
@@ -26,11 +26,11 @@ import (
 	"syscall"
 	"time"
 
-	"fyp/internal/labguest"
-	"fyp/internal/microvm"
-	"fyp/internal/proto"
-	"fyp/internal/tunnel"
-	"fyp/internal/vpsdisk"
+	"github.com/devweekends/meshly-agent/internal/microvm"
+	"github.com/devweekends/meshly-control-plane/pkg/labguest"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/tunnel"
+	"github.com/devweekends/meshly-control-plane/pkg/vpsdisk"
 )
 
 var (

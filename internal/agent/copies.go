@@ -14,10 +14,10 @@ import (
 	"strconv"
 	"time"
 
-	"fyp/internal/nbd"
-	"fyp/internal/proto"
-	"fyp/internal/vpsdisk"
-	"fyp/internal/wlog"
+	"github.com/devweekends/meshly-agent/internal/nbd"
+	"github.com/devweekends/meshly-agent/internal/wlog"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/vpsdisk"
 )
 
 // Copies of VPS disks (decision 0021). Every CopyEvery seconds, for each VPS

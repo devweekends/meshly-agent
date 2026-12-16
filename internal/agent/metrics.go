@@ -6,7 +6,7 @@ import (
 	"runtime"
 	"time"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // Metrics collector: every 5 s it measures the whole device (the desktop app's

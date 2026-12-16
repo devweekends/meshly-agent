@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"fyp/internal/proto"
-	"fyp/internal/wgkey"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/wgkey"
 )
 
 // A VPS's tunnel (decision 0044): made once its VPS runs, looked at now and

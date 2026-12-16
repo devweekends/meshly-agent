@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // systemdDisk makes a ready disk for VPS id whose files include systemd, as

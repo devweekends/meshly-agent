@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // Rescue mode (decision 0037): nothing of its own starts, even with systemd

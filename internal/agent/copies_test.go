@@ -20,8 +20,8 @@ import (
 	"testing"
 	"time"
 
-	"fyp/internal/proto"
-	"fyp/internal/vpsdisk"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/vpsdisk"
 )
 
 // fakeHub is the control plane's copy endpoints in memory: the same rules

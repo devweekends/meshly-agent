@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"fyp/internal/proto"
-	"fyp/internal/wgkey"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/wgkey"
 )
 
 // A VPS's tunnel to its gateway (decision 0044). Its WireGuard interface is

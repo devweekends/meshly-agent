@@ -16,10 +16,10 @@ import (
 	"testing"
 	"time"
 
-	"fyp/internal/nbd"
-	"fyp/internal/proto"
-	"fyp/internal/vpsdisk"
-	"fyp/internal/wlog"
+	"github.com/devweekends/meshly-agent/internal/nbd"
+	"github.com/devweekends/meshly-agent/internal/wlog"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/vpsdisk"
 )
 
 // needNBD skips unless this test can serve disks through NBD (root, the

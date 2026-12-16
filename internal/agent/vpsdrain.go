@@ -7,7 +7,7 @@ import (
 	"log"
 	"time"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // Planned moves (decision 0024). When its owner moves a VPS to another

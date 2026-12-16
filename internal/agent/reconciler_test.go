@@ -6,7 +6,7 @@ import (
 	"sync"
 	"testing"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // fakeRuntime stands in for Podman: Start records the call and adds a running container.

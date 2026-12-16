@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // Driver is the runtime driver: the only part of the agent that talks to the

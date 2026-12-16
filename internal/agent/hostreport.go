@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // Host reporter: measures the machine the agent runs on (the owner's programs

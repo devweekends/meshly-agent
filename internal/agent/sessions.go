@@ -26,8 +26,8 @@ import (
 	"github.com/gorilla/websocket"
 	"golang.org/x/crypto/ssh"
 
-	"fyp/internal/proto"
-	wire "fyp/internal/tunnel"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
+	wire "github.com/devweekends/meshly-control-plane/pkg/tunnel"
 )
 
 // Sessions into this machine's VPSs (decision 0020). While the machine keeps a

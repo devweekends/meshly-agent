@@ -15,8 +15,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"fyp/internal/gateway"
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/gateway"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // TestVPSNetReal sends real traffic through real WireGuard tunnels (decision

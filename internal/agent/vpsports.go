@@ -14,8 +14,8 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"fyp/internal/proto"
-	wire "fyp/internal/tunnel"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
+	wire "github.com/devweekends/meshly-control-plane/pkg/tunnel"
 )
 
 // A VPS's ports (decision 0036). Its owner gives a port a link, and visitors

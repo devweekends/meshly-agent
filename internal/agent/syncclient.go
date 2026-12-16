@@ -10,7 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // Sync client: the only part of the agent that talks to the control plane. One

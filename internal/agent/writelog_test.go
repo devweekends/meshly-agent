@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"fyp/internal/nbd"
-	"fyp/internal/proto"
-	"fyp/internal/wlog"
+	"github.com/devweekends/meshly-agent/internal/nbd"
+	"github.com/devweekends/meshly-agent/internal/wlog"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // logRig is a VPS disk served by a disk server (without the kernel: tests

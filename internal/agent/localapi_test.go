@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	"fyp/internal/microvm"
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-agent/internal/microvm"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // The owner's choice to share the machine with labs: refused without the lab

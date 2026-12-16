@@ -8,8 +8,8 @@ import (
 	"os/exec"
 	"strings"
 
-	"fyp/internal/proto"
-	"fyp/internal/vpsdisk"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/vpsdisk"
 )
 
 // Growing a VPS's disk (decision 0038): its owner picks a bigger disk, and

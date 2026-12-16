@@ -5,7 +5,7 @@ import (
 	"runtime"
 	"testing"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 func TestParseBytes(t *testing.T) {

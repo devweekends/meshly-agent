@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"testing"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // The ports a container's network listens on, read as the kernel lists them:

@@ -12,7 +12,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // Enroller and identity file: the first run trades the enrollment key for this

@@ -5,7 +5,7 @@ import (
 	"log"
 	"time"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // Owner guard: the owner of a laptop can start anything at any time.

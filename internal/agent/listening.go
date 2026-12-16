@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // Which ports an app really listens on (decision 0032). The deploy form only

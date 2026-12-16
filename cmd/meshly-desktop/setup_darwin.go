@@ -21,7 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	agentfiles "fyp/packaging/agent"
+	agentfiles "github.com/devweekends/meshly-agent/packaging/agent"
 
 	"golang.org/x/sys/unix"
 )

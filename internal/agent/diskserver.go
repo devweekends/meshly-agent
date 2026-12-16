@@ -9,9 +9,9 @@ import (
 	"sync"
 	"time"
 
-	"fyp/internal/nbd"
-	"fyp/internal/vpsdisk"
-	"fyp/internal/wlog"
+	"github.com/devweekends/meshly-agent/internal/nbd"
+	"github.com/devweekends/meshly-agent/internal/wlog"
+	"github.com/devweekends/meshly-control-plane/pkg/vpsdisk"
 )
 
 // diskServer serves one VPS's disk through NBD (decision 0022): the VPS's

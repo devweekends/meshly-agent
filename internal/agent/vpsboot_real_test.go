@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"fyp/internal/proto"
-	"fyp/internal/vpsdisk"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/vpsdisk"
 )
 
 // TestVPSGuardReal runs a real VPS behind the guardrails (vpsguard.go): from

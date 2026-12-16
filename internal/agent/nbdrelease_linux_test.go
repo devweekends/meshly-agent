@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"fyp/internal/nbd"
+	"github.com/devweekends/meshly-agent/internal/nbd"
 )
 
 // A disk's device that a program kept, through its own copy of the machine's

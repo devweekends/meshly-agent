@@ -13,7 +13,7 @@ import (
 
 	"github.com/andydunstall/piko/client"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // Tunnels keeps one Piko tunnel per app this machine serves (a primary copy of

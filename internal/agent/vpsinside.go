@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // Inside a VPS, beyond how it boots (decision 0037):

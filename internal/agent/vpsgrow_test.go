@@ -9,8 +9,8 @@ import (
 	"syscall"
 	"testing"
 
-	"fyp/internal/proto"
-	"fyp/internal/vpsdisk"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/vpsdisk"
 )
 
 // A disk grows while mounted, through its NBD device (decision 0038): the

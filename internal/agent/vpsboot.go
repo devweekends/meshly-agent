@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // How a VPS boots (decision 0035). A VPS is meant to behave like a server of

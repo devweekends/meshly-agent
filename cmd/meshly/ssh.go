@@ -14,7 +14,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"fyp/internal/tunnel"
+	"github.com/devweekends/meshly-control-plane/pkg/tunnel"
 )
 
 // meshly ssh: log in to a VPS (decision 0020). A VPS has no address of its

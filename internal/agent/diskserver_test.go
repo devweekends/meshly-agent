@@ -3,7 +3,7 @@ package agent
 import (
 	"testing"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // The figures of how far behind a VPS's disk is move all the time: if they

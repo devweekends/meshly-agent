@@ -5,7 +5,7 @@
 // "labguest serve", which listens on vsock for the host's agent and runs what
 // it asks: checks (exec) and terminals (pty), as root by default. In a
 // machine that boots its own systemd, systemd starts it as "labguest
-// service" instead. See internal/labguest.
+// service" instead. See the control plane's pkg/labguest.
 package main
 
 import (
@@ -13,7 +13,7 @@ import (
 	"os"
 	"time"
 
-	"fyp/internal/labguest"
+	"github.com/devweekends/meshly-control-plane/pkg/labguest"
 )
 
 func main() {

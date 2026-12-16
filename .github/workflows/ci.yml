@@ -1,0 +1,116 @@
+# CI: the worm guard, the Go code's format, vet, tests and builds for every
+# platform the agent, the meshly CLI and the desktop app ship on, and the lab
+# kernels. Runs on pull requests and on pushes to main. Actions are pinned to
+# commits, not tags, so a moved tag can't change what runs here.
+#
+# Nothing is released from here yet: the live server's downloads are still
+# built from the team's earlier repository.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go:
+    name: Worm guard, Go format, vet, tests and builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Worm guard
+        run: bash scripts/ci-guard.sh
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l cmd internal packaging)
+          if [ -n "$unformatted" ]; then
+            echo "::error title=gofmt::run gofmt -w on these files:"
+            echo "$unformatted"
+            exit 1
+          fi
+      - name: Vet
+        run: |
+          go vet ./...
+          # The Mac's desktop app: its macOS files are left out above.
+          GOOS=darwin GOARCH=arm64 go vet ./cmd/meshly-desktop/ ./packaging/...
+      - name: Test
+        run: go test -race -count=1 -timeout 20m ./...
+      - name: Build what ships
+        run: |
+          for c in agent meshly labguest; do
+            CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /dev/null ./cmd/$c
+          done
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/meshly-desktop
+          # Macs with Apple chips: the desktop app, and the agent for its ARM Linux VM.
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o /dev/null ./cmd/meshly-desktop
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /dev/null ./cmd/agent
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /dev/null ./cmd/labguest
+          # meshly ssh runs on people's own computers, to reach their VPSs.
+          for p in windows/amd64 darwin/arm64 darwin/amd64; do
+            CGO_ENABLED=0 GOOS=${p%/*} GOARCH=${p#*/} go build -o /dev/null ./cmd/meshly
+          done
+
+  # The lab kernels for the lab tools, one per CPU: Firecracker's guest
+  # config at the release the tools ship, plus scripts/labs-kernel/labs.config.
+  # The ARM one (for Macs, in their VM) is cross-compiled on this x86-64 runner.
+  # A build takes minutes, so each is kept in the cache until the scripts change.
+  # It runs on pull requests too, so a change that breaks a build fails there.
+  labs-kernel:
+    name: Lab kernel (${{ matrix.arch }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        include:
+          # The SHA-256 of Firecracker's config file at v1.18.0.
+          - arch: x86_64
+            config_sha256: 153ca1b40f3312bfb40b7587b471ea548a915f98f480f0d0892a1537957a2147
+            cross: ""
+          - arch: aarch64
+            config_sha256: 5c73202d00b5591ad987d9f808208a318e317fd32dbc17de613c5a93fabe2939
+            cross: gcc-aarch64-linux-gnu
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache
+        with:
+          path: dist/labs-kernel
+          # The release of Firecracker's config below is part of the key.
+          key: labs-kernel-${{ matrix.arch }}-fc1.18.0-${{ hashFiles('scripts/labs-kernel/**') }}
+      - name: Build
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          ARCH: ${{ matrix.arch }}
+          CONFIG_SHA256: ${{ matrix.config_sha256 }}
+          CROSS: ${{ matrix.cross }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq flex bison bc libelf-dev libssl-dev $CROSS >/dev/null
+          curl -fsSL -o "$RUNNER_TEMP/fc-$ARCH.config" \
+            "https://raw.githubusercontent.com/firecracker-microvm/firecracker/v1.18.0/resources/guest_configs/microvm-kernel-ci-$ARCH-6.1.config"
+          echo "$CONFIG_SHA256  $RUNNER_TEMP/fc-$ARCH.config" | sha256sum -c -
+          mkdir -p dist/labs-kernel
+          WORK="$RUNNER_TEMP/labs-kernel" bash scripts/labs-kernel/build.sh \
+            "$RUNNER_TEMP/fc-$ARCH.config" dist/labs-kernel/vmlinux
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: labs-kernel-${{ matrix.arch }}
+          path: dist/labs-kernel/vmlinux
+          if-no-files-found: error
+          retention-days: 1

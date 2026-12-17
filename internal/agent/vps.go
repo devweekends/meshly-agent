@@ -91,10 +91,14 @@ type vpsDisk struct {
 
 type vpsManager struct {
 	bin, machine, dir string // dir: host keys
-	stateDir          string
-	storeGB           int
-	notify            func() // something finished: reconcile and report again
-	hub               *hubClient
+	// wgDir is where a VPS's tunnel key is put for the moment wg reads it;
+	// "" = read where it is kept. Ubuntu's AppArmor lets wg read files only
+	// under /etc/wireguard, so the agent uses wgKeyDir.
+	wgDir    string
+	stateDir string
+	storeGB  int
+	notify   func() // something finished: reconcile and report again
+	hub      *hubClient
 
 	mu         sync.Mutex
 	store      *vpsdisk.Store

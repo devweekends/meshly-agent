@@ -176,6 +176,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		signal(a.vpsKick)
 		signal(a.kick) // report the change at once
 	})
+	a.vps.wgDir = wgKeyDir
 	a.vps.hub = &hubClient{base: strings.TrimSuffix(a.cfg.CP, "/"), token: a.id.Token, http: &http.Client{Timeout: 10 * time.Minute}}
 	a.vps.writeLog = a.cfg.VPSWriteLog
 	// Stopping, the agent leaves VPS disks' devices to the next one: the

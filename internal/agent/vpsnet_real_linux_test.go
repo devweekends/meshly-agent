@@ -98,11 +98,12 @@ func netRealInner(t *testing.T) {
 			return string(out), nil
 		}
 	}
-	g, err := gateway.New(gateway.Config{Server: "http://unused.test", Token: "t", StateDir: t.TempDir(), WAN: "gwinet0", Run: inNS(gwNS)})
+	g, err := gateway.New(gateway.Config{Server: "http://unused.test", Token: "t", StateDir: t.TempDir(), WGDir: t.TempDir(), WAN: "gwinet0", Run: inNS(gwNS)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	m := newVPSManager("podman", "m-net", t.TempDir(), 10, nil)
+	m.wgDir = t.TempDir() // as the agent does under /etc/wireguard
 	type box struct {
 		id   string
 		ns   string

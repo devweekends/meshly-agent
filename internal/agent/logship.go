@@ -171,6 +171,8 @@ func (m *vpsManager) attach(s proto.VPSSpec, d vpsDisk) (*diskServer, error) {
 		// The computer restarted without stopping the VPS: the log wasn't
 		// synced, and the image may hold writes it lacks. The disk wins.
 		needCopy, why = true, "the computer restarted without a clean stop"
+	case st.Mended:
+		needCopy, why = true, "its filesystem was mended outside its write log"
 	}
 	if needCopy {
 		lg.Reset(lg.Next() - 1)

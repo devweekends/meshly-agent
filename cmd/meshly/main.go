@@ -481,7 +481,11 @@ func join(args []string) {
 	if err := os.WriteFile(agentEnv, []byte(env), 0o600); err != nil {
 		die("%v", err)
 	}
-	what, after, service, flags := "shares this server's capacity", "network-online.target", "", ""
+	// KillMode=process: stopping the agent stops the agent only. Podman's
+	// conmon, which watches each VPS's container, starts in the agent's group;
+	// by default systemd killed it too, after 90 s, while the VPSs' disks
+	// waited for the next agent (incident 2026-12-24). Builders host no VPSs.
+	what, after, service, flags := "shares this server's capacity", "network-online.target", "KillMode=process\n", ""
 	if *builder {
 		what, after = "builds apps from source (a builder)", "network-online.target docker.service\nRequires=docker.service"
 		service = "Environment=BUILDKIT_HOST=docker-container://buildkit\n"

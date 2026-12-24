@@ -281,6 +281,9 @@ type diskState struct {
 	BootID   string `json:"boot_id"`   // the boot it was last attached in
 	Clean    bool   `json:"clean"`     // stopped cleanly: the log was synced, it can be trusted
 	LogAfter uint64 `json:"log_after"` // a fresh log goes on after this record
+	// Mended: e2fsck changed the image itself, past the log (vpsrecover.go),
+	// so the hub's copy lacks what it changed.
+	Mended bool `json:"mended,omitempty"`
 }
 
 // bootID is this boot's id: it changes when the computer restarts.

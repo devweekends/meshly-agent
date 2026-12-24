@@ -186,6 +186,16 @@ type vpsManager struct {
 	// mountDisk and unmountDisk are vpsdisk's (tests put stand-ins here).
 	mountDisk   func(img, mnt string) error
 	unmountDisk func(mnt string) error
+	// After an agent restart (vpsrecover.go): mounted says whether a disk is
+	// mounted at its folder, takeOver serves one whose server is gone
+	// (attach). readOnly says whether a mounted disk's filesystem went
+	// read-only, checkDisk mends an image's filesystem, and mendedAt is when
+	// each VPS's disk was last mended. Tests put stand-ins in the first four.
+	mounted   func(dir string) bool
+	takeOver  func(s proto.VPSSpec, d vpsDisk) error
+	readOnly  func(dir string) bool
+	checkDisk func(img string) (string, error)
+	mendedAt  map[string]time.Time
 }
 
 func newVPSManager(bin, machine, stateDir string, storeGB int, notify func()) *vpsManager {
@@ -198,8 +208,10 @@ func newVPSManager(bin, machine, stateDir string, storeGB int, notify func()) *v
 		systemdAsked: map[string]int64{}, startupDone: map[string]string{}, failedUnits: map[string][]string{}, notes: map[string]string{},
 		nft: "nft", bridges: map[string]string{}, pids: map[string]vpsPID{}, setup: map[string]setupInfo{}, sized: map[string]string{},
 		copyNowDone: map[string]int64{}, grown: map[string]int{}, growDisks: true,
-		nets: map[string]netState{}, egress: map[string]bool{}, netCmd: execNet}
+		nets: map[string]netState{}, egress: map[string]bool{}, netCmd: execNet,
+		mounted: vpsdisk.Mounted, readOnly: vpsdisk.ReadOnly, checkDisk: vpsdisk.Repair, mendedAt: map[string]time.Time{}}
 	m.netProbe = m.probeNet
+	m.takeOver = func(s proto.VPSSpec, d vpsDisk) error { _, err := m.attach(s, d); return err }
 	return m
 }
 
@@ -228,6 +240,23 @@ func (m *vpsManager) guardIDs(extra string) []string {
 
 func (m *vpsManager) run(args ...string) (string, error) {
 	out, err := exec.Command(m.bin, args...).CombinedOutput()
+	return strings.TrimSpace(string(out)), err
+}
+
+// listWait is the longest a listing of the VPS containers may take.
+const listWait = 2 * time.Minute
+
+// runFor is run with a time limit: a call stuck behind a container whose
+// disk doesn't answer gives up, rather than hold up every VPS step after it.
+func (m *vpsManager) runFor(limit time.Duration, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, m.bin, args...)
+	cmd.WaitDelay = 5 * time.Second
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		err = fmt.Errorf("no answer in %s", limit)
+	}
 	return strings.TrimSpace(string(out)), err
 }
 
@@ -370,7 +399,7 @@ func (m *vpsManager) hostInfo() (ok bool, roomMB int, why string) {
 
 // list reads this machine's VPS containers.
 func (m *vpsManager) list() (map[string]vpsBox, error) {
-	out, err := m.run("ps", "-a", "--filter", "label="+vpsMachineLabel+"="+m.machine, "--format", "json")
+	out, err := m.runFor(listWait, "ps", "-a", "--filter", "label="+vpsMachineLabel+"="+m.machine, "--format", "json")
 	if err != nil {
 		return nil, fmt.Errorf("%s ps: %v: %s", m.bin, err, lastLines(out, 2))
 	}
@@ -416,6 +445,9 @@ func (m *vpsManager) reconcile(specs []proto.VPSSpec, remove []string, fresh, pa
 	if len(specs) > 0 || len(remove) > 0 {
 		m.ensureStore()
 	}
+	// Before anything that asks the runtime: one call stuck on a VPS whose
+	// disk nobody serves held up the takeover until too late (vpsrecover.go).
+	m.takeOverOrphans(specs)
 	m.sweepIfDue()
 	have, err := m.list()
 	// A VPS whose traffic goes through a gateway (decision 0044) fails closed:
@@ -477,26 +509,18 @@ func (m *vpsManager) reconcile(specs []proto.VPSSpec, remove []string, fresh, pa
 			log.Printf("vps: %s's metadata file: %v", s.Name, err)
 		}
 	}
-	// A disk served through NBD whose server is gone (this agent restarted):
-	// its VPS's I/O waits in the kernel, so it is taken over before anything.
-	orphans := map[string]vpsDisk{}
-	if m.nbdOn() {
-		for _, s := range specs {
-			if d, ok := m.disk(s.ID); ok && m.server(s.ID) == nil && loadDiskState(d).Mode == "nbd" && vpsdisk.Mounted(d.mnt) {
-				orphans[s.ID] = d
-			}
+	// Disks whose filesystem went read-only (vpsrecover.go): looked at here,
+	// as m.disk takes the lock.
+	readOnly := map[string]bool{}
+	for _, s := range specs {
+		if d, ok := m.disk(s.ID); ok && m.readOnly(d.mnt) {
+			readOnly[s.ID] = true
 		}
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if fresh {
 		m.live, m.liveKnown = listed, true
-	}
-	for _, s := range specs {
-		if d, ok := orphans[s.ID]; ok && m.busy[s.ID] == "" {
-			s, d := s, d
-			m.do(s.ID, "attaching", func() error { _, err := m.attach(s, d); return err })
-		}
 	}
 	if err != nil {
 		log.Printf("vps: %v", err)
@@ -514,6 +538,15 @@ func (m *vpsManager) reconcile(specs []proto.VPSSpec, remove []string, fresh, pa
 	for _, s := range specs {
 		wanted[s.ID] = true
 		if m.busy[s.ID] != "" {
+			continue
+		}
+		// Its disk went read-only: nothing in it can be written, and every
+		// start fails ("Read-only file system", incident 2026-12-24). It is
+		// stopped and mended, then starts as any stopped VPS does.
+		if readOnly[s.ID] && !fenced && time.Since(m.mendedAt[s.ID]) >= mendEvery {
+			m.mendedAt[s.ID] = time.Now()
+			id := s.ID
+			m.do(id, "repairing its disk", func() error { return m.repairDisk(id) })
 			continue
 		}
 		// A container made for an older placement is not this one's: it is

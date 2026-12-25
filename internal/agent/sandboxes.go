@@ -15,6 +15,11 @@ package agent
 //     trusted machine makes them ahead of time, one at a time (warm), so a
 //     sandbox's first start restores in a second instead of waiting minutes
 //     for its image.
+//   - Every sandbox has a network card (its template's NIC) whose TAP is in
+//     a network namespace of its own, with nothing else in it. One given the
+//     internet (decision 0047) gets the filter there (sandboxnet.go), when
+//     its machine can (canSandboxNet) and its owner allows it (internetOK);
+//     its list may change while it runs (setInternet).
 //
 // Runs, files and lists go from the control plane through the agent's tunnel
 // straight to the guest agent, as lab checks do (serveLab).
@@ -25,6 +30,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/devweekends/meshly-agent/internal/microvm"
@@ -48,6 +54,7 @@ func (m *labManager) canSandbox() bool {
 	m.sandboxOnce.Do(func() {
 		b, err := os.ReadFile(m.guest)
 		m.sandboxOK = err == nil && labguest.HasSandboxOps(b)
+		m.sandboxNetOK = m.sandboxOK && labguest.HasSandboxNet(b)
 		if !m.sandboxOK {
 			log.Printf("labs: this machine's guest agent (%s) has no sandbox ops: no agent sandboxes here until the lab tools are updated", m.guest)
 		}
@@ -55,11 +62,159 @@ func (m *labManager) canSandbox() bool {
 	return m.sandboxOK
 }
 
+// canSandboxNet reports whether this machine can give sandboxes the internet
+// (decision 0047, sandboxnet.go): it runs them, jailed (each sandbox's
+// network namespace is its jail's), and its guest agent answers the net op.
+// Whether its owner allows it is theirs to say (internetOK).
+func (m *labManager) canSandboxNet() bool {
+	return m.canSandbox() && m.sandboxNetOK && m.jailer != ""
+}
+
+// sandboxNetProblem says why this machine can't give sandboxes the internet,
+// for meshly status; "" when it can.
+func (m *labManager) sandboxNetProblem() string {
+	switch {
+	case m == nil:
+		return "this machine has no lab tools"
+	case !m.canSandbox():
+		return "this machine can't run sandboxes"
+	case m.jailer == "":
+		return "its lab machines don't run jailed (-labs-jail=false)"
+	case !m.sandboxNetOK:
+		return "its guest agent is too old: update the lab tools"
+	}
+	return ""
+}
+
+// internetFor is what a sandbox may reach now: its spec's websites, if this
+// machine can give them and its owner allows it; nil: nothing.
+func (m *labManager) internetFor(spec proto.LabSpec) []string {
+	if !spec.Sandbox || spec.Internet == nil || len(spec.Internet.Allow) == 0 || !m.canSandboxNet() || m.internetOK == nil || !m.internetOK() {
+		return nil
+	}
+	return spec.Internet.Allow
+}
+
+// internetKey says what a sandbox's internet is: compared, it tells
+// reconcile when setInternet has something to change.
+func internetKey(allow []string) string { return strings.Join(allow, ",") }
+
+// kickInternet starts setInternet for a running sandbox whose internet is
+// not what its spec and its owner say (m.mu held): its list changed, or the
+// owner's choice. One at a time per sandbox: reconcile, every two seconds,
+// starts another if something is still to change.
+func (m *labManager) kickInternet(s *labSession) {
+	if !s.spec.Sandbox || s.busy || s.gone || s.report.State != proto.LabReady || internetKey(m.internetFor(s.spec)) == s.inetKey {
+		return
+	}
+	if s.inetBusy.CompareAndSwap(false, true) {
+		go func() {
+			defer s.inetBusy.Store(false)
+			m.setInternet(s)
+		}()
+	}
+}
+
+// setInternet makes a running sandbox's internet what its spec and its
+// machine's owner say now: the filter started (with its network card's
+// settings sent to the sandbox), its list changed, or stopped.
+func (m *labManager) setInternet(s *labSession) {
+	m.mu.Lock()
+	if s.gone || s.busy || s.report.State != proto.LabReady {
+		m.mu.Unlock()
+		return
+	}
+	want, n, ns, id := m.internetFor(s.spec), s.inet, s.netns, s.spec.ID
+	if ns == "" { // no network card (made before it had one): nothing to connect
+		if want != nil && s.inetKey != internetKey(want) {
+			log.Printf("labs: sandbox %s: no network card, so no internet", id)
+		}
+		s.inetKey = internetKey(want)
+		m.mu.Unlock()
+		return
+	}
+	var vm *microvm.Machine
+	if len(s.spec.Machines) == 1 {
+		vm = s.vms[s.spec.Machines[0].Name]
+	}
+	m.mu.Unlock()
+	switch {
+	case want == nil && n != nil:
+		n.close()
+		m.mu.Lock()
+		if s.inet == n {
+			s.inet = nil
+		}
+		s.inetKey = ""
+		m.mu.Unlock()
+	case want != nil && n != nil:
+		n.setAllow(want)
+		m.mu.Lock()
+		s.inetKey = internetKey(want)
+		m.mu.Unlock()
+	case want != nil && vm != nil:
+		n, err := startSandboxNet(id, ns, want, m.notify)
+		if err == nil {
+			err = guestSetNet(vm)
+			if err != nil {
+				n.close()
+			}
+		}
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if err != nil {
+			log.Printf("labs: sandbox %s: the internet: %v", id, err)
+			s.inetKey = internetKey(want) // not tried again until it changes
+			return
+		}
+		if s.gone || s.netns != ns { // stopped meanwhile
+			n.close()
+			return
+		}
+		s.inet, s.inetKey = n, internetKey(want)
+	}
+}
+
+// guestSetNet gives a running sandbox its network card's settings.
+func guestSetNet(vm *microvm.Machine) error {
+	dial, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	conn, err := vm.DialVsock(dial, labguest.Port)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("the sandbox's guest agent: %w", err)
+	}
+	defer conn.Close()
+	return labguest.SetNet(conn, sandboxGuestNet)
+}
+
+// sandboxStart readies a sandbox just restored from its template's snapshot:
+// with the internet, its filter first (so names answer once it is ready),
+// then its guest agent's init (sandboxInit).
+func (m *labManager) sandboxStart(ctx context.Context, s *labSession, machine proto.LabMachineSpec, vm *microvm.Machine) error {
+	m.mu.Lock()
+	want, ns, id := m.internetFor(s.spec), s.netns, s.spec.ID
+	m.mu.Unlock()
+	var netCfg *labguest.NetConfig
+	if want != nil && ns != "" {
+		n, err := startSandboxNet(id, ns, want, m.notify)
+		if err != nil {
+			return fmt.Errorf("the sandbox's internet: %w", err)
+		}
+		m.mu.Lock()
+		s.inet, s.inetKey = n, internetKey(want)
+		m.mu.Unlock()
+		cfg := sandboxGuestNet
+		netCfg = &cfg
+	}
+	return sandboxInit(ctx, machine, vm, netCfg)
+}
+
 // sandboxTmpMB is the size /tmp gets in a sandbox: half its memory, at least 64 MB.
 func sandboxTmpMB(memMB int) int { return max(64, memMB/2) }
 
-// sandboxInit readies a sandbox just restored from its template's snapshot.
-func sandboxInit(ctx context.Context, machine proto.LabMachineSpec, vm *microvm.Machine) error {
+// sandboxInit readies a sandbox just restored from its template's snapshot;
+// netCfg, when given, is its network card's settings.
+func sandboxInit(ctx context.Context, machine proto.LabMachineSpec, vm *microvm.Machine, netCfg *labguest.NetConfig) error {
 	seed := make([]byte, 64)
 	if _, err := rand.Read(seed); err != nil {
 		return err
@@ -72,7 +227,7 @@ func sandboxInit(ctx context.Context, machine proto.LabMachineSpec, vm *microvm.
 	}
 	defer conn.Close()
 	if err := labguest.Init(conn, labguest.Request{UnixMS: time.Now().UnixMilli(), Hostname: sandboxHostname, Seed: seed,
-		TmpMB: sandboxTmpMB(machine.MemMB)}); err != nil {
+		TmpMB: sandboxTmpMB(machine.MemMB), Net: netCfg}); err != nil {
 		return fmt.Errorf("readying the sandbox: %w", err)
 	}
 	return nil
@@ -95,6 +250,7 @@ func (m *labManager) warm(ctx context.Context, specs []proto.LabMachineSpec) {
 	}
 	var todo []proto.LabMachineSpec
 	for _, spec := range specs {
+		spec = m.prepared(spec) // as a sandbox's machine is made (startOne)
 		key := m.templateKey("snap", spec)
 		if t := m.templates[key]; t != nil {
 			select {
@@ -131,11 +287,13 @@ func (m *labManager) warm(ctx context.Context, specs []proto.LabMachineSpec) {
 				return
 			}
 			start := time.Now()
+			// Every sandbox's machine is named "sandbox": its image and size name the template.
+			what := fmt.Sprintf("%s (%d MB)", spec.Image, spec.MemMB)
 			if _, err := m.template(ctx, "snap", spec, func(string, int, string) {}); err != nil {
-				log.Printf("labs: the sandbox template %s: %v", spec.Name, err)
+				log.Printf("labs: the sandbox template %s: %v", what, err)
 				continue
 			}
-			log.Printf("labs: the sandbox template %s is ready (%s)", spec.Name, time.Since(start).Round(time.Second))
+			log.Printf("labs: the sandbox template %s is ready (%s)", what, time.Since(start).Round(time.Second))
 		}
 	}()
 }

@@ -23,6 +23,7 @@ import (
 //	POST /local/limits   change the offer {cpu_milli, mem_mb}
 //	POST /local/labs     run Edorax's lab sessions here, or stop {share}
 //	POST /local/labs/disk  the most disk prepared labs may take {limit_gb}
+//	POST /local/labs/internet  let agent sandboxes here reach the internet, or not {internet}
 //	POST /local/device   the whole computer's numbers, from the desktop app (Windows)
 
 func (a *Agent) serveLocal() {
@@ -101,6 +102,39 @@ func (a *Agent) localMux() *http.ServeMux {
 		writeLocal(w, a.localStatus())
 	})
 	mux.HandleFunc("POST /local/labs/disk", a.handleLabsDisk) // labsdisk.go
+	// The owner lets agent sandboxes here reach the internet from this
+	// machine (decision 0047): websites see its address. Off takes the
+	// running ones off at once (reconcile, within two seconds).
+	mux.HandleFunc("POST /local/labs/internet", func(w http.ResponseWriter, r *http.Request) {
+		var c struct {
+			Internet *bool `json:"internet"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&c); err != nil || c.Internet == nil {
+			localError(w, http.StatusBadRequest, "internet (true or false) is required")
+			return
+		}
+		if *c.Internet {
+			if why := a.labs.sandboxNetProblem(); why != "" {
+				localError(w, http.StatusConflict, "this computer can't give sandboxes the internet: "+why)
+				return
+			}
+		}
+		if a.sandboxInternet.Swap(*c.Internet) != *c.Internet {
+			if err := a.saveOwner(); err != nil {
+				a.sandboxInternet.Store(!*c.Internet)
+				localError(w, http.StatusInternalServerError, "could not save the choice: "+err.Error())
+				return
+			}
+			if *c.Internet {
+				log.Printf("owner lets agent sandboxes reach the internet from this machine, through its filter")
+			} else {
+				log.Printf("owner took agent sandboxes off the internet")
+			}
+			signal(a.labsKick)
+			signal(a.kick) // tell the control plane at once
+		}
+		writeLocal(w, a.localStatus())
+	})
 	mux.HandleFunc("POST /local/limits", func(w http.ResponseWriter, r *http.Request) {
 		var l proto.LocalLimits
 		if err := json.NewDecoder(r.Body).Decode(&l); err != nil || l.CPUMilli <= 0 || l.MemMB <= 0 {
@@ -168,6 +202,9 @@ type ownerChoices struct {
 	CPUMilli   int  `json:"cpu_milli,omitempty"`
 	MemMB      int  `json:"mem_mb,omitempty"`
 	LabsDiskGB int  `json:"labs_disk_gb,omitempty"`
+	// SandboxInternet: agent sandboxes here may reach the internet from this
+	// machine, through its filter (decision 0047). Off until the owner says.
+	SandboxInternet bool `json:"sandbox_internet,omitempty"`
 }
 
 func (a *Agent) loadOwner() {
@@ -176,6 +213,7 @@ func (a *Agent) loadOwner() {
 		var c ownerChoices
 		if json.Unmarshal(b, &c) == nil {
 			a.labsShare.Store(c.LabsShare)
+			a.sandboxInternet.Store(c.SandboxInternet)
 			if c.CPUMilli > 0 && c.MemMB > 0 { // Run caps it at what the machine has
 				a.mu.Lock()
 				a.cfg.CPUMilli, a.cfg.MemMB, a.offerChanged = c.CPUMilli, c.MemMB, true
@@ -199,7 +237,7 @@ func (a *Agent) loadOwner() {
 }
 
 func (a *Agent) saveOwner() error {
-	c := ownerChoices{LabsShare: a.labsShare.Load()}
+	c := ownerChoices{LabsShare: a.labsShare.Load(), SandboxInternet: a.sandboxInternet.Load()}
 	a.mu.Lock()
 	if a.offerChanged {
 		c.CPUMilli, c.MemMB = a.cfg.CPUMilli, a.cfg.MemMB
@@ -263,7 +301,8 @@ func (a *Agent) localStatus() localStatus {
 	}
 	// Lab sessions kept here (labs.go): the size of their machines, not
 	// whose they are. While paused or not shared, none run (labsLoop).
-	st.Labs = localLabs{Disk: labsDisk, LocalLabs: proto.LocalLabs{Share: a.labsShare.Load(), Possible: labsOK, Problem: labsWhy, NoTools: a.labs == nil, Waiting: a.labs.diskWait()}}
+	st.Labs = localLabs{Disk: labsDisk, LocalLabs: proto.LocalLabs{Share: a.labsShare.Load(), Possible: labsOK, Problem: labsWhy, NoTools: a.labs == nil, Waiting: a.labs.diskWait(),
+		Internet: a.sandboxInternet.Load(), InternetProblem: a.labs.sandboxNetProblem()}}
 	if !st.Paused && st.Labs.Share {
 		for _, l := range a.desired.Labs {
 			cpu, mem := 0, 0

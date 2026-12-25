@@ -45,7 +45,8 @@ func (a *Agent) syncOnce(ctx context.Context, leaving bool) (proto.SyncResponse,
 		}
 	}
 	host.Labs, host.LabsError, host.Arch = a.labs.hostInfo()
-	host.Sandboxes = host.Labs && a.labs.canSandbox() // decision 0046 (sandboxes.go)
+	host.Sandboxes = host.Labs && a.labs.canSandbox()                                           // decision 0046 (sandboxes.go)
+	host.SandboxInternet = host.Sandboxes && a.labs.canSandboxNet() && a.sandboxInternet.Load() // decision 0047 (sandboxnet.go)
 	host.LabsShare = a.labsShare.Load()
 	a.mu.Lock()
 	have := a.desired.Version

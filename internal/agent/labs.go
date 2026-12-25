@@ -204,6 +204,11 @@ type labManager struct {
 	vmmRoot    string // jailed: the root of the machines' containers (open)
 	jailKernel string // jailed: the kernel, in the store, hard-linked into each jail
 	ids        labIDs // jailed: the users the machines run as
+
+	sandboxOnce sync.Once
+	sandboxOK   bool // the guest agent answers the sandbox ops (canSandbox)
+	warming     bool // warm's goroutine is making templates
+	warmTried   map[string]time.Time
 }
 
 type labSession struct {
@@ -1028,8 +1033,7 @@ func (m *labManager) startOne(ctx context.Context, s *labSession, fresh bool) er
 		return err
 	}
 	if fresh {
-		m.freshCopy(ctx, machine, vm)
-		return nil
+		return m.freshCopy(ctx, s.spec, machine, vm)
 	}
 	return m.bootScripts(ctx, []proto.LabMachineSpec{machine}, map[string]*microvm.Machine{machine.Name: vm})
 }
@@ -1042,10 +1046,15 @@ const labFreshID = `tr -d - < /proc/sys/kernel/random/uuid > /etc/machine-id`
 
 // freshCopy readies a machine just restored from its lab's snapshot: copies
 // of one snapshot share its identity, so this one gets its own (labFreshID).
-func (m *labManager) freshCopy(ctx context.Context, machine proto.LabMachineSpec, vm *microvm.Machine) {
+// An agent sandbox gets more (sandboxInit), and fails if it can't.
+func (m *labManager) freshCopy(ctx context.Context, spec proto.LabSpec, machine proto.LabMachineSpec, vm *microvm.Machine) error {
+	if spec.Sandbox {
+		return sandboxInit(ctx, machine, vm)
+	}
 	if !machine.VM {
 		execGuest(ctx, vm, labguest.Request{Script: labFreshID, Timeout: 5})
 	}
+	return nil
 }
 
 // sessionDisk makes a machine's disk for a session: a reflink copy of its
@@ -1179,7 +1188,9 @@ func (m *labManager) startMany(ctx context.Context, s *labSession, fresh bool) e
 		order = append(order, main)
 		for _, machine := range order {
 			vm := vms[machine.Name]
-			m.freshCopy(ctx, machine, vm)
+			if err := m.freshCopy(ctx, s.spec, machine, vm); err != nil {
+				return err
+			}
 			if err := m.vmStart(ctx, machine, vm); err != nil {
 				return err
 			}
@@ -2098,6 +2109,7 @@ func (a *Agent) labsLoop(ctx context.Context) {
 	for {
 		a.mu.Lock()
 		want := append([]proto.LabSpec(nil), a.desired.Labs...)
+		warm := a.desired.SandboxTemplates
 		fresh := a.vpsFresh
 		a.mu.Unlock()
 		// The owner comes first: while sharing is paused, or they don't share
@@ -2110,6 +2122,9 @@ func (a *Agent) labsLoop(ctx context.Context) {
 		}
 		if fresh { // only once the control plane has answered since this agent started
 			a.labs.reconcile(ctx, want)
+			if !a.paused.Load() && a.labsShare.Load() {
+				a.labs.warm(ctx, warm) // agent sandboxes' templates, made ahead (sandboxes.go)
+			}
 		}
 		// Short of room on the owner's disk, idle templates go, once a minute
 		// at most: the desktop app's figure takes a few seconds to show what

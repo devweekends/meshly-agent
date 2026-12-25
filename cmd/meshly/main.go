@@ -226,7 +226,7 @@ from any computer (Linux, macOS, Windows: login and ssh).
 // Edorax's learners, each in its own small VMs with no internet, and no apps;
 // its owner earns credits for them as for apps. Off ends the sessions here.
 // meshly labs internet on|off: whether agent sandboxes here may reach the
-// websites they list, through the agent's filter (decision 0047).
+// websites they list, through the agent's filter (decision 0049).
 func labsCmd(args []string) {
 	if len(args) == 2 && args[0] == "internet" && (args[1] == "on" || args[1] == "off") {
 		labsInternet(args[1] == "on")

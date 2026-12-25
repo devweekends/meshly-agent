@@ -126,7 +126,7 @@ type Agent struct {
 	paused    atomic.Bool
 	labsShare atomic.Bool // the owner lets lab sessions run here (localapi.go)
 	// sandboxInternet: the owner lets agent sandboxes here reach the internet
-	// from this machine, through its filter (decision 0047, localapi.go).
+	// from this machine, through its filter (decision 0049, localapi.go).
 	sandboxInternet atomic.Bool
 	resume          chan struct{}
 	kick            chan struct{} // ends the held sync early to report a change

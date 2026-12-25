@@ -1,6 +1,6 @@
 package agent
 
-// An agent sandbox's internet (decision 0047): a filter in the agent between
+// An agent sandbox's internet (decision 0049): a filter in the agent between
 // a sandbox and the websites it may reach.
 //
 // Every sandbox has a network namespace of its own on this machine with one
@@ -31,7 +31,7 @@ package agent
 // program brought; the name server never hands those keys out) is a way
 // around it. The filter lets a hello's encrypted client hello extension
 // through (Chromium puts a decoy one in every hello) and joins the name the
-// hello shows. What it never does is reach a private address (decision 0047).
+// hello shows. What it never does is reach a private address (decision 0049).
 //
 // The sockets are made in the sandbox's namespace (inNetns) and used from
 // the agent's goroutines; the filter's own connections out are made in the

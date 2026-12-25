@@ -17,7 +17,7 @@ package agent
 //     for its image.
 //   - Every sandbox has a network card (its template's NIC) whose TAP is in
 //     a network namespace of its own, with nothing else in it. One given the
-//     internet (decision 0047) gets the filter there (sandboxnet.go), when
+//     internet (decision 0049) gets the filter there (sandboxnet.go), when
 //     its machine can (canSandboxNet) and its owner allows it (internetOK);
 //     its list may change while it runs (setInternet).
 //
@@ -63,7 +63,7 @@ func (m *labManager) canSandbox() bool {
 }
 
 // canSandboxNet reports whether this machine can give sandboxes the internet
-// (decision 0047, sandboxnet.go): it runs them, jailed (each sandbox's
+// (decision 0049, sandboxnet.go): it runs them, jailed (each sandbox's
 // network namespace is its jail's), and its guest agent answers the net op.
 // Whether its owner allows it is theirs to say (internetOK).
 func (m *labManager) canSandboxNet() bool {

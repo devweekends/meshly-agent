@@ -103,7 +103,7 @@ func (a *Agent) localMux() *http.ServeMux {
 	})
 	mux.HandleFunc("POST /local/labs/disk", a.handleLabsDisk) // labsdisk.go
 	// The owner lets agent sandboxes here reach the internet from this
-	// machine (decision 0047): websites see its address. Off takes the
+	// machine (decision 0049): websites see its address. Off takes the
 	// running ones off at once (reconcile, within two seconds).
 	mux.HandleFunc("POST /local/labs/internet", func(w http.ResponseWriter, r *http.Request) {
 		var c struct {
@@ -203,7 +203,7 @@ type ownerChoices struct {
 	MemMB      int  `json:"mem_mb,omitempty"`
 	LabsDiskGB int  `json:"labs_disk_gb,omitempty"`
 	// SandboxInternet: agent sandboxes here may reach the internet from this
-	// machine, through its filter (decision 0047). Off until the owner says.
+	// machine, through its filter (decision 0049). Off until the owner says.
 	SandboxInternet bool `json:"sandbox_internet,omitempty"`
 }
 

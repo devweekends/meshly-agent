@@ -471,7 +471,7 @@ func setupRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/setup/install", func(w http.ResponseWriter, r *http.Request) {
 		c := currentConfig()
 		if c.PikoUpstream == "" {
-			writeJSON(w, 400, map[string]string{"error": "enter the tunnel address in Settings first"})
+			writeJSON(w, 400, map[string]string{"error": "this Meshly has no tunnel address built in: download it again from meshlycloud.com"})
 			return
 		}
 		if !startSetup() {
@@ -523,7 +523,7 @@ func setupRoutes(mux *http.ServeMux) {
 			writeJSON(w, 500, map[string]string{"error": err.Error() + "; see the setup log"})
 			return
 		}
-		// With the addresses in Settings now: they may have changed while the VM was stopped.
+		// With this Meshly's addresses: a newer Meshly may have new ones since the VM stopped.
 		c := currentConfig()
 		if err := runLima(inVM("sudo", "bash", "/opt/meshly/update-agent.sh", vmURL(c.Coordinator), vmURL(c.PikoUpstream))); err != nil {
 			writeJSON(w, 500, map[string]string{"error": "the agent did not start; see the setup log"})
@@ -534,7 +534,7 @@ func setupRoutes(mux *http.ServeMux) {
 }
 
 // afterAddressChange points the installed agent at the new coordinator and Piko
-// addresses and restarts it. A stopped VM gets them when sharing starts again.
+// addresses and restarts it (followMovedServer). A stopped VM gets them when sharing starts again.
 func afterAddressChange(c Config) string {
 	if vmStatus() != "Running" || !fileExists(installedMark()) {
 		return ""

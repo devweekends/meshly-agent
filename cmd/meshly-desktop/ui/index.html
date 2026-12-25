@@ -242,8 +242,12 @@ details pre{margin:0 24px 20px;padding:12px;max-height:260px;overflow:auto;borde
 .auth-box{width:100%;max-width:420px;display:flex;flex-direction:column;gap:20px}
 .auth-card{background:var(--surface);border:1px solid var(--border);border-radius:12px;box-shadow:var(--shadow-md);padding:28px;display:flex;flex-direction:column;gap:20px}
 .auth-box h1{font-size:24px;line-height:32px;font-weight:600;letter-spacing:-.02em}
-.auth-foot{font-size:13px;color:var(--fg-3);text-align:center}
 .prep{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--fg-2)} .prep svg{color:var(--ok-fg)}
+/* Google and GitHub: buttons, the divider before the email form, and the panel while the browser signs in */
+.sso{display:flex;flex-direction:column;gap:20px} .sso-btns{display:flex;flex-direction:column;gap:10px}
+.sso-btns .btn{display:flex;align-items:center;justify-content:center;gap:10px} .sso-btns svg{width:18px;height:18px;flex:none}
+.or{display:flex;align-items:center;gap:12px;font-size:12px;color:var(--fg-4)} .or::before,.or::after{content:"";flex:1;height:1px;background:var(--border)}
+.wait{display:flex;flex-direction:column;gap:14px} .wait-head{display:flex;align-items:center;gap:10px;font-weight:600} .wait .err{overflow-wrap:anywhere}
 .person{display:flex;align-items:center;gap:12px}
 .avatar{width:40px;height:40px;border-radius:50%;background:linear-gradient(135deg,#3b82f6,#8b5cf6);color:#fff;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:600;flex:none}
 
@@ -291,6 +295,19 @@ details pre{margin:0 24px 20px;padding:12px;max-height:260px;overflow:auto;borde
         <button type="button" role="tab" id="tab-login" aria-selected="true">Log in</button>
         <button type="button" role="tab" id="tab-signup" aria-selected="false">Sign up</button>
       </div>
+      <div class="sso" id="sso" hidden>
+        <div class="sso-btns">
+          <button type="button" class="btn secondary lg block" id="sso-google" hidden><svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.611 20.083H42V20H24v8h11.303c-1.649 4.657-6.08 8-11.303 8-6.627 0-12-5.373-12-12s5.373-12 12-12c3.059 0 5.842 1.154 7.961 3.039l5.657-5.657C34.046 6.053 29.268 4 24 4 12.955 4 4 12.955 4 24s8.955 20 20 20 20-8.955 20-20c0-1.341-.138-2.65-.389-3.917z"/><path fill="#FF3D00" d="m6.306 14.691 6.571 4.819C14.655 15.108 18.961 12 24 12c3.059 0 5.842 1.154 7.961 3.039l5.657-5.657C34.046 6.053 29.268 4 24 4 16.318 4 9.656 8.337 6.306 14.691z"/><path fill="#4CAF50" d="M24 44c5.166 0 9.86-1.977 13.409-5.192l-6.19-5.238A11.91 11.91 0 0 1 24 36c-5.202 0-9.619-3.317-11.283-7.946l-6.522 5.025C9.505 39.556 16.227 44 24 44z"/><path fill="#1976D2" d="M43.611 20.083H42V20H24v8h11.303a12.04 12.04 0 0 1-4.087 5.571l.003-.002 6.19 5.238C36.971 39.205 44 34 44 24c0-1.341-.138-2.65-.389-3.917z"/></svg>Continue with Google</button>
+          <button type="button" class="btn secondary lg block" id="sso-github" hidden><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>Continue with GitHub</button>
+        </div>
+        <div class="or" role="separator" aria-label="or">or with email</div>
+      </div>
+      <div class="card card-b wait" id="sso-wait" aria-live="polite" hidden>
+        <div class="wait-head"><span class="spin" aria-hidden="true"></span><span>Continue in your browser</span></div>
+        <p class="small muted" id="sso-how"></p>
+        <div class="err" id="sso-err" role="alert"></div>
+        <div class="setup-actions"><button type="button" class="btn secondary" id="sso-open">Open the browser again</button><button type="button" class="linkbtn" id="sso-cancel">Cancel</button></div>
+      </div>
       <form id="auth-form" novalidate>
         <label id="name-row" hidden>Your name<input id="a-name" autocomplete="name"></label>
         <label>Email<input id="a-email" type="email" autocomplete="email"></label>
@@ -303,12 +320,6 @@ details pre{margin:0 24px 20px;padding:12px;max-height:260px;overflow:auto;borde
       </form>
       <p class="prep" id="prep-row" aria-live="polite" hidden></p>
       </div>
-      <p class="auth-foot">Server <span id="auth-server" class="tnum"></span> · <button class="linkbtn" type="button" id="auth-change">Change</button></p>
-      <form id="auth-server-form" class="card card-b" novalidate hidden>
-        <label>Meshly server<input id="as-cp" spellcheck="false"></label>
-        <label>Tunnel address<input id="as-piko" spellcheck="false"></label>
-        <div class="setup-actions"><button class="btn secondary" type="submit">Save</button><span class="err" id="as-err"></span></div>
-      </form>
     </div>
   </div>
 </div>
@@ -452,16 +463,6 @@ details pre{margin:0 24px 20px;padding:12px;max-height:260px;overflow:auto;borde
       <div class="card-b"><div class="person"><div class="avatar" id="acc-initials">?</div><div style="min-width:0"><div style="font-weight:500" id="acc-name"></div><div class="small muted" id="acc-email"></div></div></div></div>
       <div class="card-f"><span class="small muted">Logging out does not stop sharing: the agent keeps running until you pause it.</span><button class="btn secondary" type="button" id="logout"><svg class="i"><use href="#i-logout"/></svg>Log out</button></div>
     </div>
-    <div class="card">
-      <form id="settings-form" novalidate style="gap:0">
-        <div class="card-h"><div><h2>Meshly server</h2><p>These come built in. Change them only if the Meshly team tells you to; changing the server logs you out.</p></div></div>
-        <div class="card-b" style="display:flex;flex-direction:column;gap:16px">
-          <label for="set-cp">Server address<input id="set-cp" placeholder="https://…" autocomplete="off" spellcheck="false"></label>
-          <label for="set-piko">Tunnel address<input id="set-piko" placeholder="https://…" autocomplete="off" spellcheck="false"></label>
-        </div>
-        <div class="card-f"><span class="small" id="set-err" style="color:var(--fg-3)"></span><button type="submit" class="btn secondary">Save</button></div>
-      </form>
-    </div>
   </section>
 </main>
 </div>
@@ -522,19 +523,11 @@ $("auth-form").addEventListener("submit", async e => {
   catch (err) { $("auth-err").textContent = err.message; }
   $("auth-btn").disabled = false;
 });
-$("auth-change").onclick = async () => {
-  const f = $("auth-server-form"); f.hidden = !f.hidden;
-  if (!f.hidden) { const c = await api("/api/config"); $("as-cp").value = c.coordinator; $("as-piko").value = c.piko_upstream; }
-};
-$("auth-server-form").addEventListener("submit", async e => {
-  e.preventDefault();
-  try { await saveServer($("as-cp").value.trim(), $("as-piko").value.trim(), $("as-err")); $("auth-server-form").hidden = true; await showAuth(); }
-  catch (err) { $("as-err").textContent = err.message; }
-});
 async function showAuth() {
   account = null; $("shell").hidden = true; $("auth").hidden = false;
   // A first run opens on Sign up; someone who signed in here before, on Log in.
-  try { const a = await api("/api/account"); $("auth-server").textContent = a.coordinator.replace(/^https?:\/\//, ""); setTab(!a.returning); } catch (e) {}
+  try { const a = await api("/api/account"); serverName = a.coordinator.replace(/^https?:\/\//, ""); setTab(!a.returning); } catch (e) {}
+  refreshProviders();
   refreshAuthNotes();
 }
 // Before the account: what signing in starts here, and, on a Mac's first run,
@@ -555,6 +548,47 @@ $("a-forgot").onclick = async () => {
   try { await api("/api/forgot", {method: "POST", body: JSON.stringify({email: $("a-email").value.trim()})}); }
   catch (e) { $("auth-err").textContent = e.message; }
 };
+// Google and GitHub sign in in the person's own browser, which hands the
+// sign-in back to this app (browsersignin.go), as Claude's desktop app does.
+let ssoTimer = null, ssoOn = {google: false, github: false}, ssoWith = "", serverName = "";
+async function refreshProviders() {
+  const p = await api("/api/cp/api/v1/auth/providers").catch(() => null);
+  ssoOn = {google: !!(p && p.google), github: !!(p && p.github)};
+  $("sso-google").hidden = !ssoOn.google; $("sso-github").hidden = !ssoOn.github;
+  $("sso").hidden = !(ssoOn.google || ssoOn.github) || !$("sso-wait").hidden;
+}
+function ssoWaiting(on) {
+  $("sso-wait").hidden = !on;
+  [".seg", "#auth-form"].forEach(q => document.querySelector(q).hidden = on);
+  $("sso").hidden = on || !(ssoOn.google || ssoOn.github);
+  clearInterval(ssoTimer); ssoTimer = on ? setInterval(ssoCheck, 1000) : null;
+}
+function ssoShow(st) {
+  const how = ssoWith === "google" ? "with Google" : ssoWith === "github" ? "with GitHub" : "";
+  $("sso-how").textContent = st.error ? `Open the address below in your browser and sign in ${how} there. You'll come back here once you're signed in.`
+    : `We opened ${serverName || "Meshly"} in your browser. Sign in ${how} there, and you'll come back here once you're signed in.`;
+  $("sso-err").textContent = st.error || "";
+}
+async function ssoStart(withWhat) {
+  $("auth-err").textContent = ""; ssoWith = withWhat;
+  ["sso-google", "sso-github"].forEach(id => $(id).disabled = true);
+  try { const st = await api("/api/browser-signin", {method: "POST", body: JSON.stringify({with: withWhat})}); ssoShow(st); ssoWaiting(true); }
+  catch (e) { $("auth-err").textContent = e.message; }
+  ["sso-google", "sso-github"].forEach(id => $(id).disabled = false);
+}
+async function ssoCheck() {
+  const st = await api("/api/browser-signin").catch(() => null);
+  if (!st || st.status === "waiting") { if (st) ssoShow(st); return; }
+  ssoWaiting(false);
+  await api("/api/browser-signin/cancel", {method: "POST", body: "{}"}).catch(() => {});
+  if (st.status === "signed_in") { autoShare = true; await start(); return; }
+  $("auth-err").textContent = st.status === "expired" ? "That sign-in took more than 10 minutes. Try again."
+    : st.error || "Signing in didn't finish. Try again.";
+}
+$("sso-google").onclick = () => ssoStart("google");
+$("sso-github").onclick = () => ssoStart("github");
+$("sso-open").onclick = async () => { try { ssoShow(await api("/api/browser-signin/open", {method: "POST", body: "{}"})); } catch (e) { $("sso-err").textContent = e.message; } };
+$("sso-cancel").onclick = async () => { await api("/api/browser-signin/cancel", {method: "POST", body: "{}"}).catch(() => {}); ssoWaiting(false); };
 $("logout").onclick = async () => { await api("/api/logout", {method: "POST", body: "{}"}).catch(() => {}); showAuth(); };
 
 // ---------- This laptop
@@ -845,24 +879,10 @@ async function refreshEarnings(withCharts) {
 
 // ---------- Settings
 async function loadSettings() {
-  const c = await api("/api/config").catch(() => null);
-  if (c) { $("set-cp").value = c.coordinator; $("set-piko").value = c.piko_upstream; }
   const name = account ? account.name || "" : "";
   $("acc-name").textContent = name; $("acc-email").textContent = account ? account.email : "";
   $("acc-initials").textContent = name.split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join("") || "?";
 }
-async function saveServer(cp, piko, errEl) {
-  if (!/^https?:\/\//.test(cp)) throw new Error("The server address must start with https:// or http://");
-  errEl.textContent = "Saving…";
-  const r = await api("/api/config", {method: "POST", body: JSON.stringify({coordinator: cp, piko_upstream: piko})});
-  errEl.textContent = r.note || "Saved.";
-}
-$("settings-form").addEventListener("submit", async e => {
-  e.preventDefault();
-  try { await saveServer($("set-cp").value.trim(), $("set-piko").value.trim(), $("set-err")); const a = await api("/api/account"); if (!a.signed_in) showAuth(); }
-  catch (err) { $("set-err").textContent = err.message; }
-});
-
 // ---------- charts: the dashboard's line chart, in plain SVG. Hover to read
 // every series at one moment; the line breaks where readings stopped.
 const CH = 200, CT = 10, CR = 10, CB = 26;

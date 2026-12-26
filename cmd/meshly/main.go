@@ -424,6 +424,9 @@ func join(args []string) {
 		if *key == "" {
 			die("a builder joins with its key from Admin > Builders")
 		}
+		if runtime.GOARCH != "amd64" { // what it builds must run on x86 machines: it would get no work
+			die("a builder must be an x86-64 server (this one is %s); an ARM server can share apps: run meshly join without --builder", runtime.GOARCH)
+		}
 		railpack = builderTools()
 		*cpu, *mem = most() // a builder shares nothing: builds use what the machine has
 	} else {

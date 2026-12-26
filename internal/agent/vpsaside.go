@@ -238,6 +238,7 @@ func (m *vpsManager) reclaim(needMB int) {
 			log.Printf("vps: deleting the set-aside disk %s: %v", filepath.Base(dir), err)
 			continue
 		}
+		m.noteDeleted()
 		log.Printf("vps: the store is short of room (%d MB free): the set-aside disk %s is deleted before its time", free, filepath.Base(dir))
 	}
 }
@@ -250,6 +251,7 @@ func (m *vpsManager) sweepAside(now time.Time) {
 				log.Printf("vps: deleting the set-aside disk %s: %v", filepath.Base(dir), err)
 				continue
 			}
+			m.noteDeleted()
 			log.Printf("vps: the set-aside disk %s is deleted (kept %s)", filepath.Base(dir), setAsideKeep)
 		}
 	}

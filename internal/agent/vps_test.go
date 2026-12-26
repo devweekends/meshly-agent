@@ -143,8 +143,10 @@ func newTestVPSManager(t *testing.T, f *fakeRT) *vpsManager {
 	// stand-in runtime runs exec's commands on this machine (vpsboot_test.go
 	// tests both on their own).
 	m.systemdHost, m.prepSystemd, m.bootSteps = true, false, false
-	m.nft = "true"      // no guardrails written on this machine (vpsguard_test.go checks them)
-	m.growDisks = false // its disks are folders (vpsgrow_test.go grows real ones)
+	m.nft = "true"       // no guardrails written on this machine (vpsguard_test.go checks them)
+	m.growDisks = false  // its disks are folders (vpsgrow_test.go grows real ones)
+	m.checkDisks = false // nor are they filesystems to check (fscheck_test.go checks real ones)
+	m.trim = func(string) error { return nil }
 	m.mountDisk = func(img, mnt string) error { return os.MkdirAll(mnt, 0o700) }
 	m.unmountDisk = func(string) error { return nil }
 	return m

@@ -153,6 +153,15 @@ put "$d/run-startup" "$3" >/dev/null && chmod 755 "$d/run-startup" || exit 1
 sc=$(put "$d/setup.sh" "$5") || exit 1
 put "$d/run-setup" "$7" >/dev/null && chmod 755 "$d/run-setup" || exit 1
 if [ "$4" = systemd ]; then
+  # Meshly's drop-ins (installSystemd), back on a disk that lost them when it
+  # was made (F-1 in the VPS move test of 2026-12-25): in force from its next
+  # boot. Only in a VPS (/run/meshly is its metadata).
+  if [ -d /run/meshly ]; then
+    [ -e /etc/systemd/journald.conf.d/meshly.conf ] || { mkdir -p /etc/systemd/journald.conf.d &&
+      printf '[Journal]\nSystemMaxUse=200M\nRuntimeMaxUse=32M\n' >/etc/systemd/journald.conf.d/meshly.conf; } 2>/dev/null
+    [ -e /etc/systemd/system.conf.d/meshly.conf ] || { mkdir -p /etc/systemd/system.conf.d &&
+      printf '[Manager]\nDefaultTimeoutStopSec=20s\n' >/etc/systemd/system.conf.d/meshly.conf; } 2>/dev/null
+  fi
   i=0
   while [ $i -lt 60 ]; do
     case "$(systemctl is-system-running 2>/dev/null)" in running|degraded) break ;; esac

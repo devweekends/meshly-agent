@@ -53,13 +53,14 @@ jobs:
       - name: Build what ships
         run: |
           for c in agent meshly labguest; do
-            CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /dev/null ./cmd/$c
+            for arch in amd64 arm64; do
+              CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -o /dev/null ./cmd/$c
+            done
           done
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/meshly-desktop
-          # Macs with Apple chips: the desktop app, and the agent for its ARM Linux VM.
+          # Macs with Apple chips: the desktop app. ARM Linux, for servers and
+          # the Mac's VM, is built above.
           CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o /dev/null ./cmd/meshly-desktop
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /dev/null ./cmd/agent
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /dev/null ./cmd/labguest
           # meshly ssh runs on people's own computers, to reach their VPSs.
           for p in windows/amd64 darwin/arm64 darwin/amd64; do
             CGO_ENABLED=0 GOOS=${p%/*} GOARCH=${p#*/} go build -o /dev/null ./cmd/meshly

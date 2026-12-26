@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/devweekends/meshly-agent/internal/nbd"
 	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
@@ -157,9 +156,9 @@ func (m *vpsManager) setAside(id string, d vpsDisk, gen int64, why string) error
 			// A device of the older disk that no agent serves any more (its
 			// agent stopped): what the kernel still holds for it goes. That
 			// disk is older than the copies anyway.
-			if idx, _ := nbd.FindDevice(nbdIdentifier(id)); idx >= 0 {
+			if idx, ident := findDiskDevice(id, d.dir); idx >= 0 {
 				log.Printf("vps: %s: letting go of nbd%d, the device of its older disk", id, idx)
-				if !releaseDevice(id, idx) {
+				if !releaseDevice(id, idx, ident) {
 					log.Printf("vps: %s: nbd%d is still held: its next disk gets a device once it is free", id, idx)
 				}
 			}
@@ -238,6 +237,7 @@ func (m *vpsManager) reclaim(needMB int) {
 			log.Printf("vps: deleting the set-aside disk %s: %v", filepath.Base(dir), err)
 			continue
 		}
+		m.noteDeleted()
 		log.Printf("vps: the store is short of room (%d MB free): the set-aside disk %s is deleted before its time", free, filepath.Base(dir))
 	}
 }
@@ -250,6 +250,7 @@ func (m *vpsManager) sweepAside(now time.Time) {
 				log.Printf("vps: deleting the set-aside disk %s: %v", filepath.Base(dir), err)
 				continue
 			}
+			m.noteDeleted()
 			log.Printf("vps: the set-aside disk %s is deleted (kept %s)", filepath.Base(dir), setAsideKeep)
 		}
 	}

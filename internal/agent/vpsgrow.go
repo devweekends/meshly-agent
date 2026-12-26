@@ -45,7 +45,7 @@ func (m *vpsManager) growDisk(s proto.VPSSpec) error {
 	var dev string
 	if srv := m.server(s.ID); srv != nil {
 		if srv.dev.Size() < size {
-			if err := srv.dev.Resize(size, nbdOptions(s.ID)); err != nil {
+			if err := srv.dev.Resize(size, nbdOptions(srv.ident)); err != nil {
 				return err
 			}
 		}

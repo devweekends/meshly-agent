@@ -218,15 +218,22 @@ from any computer (Linux, macOS, Windows: login and ssh).
   meshly join   --builder --key KEY [--server URL] [--name NAME]
   meshly status | limits --cpu M --mem MB | pause | resume | leave | logs
   meshly labs on | off                                  run Edorax learners' labs here (and no apps), or stop
+  meshly labs internet on | off                         let agent sandboxes here reach the websites they list, or not
   meshly ssh NAME [COMMAND] | ssh config NAME          your VPSs (after meshly login)
 `
 
 // labsCmd: meshly labs on|off. With on, this server runs lab sessions for
 // Edorax's learners, each in its own small VMs with no internet, and no apps;
 // its owner earns credits for them as for apps. Off ends the sessions here.
+// meshly labs internet on|off: whether agent sandboxes here may reach the
+// websites they list, through the agent's filter (decision 0049).
 func labsCmd(args []string) {
+	if len(args) == 2 && args[0] == "internet" && (args[1] == "on" || args[1] == "off") {
+		labsInternet(args[1] == "on")
+		return
+	}
 	if len(args) != 1 || (args[0] != "on" && args[0] != "off") {
-		die("usage: meshly labs on | off")
+		die("usage: meshly labs on | off | internet on | internet off")
 	}
 	st, err := local("POST", "/local/labs", map[string]bool{"share": args[0] == "on"})
 	if err != nil {
@@ -240,6 +247,23 @@ func labsCmd(args []string) {
 		return
 	}
 	fmt.Println("this server no longer runs labs: its lab sessions ended, and it takes apps again")
+}
+
+// labsInternet: meshly labs internet on|off.
+func labsInternet(on bool) {
+	st, err := local("POST", "/local/labs/internet", map[string]bool{"internet": on})
+	if err != nil {
+		die("%v", err)
+	}
+	if !on {
+		fmt.Println("agent sandboxes here no longer reach the internet: the running ones lost it within seconds")
+		return
+	}
+	fmt.Println("agent sandboxes here may now reach the websites each one lists, through this server's filter: websites (ports 80 and 443) only, never your own network")
+	fmt.Println("websites see this server's internet address: turn it off with meshly labs internet off")
+	if labs, _ := st["labs"].(map[string]any); labs != nil && labs["share"] != true {
+		fmt.Println("this server doesn't run labs yet: sandboxes come once you run meshly labs on")
+	}
 }
 
 func login(args []string) {
@@ -484,7 +508,11 @@ func join(args []string) {
 	if err := os.WriteFile(agentEnv, []byte(env), 0o600); err != nil {
 		die("%v", err)
 	}
-	what, after, service, flags := "shares this server's capacity", "network-online.target", "", ""
+	// KillMode=process: stopping the agent stops the agent only. Podman's
+	// conmon, which watches each VPS's container, starts in the agent's group;
+	// by default systemd killed it too, after 90 s, while the VPSs' disks
+	// waited for the next agent (incident 2026-12-24). Builders host no VPSs.
+	what, after, service, flags := "shares this server's capacity", "network-online.target", "KillMode=process\n", ""
 	if *builder {
 		what, after = "builds apps from source (a builder)", "network-online.target docker.service\nRequires=docker.service"
 		service = "Environment=BUILDKIT_HOST=docker-container://buildkit\n"
@@ -746,6 +774,16 @@ func status() {
 		fmt.Println("labs      off (meshly labs on: run Edorax learners' labs here instead of apps)")
 	default:
 		fmt.Println("labs      off")
+	}
+	if labs != nil && labs["share"] == true {
+		switch problem, _ := labs["internet_problem"].(string); {
+		case labs["internet"] == true && problem != "":
+			fmt.Printf("internet  on for sandboxes, but this server can't give it: %s\n", problem)
+		case labs["internet"] == true:
+			fmt.Println("internet  on: agent sandboxes may reach the websites they list, from this server (meshly labs internet off to stop)")
+		case problem == "":
+			fmt.Println("internet  off for sandboxes (meshly labs internet on: let them reach websites, through a filter)")
+		}
 	}
 	insts, _ := st["instances"].([]any)
 	fmt.Printf("running   %d\n", len(insts))

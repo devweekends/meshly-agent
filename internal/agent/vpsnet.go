@@ -148,6 +148,41 @@ func (m *vpsManager) keyPathNet(id string, gen int64) string {
 	return filepath.Join(m.dir, id, fmt.Sprintf("wg-%d.key", gen))
 }
 
+// wgKeyDir is where the agent puts a VPS's tunnel key for wg to read.
+const wgKeyDir = "/etc/wireguard/meshly"
+
+// keyForWG is a path wg may read VPS id's key for placement gen from, and
+// what to call when it has: a copy in m.wgDir, gone again at once, or the
+// key where it is kept.
+func (m *vpsManager) keyForWG(id string, gen int64) (string, func(), error) {
+	kept := m.keyPathNet(id, gen)
+	if m.wgDir == "" {
+		return kept, func() {}, nil
+	}
+	b, err := os.ReadFile(kept)
+	if err != nil {
+		return "", nil, err
+	}
+	if err := os.MkdirAll(m.wgDir, 0o700); err != nil {
+		return "", nil, err
+	}
+	f, err := os.CreateTemp(m.wgDir, id+"-*.key")
+	if err != nil {
+		return "", nil, err
+	}
+	gone := func() { os.Remove(f.Name()) }
+	if _, err := f.Write(b); err != nil {
+		f.Close()
+		gone()
+		return "", nil, err
+	}
+	if err := f.Close(); err != nil {
+		gone()
+		return "", nil, err
+	}
+	return f.Name(), gone, nil
+}
+
 // netKeyOf is VPS id's WireGuard key for placement gen, made the first time
 // (an older placement's goes then).
 func (m *vpsManager) netKeyOf(id string, gen int64) (priv, pub string, err error) {
@@ -252,8 +287,14 @@ func (m *vpsManager) syncNet(s proto.VPSSpec, want string) (string, error) {
 	if _, err := m.netCmd("", "ip", "link", "add", "dev", tmp, "type", "wireguard"); err != nil {
 		return "", err
 	}
+	key, gone, err := m.keyForWG(s.ID, s.Generation)
+	if err != nil {
+		m.netCmd("", "ip", "link", "del", "dev", tmp)
+		return "", fmt.Errorf("its tunnel key: %w", err)
+	}
+	defer gone()
 	steps := [][]string{
-		{"wg", "set", tmp, "private-key", m.keyPathNet(s.ID, s.Generation),
+		{"wg", "set", tmp, "private-key", key,
 			"peer", n.GatewayKey, "endpoint", n.Gateway, "allowed-ips", allowed, "persistent-keepalive", netKeepalive},
 		{"ip", "link", "set", "dev", tmp, "netns", pid},
 	}

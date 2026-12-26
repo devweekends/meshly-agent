@@ -55,6 +55,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -204,6 +205,15 @@ type labManager struct {
 	vmmRoot    string // jailed: the root of the machines' containers (open)
 	jailKernel string // jailed: the kernel, in the store, hard-linked into each jail
 	ids        labIDs // jailed: the users the machines run as
+
+	sandboxOnce  sync.Once
+	sandboxOK    bool // the guest agent answers the sandbox ops (canSandbox)
+	sandboxNetOK bool // and the net op (canSandboxNet)
+	warming      bool // warm's goroutine is making templates
+	warmTried    map[string]time.Time
+	// internetOK says whether the machine's owner lets sandboxes reach the
+	// internet from it (meshly labs internet on; the agent's owner choices).
+	internetOK func() bool
 }
 
 type labSession struct {
@@ -214,11 +224,16 @@ type labSession struct {
 	jails  map[string]string           // jailed: each machine's jail, while it has one (claim)
 	uids   map[string]int              // jailed: the user each machine runs as, while it has one
 	net    []string                    // its private network's devices: the bridge, then the TAPs
-	netns  string                      // jailed: the network namespace they are in
+	netns  string                      // jailed: the network namespace they are in (a sandbox's: its TAP's)
 	cancel context.CancelFunc
 	busy   bool // a start or a stop is under way
 	gone   bool // no longer wanted: whoever finishes last cleans up
 	report proto.LabReport
+	// A sandbox's internet (sandboxnet.go): its filter while it has one, and
+	// what setInternet last made it (internetKey).
+	inet     *sandboxNet
+	inetKey  string
+	inetBusy atomic.Bool // a setInternet is under way (kickInternet)
 }
 
 type labTemplate struct {
@@ -686,8 +701,10 @@ func (m *labManager) adopt(from, to string) error {
 }
 
 // buildConfig readies the folder a template's machine runs in while the
-// template is made: its run folder, or a jail of its own.
-func (m *labManager) buildConfig(t *labTemplate, disk string) (microvm.Config, error) {
+// template is made: its run folder, or a jail of its own. A machine with a
+// network card (an agent sandbox's) gets its TAP in a namespace of its own
+// with nothing else in it, as each sandbox restored from it will.
+func (m *labManager) buildConfig(t *labTemplate, disk string, machine proto.LabMachineSpec) (microvm.Config, error) {
 	dir, uid := filepath.Join(t.dir, "run"), 0
 	if m.jailer != "" {
 		dir, uid = filepath.Join(m.store.Dir, "jails", "cclab-t-"+filepath.Base(t.dir)), m.ids.take()
@@ -695,6 +712,12 @@ func (m *labManager) buildConfig(t *labTemplate, disk string) (microvm.Config, e
 	cfg, err := m.machineConfig(dir, uid, disk)
 	if cfg.Jail != nil {
 		cfg.Jail.Labels = append(cfg.Jail.Labels, "cc.template="+filepath.Base(t.dir))
+		if err == nil && machine.NIC {
+			ns := templateNetNS(t)
+			if err = makeSandboxNetNS(ns, uid); err == nil {
+				cfg.TAP, cfg.MAC, cfg.Jail.NetNS = sandboxTAP, sandboxMAC, "/run/netns/"+ns
+			}
+		}
 	}
 	if err != nil {
 		m.releaseBuild(cfg, disk)
@@ -702,14 +725,22 @@ func (m *labManager) buildConfig(t *labTemplate, disk string) (microvm.Config, e
 	return cfg, err
 }
 
+// templateNetNS names the network namespace a template's machine has while
+// it is made, when it has a network card.
+func templateNetNS(t *labTemplate) string { return "cclab-t-" + jailSafe(filepath.Base(t.dir)) }
+
 // releaseBuild gives back what a template's machine had, once it has
-// stopped: its jail and its user. The disk is root's alone again.
+// stopped: its jail, its user and its network namespace. The disk is root's
+// alone again.
 func (m *labManager) releaseBuild(cfg microvm.Config, disk string) {
 	if cfg.Jail == nil {
 		return
 	}
 	os.RemoveAll(cfg.Dir)
 	m.ids.give(cfg.Jail.UID)
+	if ns, ok := strings.CutPrefix(cfg.Jail.NetNS, "/run/netns/"); ok {
+		removeNetNS(ns)
+	}
 	ownFile(disk, 0, 0, 0o600)
 }
 
@@ -761,7 +792,11 @@ func (m *labManager) reports() []proto.LabReport {
 	defer m.mu.Unlock()
 	var out []proto.LabReport
 	for _, s := range m.sessions {
-		out = append(out, s.report)
+		r := s.report
+		if s.inet != nil {
+			r.Blocked = s.inet.blockedNames()
+		}
+		out = append(out, r)
 	}
 	return out
 }
@@ -804,6 +839,7 @@ func (m *labManager) reconcile(ctx context.Context, want []proto.LabSpec) {
 		if s.busy {
 			continue
 		}
+		m.kickInternet(s)
 		switch {
 		case spec.Power != proto.VPSOn && s.report.State == proto.LabReady:
 			m.stopLocked(s)
@@ -845,6 +881,10 @@ func (m *labManager) stopMachines(s *labSession) {
 		delete(s.vms, name)
 	}
 	wg.Wait()
+	if s.inet != nil {
+		s.inet.close()
+		s.inet, s.inetKey = nil, ""
+	}
 	for name, dir := range s.jails {
 		os.RemoveAll(dir)
 		delete(s.jails, name)
@@ -900,6 +940,7 @@ func (m *labManager) startLocked(ctx context.Context, s *labSession, fresh bool)
 			s.report = proto.LabReport{ID: s.spec.ID, Generation: s.spec.Generation, State: proto.LabFailed, Error: err.Error()}
 		default:
 			s.report = proto.LabReport{ID: s.spec.ID, Generation: s.spec.Generation, State: proto.LabReady}
+			m.kickInternet(s) // its list may have changed while it started
 		}
 		m.mu.Unlock()
 		m.notify()
@@ -966,6 +1007,11 @@ func bootArgs(machine proto.LabMachineSpec, name string) string {
 // prepared is a machine as it is made: a vm: true machine with edorax-labvm
 // becomes the agent's VM image, with Docker's engine added.
 func (m *labManager) prepared(machine proto.LabMachineSpec) proto.LabMachineSpec {
+	if m.jailer == "" {
+		// A network card's TAP lives in a jail's own namespace (a sandbox's,
+		// sandboxnet.go): machines not jailed have none, nor the internet.
+		machine.NIC = false
+	}
 	if !machine.VM {
 		return machine
 	}
@@ -1001,6 +1047,18 @@ func (m *labManager) startOne(ctx context.Context, s *labSession, fresh bool) er
 		}
 		labelJail(&cfg, s, machine.Name)
 		cfg.MemMiB = machine.MemMB
+		if machine.NIC && cfg.Jail != nil {
+			// Its snapshot opens its network card's TAP by name: in a
+			// namespace of its own, with nothing else (sandboxnet.go).
+			ns := labNetNS(s.spec.ID)
+			m.mu.Lock()
+			s.netns = ns
+			m.mu.Unlock()
+			if err := makeSandboxNetNS(ns, uid); err != nil {
+				return err
+			}
+			cfg.TAP, cfg.MAC, cfg.Jail.NetNS = sandboxTAP, sandboxMAC, "/run/netns/"+ns
+		}
 		if vm, err = microvm.Restore(ctx, cfg, inRoot(cfg, snap), inRoot(cfg, mem)); err != nil {
 			return err
 		}
@@ -1027,9 +1085,11 @@ func (m *labManager) startOne(ctx context.Context, s *labSession, fresh bool) er
 	if err := waitGuest(ctx, vm, limit); err != nil {
 		return err
 	}
+	if fresh && s.spec.Sandbox {
+		return m.sandboxStart(ctx, s, machine, vm)
+	}
 	if fresh {
-		m.freshCopy(ctx, machine, vm)
-		return nil
+		return m.freshCopy(ctx, s.spec, machine, vm)
 	}
 	return m.bootScripts(ctx, []proto.LabMachineSpec{machine}, map[string]*microvm.Machine{machine.Name: vm})
 }
@@ -1042,10 +1102,12 @@ const labFreshID = `tr -d - < /proc/sys/kernel/random/uuid > /etc/machine-id`
 
 // freshCopy readies a machine just restored from its lab's snapshot: copies
 // of one snapshot share its identity, so this one gets its own (labFreshID).
-func (m *labManager) freshCopy(ctx context.Context, machine proto.LabMachineSpec, vm *microvm.Machine) {
+// An agent sandbox gets more instead (sandboxStart), and fails if it can't.
+func (m *labManager) freshCopy(ctx context.Context, spec proto.LabSpec, machine proto.LabMachineSpec, vm *microvm.Machine) error {
 	if !machine.VM {
 		execGuest(ctx, vm, labguest.Request{Script: labFreshID, Timeout: 5})
 	}
+	return nil
 }
 
 // sessionDisk makes a machine's disk for a session: a reflink copy of its
@@ -1179,7 +1241,9 @@ func (m *labManager) startMany(ctx context.Context, s *labSession, fresh bool) e
 		order = append(order, main)
 		for _, machine := range order {
 			vm := vms[machine.Name]
-			m.freshCopy(ctx, machine, vm)
+			if err := m.freshCopy(ctx, s.spec, machine, vm); err != nil {
+				return err
+			}
 			if err := m.vmStart(ctx, machine, vm); err != nil {
 				return err
 			}
@@ -1227,7 +1291,7 @@ func (m *labManager) vmStart(ctx context.Context, machine proto.LabMachineSpec, 
 // the image's first-boot work done: on a slow host loading the six images
 // takes minutes, and it is done once per disk, not once per lab.
 func (m *labManager) prepareVMDisk(machine proto.LabMachineSpec, t *labTemplate, disk string, progress func(string, int, string)) error {
-	cfg, err := m.buildConfig(t, disk)
+	cfg, err := m.buildConfig(t, disk, machine)
 	if err != nil {
 		return err
 	}
@@ -1288,6 +1352,9 @@ func (m *labManager) templateKey(kind string, machine proto.LabMachineSpec) stri
 		parts["prepare"] = labVMStart + labVMPrepareDone
 	}
 	if kind == "snap" {
+		if machine.NIC { // only then: every other template keeps its key
+			parts["nic"] = sandboxTAP + " " + sandboxMAC // its snapshot has the card, and opens the TAP by name
+		}
 		parts["setup"], parts["boot"], parts["name"] = machine.Setup, machine.Boot, machine.Name
 		parts["mem"], parts["vcpus"] = machine.MemMB, vcpus(machine.CPUs)
 		if machine.VM {
@@ -1532,7 +1599,7 @@ func (m *labManager) build(t *labTemplate, kind string, machine proto.LabMachine
 		os.RemoveAll(mnt)
 		return markReady(t.dir, machine.Image)
 	}
-	cfg, err := m.buildConfig(t, disk)
+	cfg, err := m.buildConfig(t, disk, machine)
 	if err != nil {
 		return err
 	}
@@ -2098,6 +2165,7 @@ func (a *Agent) labsLoop(ctx context.Context) {
 	for {
 		a.mu.Lock()
 		want := append([]proto.LabSpec(nil), a.desired.Labs...)
+		warm := a.desired.SandboxTemplates
 		fresh := a.vpsFresh
 		a.mu.Unlock()
 		// The owner comes first: while sharing is paused, or they don't share
@@ -2110,6 +2178,9 @@ func (a *Agent) labsLoop(ctx context.Context) {
 		}
 		if fresh { // only once the control plane has answered since this agent started
 			a.labs.reconcile(ctx, want)
+			if !a.paused.Load() && a.labsShare.Load() {
+				a.labs.warm(ctx, warm) // agent sandboxes' templates, made ahead (sandboxes.go)
+			}
 		}
 		// Short of room on the owner's disk, idle templates go, once a minute
 		// at most: the desktop app's figure takes a few seconds to show what

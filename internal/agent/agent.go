@@ -123,14 +123,17 @@ type Agent struct {
 	// started, so a VPS it no longer lists may be stopped (vps.go, rule 2).
 	vpsFresh bool
 
-	paused     atomic.Bool
-	labsShare  atomic.Bool // the owner lets lab sessions run here (localapi.go)
-	resume     chan struct{}
-	kick       chan struct{} // ends the held sync early to report a change
-	reconcile  chan struct{}
-	vpsKick    chan struct{} // the VPS manager looks again at once
-	labsKick   chan struct{} // the lab manager looks again at once
-	tunnelKick chan struct{} // the tunnel loop looks again at once (a new VPS or lab session)
+	paused    atomic.Bool
+	labsShare atomic.Bool // the owner lets lab sessions run here (localapi.go)
+	// sandboxInternet: the owner lets agent sandboxes here reach the internet
+	// from this machine, through its filter (decision 0049, localapi.go).
+	sandboxInternet atomic.Bool
+	resume          chan struct{}
+	kick            chan struct{} // ends the held sync early to report a change
+	reconcile       chan struct{}
+	vpsKick         chan struct{} // the VPS manager looks again at once
+	labsKick        chan struct{} // the lab manager looks again at once
+	tunnelKick      chan struct{} // the tunnel loop looks again at once (a new VPS or lab session)
 }
 
 func New(cfg Config) *Agent {
@@ -176,6 +179,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		signal(a.vpsKick)
 		signal(a.kick) // report the change at once
 	})
+	a.vps.wgDir = wgKeyDir
 	a.vps.hub = &hubClient{base: strings.TrimSuffix(a.cfg.CP, "/"), token: a.id.Token, http: &http.Client{Timeout: 10 * time.Minute}}
 	a.vps.writeLog = a.cfg.VPSWriteLog
 	// Stopping, the agent leaves VPS disks' devices to the next one: the
@@ -199,6 +203,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		a.labs.storeMB = max(0, a.cfg.LabsStoreGB) << 10
 	}
 	if a.labs != nil {
+		a.labs.internetOK = a.sandboxInternet.Load // the owner's choice (meshly labs internet on)
 		// The app reports every few seconds; a figure some minutes old still
 		// says more about the owner's disk than none, an older one doesn't
 		// (the app was quit, and the owner may have freed or filled the disk).

@@ -26,12 +26,14 @@ import (
 // a word found in the call, runs `exec`'s command on this machine, and answers
 // `container inspect` with the file inspect (no such container without it), or
 // with the file boot when asked for the boot label. `run` (installing systemd
-// into a disk) makes the file named in prepTouch, when there is one.
+// into a disk) makes the file named in prepTouch, when there is one. `ps`
+// waits while the file psHang is there, as Podman did behind a container
+// whose disk nobody served.
 const fakeVPSRuntime = `#!/bin/bash
 D=$(dirname "$0")
 echo "$*" >> "$D/calls"
 case "$1" in
-  ps) cat "$D/ps.json" 2>/dev/null || echo "[]" ;;
+  ps) while [ -f "$D/psHang" ]; do sleep 0.05; done; cat "$D/ps.json" 2>/dev/null || echo "[]" ;;
   container)
     if [ "$2" = inspect ]; then
       case "$*" in *fyp.vpsboot*) cat "$D/boot" 2>/dev/null || exit 125 ;; *) cat "$D/inspect" 2>/dev/null || exit 125 ;; esac
@@ -141,8 +143,10 @@ func newTestVPSManager(t *testing.T, f *fakeRT) *vpsManager {
 	// stand-in runtime runs exec's commands on this machine (vpsboot_test.go
 	// tests both on their own).
 	m.systemdHost, m.prepSystemd, m.bootSteps = true, false, false
-	m.nft = "true"      // no guardrails written on this machine (vpsguard_test.go checks them)
-	m.growDisks = false // its disks are folders (vpsgrow_test.go grows real ones)
+	m.nft = "true"       // no guardrails written on this machine (vpsguard_test.go checks them)
+	m.growDisks = false  // its disks are folders (vpsgrow_test.go grows real ones)
+	m.checkDisks = false // nor are they filesystems to check (fscheck_test.go checks real ones)
+	m.trim = func(string) error { return nil }
 	m.mountDisk = func(img, mnt string) error { return os.MkdirAll(mnt, 0o700) }
 	m.unmountDisk = func(string) error { return nil }
 	return m

@@ -106,6 +106,10 @@ func (m *vpsManager) server(id string) *diskServer {
 // A disk still mounted from a loop device (made before NBD, or on a machine
 // that had none) stays so until the VPS stops.
 func (m *vpsManager) openDisk(s proto.VPSSpec, d vpsDisk) error {
+	// Its filesystem is checked first, when that is due (fscheck.go).
+	if err := m.checkFS(s.ID, d); err != nil {
+		return err
+	}
 	if !m.nbdOn() || (vpsdisk.Mounted(d.mnt) && m.server(s.ID) == nil && loadDiskState(d).Mode != "nbd") {
 		return m.mountDisk(d.img, d.mnt)
 	}
@@ -171,6 +175,8 @@ func (m *vpsManager) attach(s proto.VPSSpec, d vpsDisk) (*diskServer, error) {
 		// The computer restarted without stopping the VPS: the log wasn't
 		// synced, and the image may hold writes it lacks. The disk wins.
 		needCopy, why = true, "the computer restarted without a clean stop"
+	case st.Mended:
+		needCopy, why = true, "its filesystem was mended outside its write log"
 	}
 	if needCopy {
 		lg.Reset(lg.Next() - 1)
@@ -338,6 +344,14 @@ func (m *vpsManager) detach(id string, d vpsDisk, clean bool) error {
 	var err error
 	if clean {
 		idx := srv.dev.Index
+		// Its filesystem may still be going after the unmount, in a mount
+		// namespace that kept a copy of the mount: it is served until the
+		// kernel lets the device go, so its last writes land (O-7 in the VPS
+		// move test of 2026-12-25). After releaseWait it goes all the same.
+		dev := fmt.Sprintf("nbd%d", idx)
+		if werr := waitReleased(id, dev, func() bool { return !devHeld(dev) }, releaseWait); werr != nil {
+			log.Printf("vps: %s: %v: disconnecting it all the same", id, werr)
+		}
 		err = srv.dev.Disconnect()
 		if err != nil && nbd.BackendID(idx) == nbdIdentifier(id) && releaseDevice(id, idx) {
 			err = nil // another program's copy of its mount kept it: unmounted there, it is gone

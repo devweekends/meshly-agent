@@ -2,6 +2,7 @@ package agent
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -92,5 +93,40 @@ func TestVPSNetState(t *testing.T) {
 	m.netReport(off, &r)
 	if r.WGKey != "" || r.NetError != "" {
 		t.Fatalf("no network, nothing reported: %+v", r)
+	}
+}
+
+// wg reads a VPS's tunnel key from a copy in wgDir (Ubuntu's AppArmor lets
+// wg read files only under /etc/wireguard), and the copy goes once it has.
+func TestKeyForWG(t *testing.T) {
+	m := newVPSManager("podman", "m-1", t.TempDir(), 10, nil)
+	priv, _, err := m.netKeyOf("v-1", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, gone, err := m.keyForWG("v-1", 2)
+	if err != nil || path != m.keyPathNet("v-1", 2) {
+		t.Fatalf("no wgDir: %q %v", path, err)
+	}
+	gone()
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal("the kept key went")
+	}
+	m.wgDir = filepath.Join(t.TempDir(), "wireguard", "meshly")
+	path, gone, err = m.keyForWG("v-1", 2)
+	if err != nil || filepath.Dir(path) != m.wgDir {
+		t.Fatalf("copy: %q %v", path, err)
+	}
+	b, _ := os.ReadFile(path)
+	info, _ := os.Stat(path)
+	if strings.TrimSpace(string(b)) != priv || info.Mode().Perm() != 0o600 {
+		t.Fatalf("copy holds %q, mode %v", b, info.Mode())
+	}
+	gone()
+	if left, _ := os.ReadDir(m.wgDir); len(left) != 0 {
+		t.Fatalf("left behind: %v", left)
+	}
+	if _, _, err := m.keyForWG("v-2", 1); err == nil {
+		t.Fatal("a VPS with no key got a copy")
 	}
 }

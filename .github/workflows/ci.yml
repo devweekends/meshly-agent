@@ -1,7 +1,8 @@
 # CI: the worm guard, the Go code's format, vet, tests and builds for every
 # platform the agent, the meshly CLI and the desktop app ship on, and the lab
-# kernels. Runs on pull requests and on pushes to main. Actions are pinned to
-# commits, not tags, so a moved tag can't change what runs here.
+# kernels. Runs on pull requests and on pushes to main, staging and production
+# (meshly-control-plane's decision 0050). Actions are pinned to commits, not
+# tags, so a moved tag can't change what runs here.
 #
 # Nothing is released from here yet: the live server's downloads are still
 # built from the team's earlier repository.
@@ -10,7 +11,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, staging, production]
   workflow_dispatch:
 
 permissions:

@@ -284,13 +284,14 @@ func (a *Agent) Run(ctx context.Context) error {
 			a.mu.Lock()
 			a.lastErr = err.Error()
 			a.mu.Unlock()
+			backoff = min(backoff, a.retryMax())
 			wait := backoff + time.Duration(rand.Int64N(int64(backoff)))
 			log.Printf("sync failed: %v; keeping current work, retrying in %s", err, wait.Round(time.Second))
 			select {
 			case <-time.After(wait):
 			case <-ctx.Done():
 			}
-			backoff = min(backoff*2, 60*time.Second)
+			backoff = min(backoff*2, a.retryMax())
 			continue
 		}
 		backoff = time.Second

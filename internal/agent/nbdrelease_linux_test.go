@@ -45,7 +45,8 @@ func TestReleaseDeviceHeldElsewhere(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer fh.Close()
-	dev, err := nbd.Attach(nbd.NewFile(fh), 64<<20, nbdOptions(id))
+	ident := nbdIdentifier(id, dir)
+	dev, err := nbd.Attach(nbd.NewFile(fh), 64<<20, nbdOptions(ident))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,17 +72,17 @@ func TestReleaseDeviceHeldElsewhere(t *testing.T) {
 	if err := dev.Disconnect(); err == nil {
 		t.Skip("the device went at once: this kernel doesn't keep it for another namespace's mount")
 	}
-	if nbd.BackendID(dev.Index) != nbdIdentifier(id) {
+	if nbd.BackendID(dev.Index) != ident {
 		t.Fatalf("nbd%d: backend %q", dev.Index, nbd.BackendID(dev.Index))
 	}
 	held, _ := nbd.MountedElsewhere(dev.Index)
 	if len(held) != 1 || held[0].PID != holder.Process.Pid || held[0].Target != mnt {
 		t.Fatalf("who holds it: %+v (holder %d, %s)", held, holder.Process.Pid, mnt)
 	}
-	if !releaseDevice(id, dev.Index) {
+	if !releaseDevice(id, dev.Index, ident) {
 		t.Fatalf("nbd%d is still held after letting it go", dev.Index)
 	}
-	if nbd.BackendID(dev.Index) == nbdIdentifier(id) {
+	if nbd.BackendID(dev.Index) == ident {
 		t.Fatal("still set up")
 	}
 }

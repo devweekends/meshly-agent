@@ -211,6 +211,57 @@ type vpsManager struct {
 	trimming   bool
 	trimWanted bool
 	deletedAt  time.Time
+	// doing is, by VPS, how far the step under way is, for its page
+	// (Report.Doing): a restore's progress (restore.go).
+	doing map[string]string
+	// Planned moves that copy first (decision 0054, prefetch.go): prefetch
+	// the restores ahead of moves here, by VPS; prefetchListed the ones the
+	// control plane lists now.
+	prefetch       map[string]*prefetchRun
+	prefetchListed map[string]proto.VPSPrefetch
+	// failing is, by VPS, since when its tries to make or start it here
+	// have failed with nothing gained (Report.FailingSince): the control
+	// plane moves one that fails long enough (O-5 in the VPS move test of
+	// 2026-12-25).
+	failing map[string]failMark
+}
+
+// failMark: placement gen has failed to make or start here since since.
+type failMark struct {
+	gen   int64
+	since time.Time
+}
+
+// noteTry notes how a try to make or start VPS s went, and returns its error.
+func (m *vpsManager) noteTry(s proto.VPSSpec, err error) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	switch fm, ok := m.failing[s.ID]; {
+	case err == nil:
+		delete(m.failing, s.ID)
+	case !ok || fm.gen != s.Generation:
+		m.failing[s.ID] = failMark{gen: s.Generation, since: time.Now()}
+	}
+	return err
+}
+
+// gained notes that a try to make VPS id got somewhere (a restore wrote
+// some of its disk): its failing starts again from its next failure.
+func (m *vpsManager) gained(id string) {
+	m.mu.Lock()
+	delete(m.failing, id)
+	m.mu.Unlock()
+}
+
+// setDoing says how far the step under way on a VPS is ("" when done).
+func (m *vpsManager) setDoing(id, what string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if what == "" {
+		delete(m.doing, id)
+	} else {
+		m.doing[id] = what
+	}
 }
 
 func newVPSManager(bin, machine, stateDir string, storeGB int, notify func()) *vpsManager {
@@ -225,7 +276,9 @@ func newVPSManager(bin, machine, stateDir string, storeGB int, notify func()) *v
 		copyNowDone: map[string]int64{}, grown: map[string]int{}, growDisks: true,
 		nets: map[string]netState{}, egress: map[string]bool{}, netCmd: execNet,
 		mounted: vpsdisk.Mounted, readOnly: vpsdisk.ReadOnly, checkDisk: vpsdisk.Repair, mendedAt: map[string]time.Time{},
-		checkDisks: true, fsck: fsckImage, trim: trimStore, trimAt: time.Now().Add(trimFirst - trimEvery)}
+		checkDisks: true, fsck: fsckImage, trim: trimStore, trimAt: time.Now().Add(trimFirst - trimEvery),
+		doing: map[string]string{}, prefetch: map[string]*prefetchRun{}, prefetchListed: map[string]proto.VPSPrefetch{},
+		failing: map[string]failMark{}}
 	m.netProbe = m.probeNet
 	m.takeOver = func(s proto.VPSSpec, d vpsDisk) error { _, err := m.attach(s, d); return err }
 	return m
@@ -410,6 +463,7 @@ func (m *vpsManager) hostInfo() (ok bool, roomMB int, why string) {
 			room -= max(0, int(fi.Size()>>20)-vpsdisk.UsedMB(img))
 		}
 	}
+	room += m.preRoomMB(st.Dir) // decision 0054 (prefetch.go)
 	return true, max(0, room), ""
 }
 
@@ -533,6 +587,15 @@ func (m *vpsManager) reconcile(specs []proto.VPSSpec, remove []string, fresh, pa
 			readOnly[s.ID] = true
 		}
 	}
+	// A VPS moving away with no container here (one that failed to start, say:
+	// O-5 in the VPS move test of 2026-12-25) drains from its disk, if this
+	// placement has a whole one.
+	ownDisk := map[string]bool{}
+	for _, s := range specs {
+		if d, ok := m.disk(s.ID); ok && s.Drain && exists(d.ready) && diskFor(s, d) {
+			ownDisk[s.ID] = true
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if fresh {
@@ -580,7 +643,7 @@ func (m *vpsManager) reconcile(specs []proto.VPSSpec, remove []string, fresh, pa
 		on := s.Power == proto.VPSOn && !paused && !s.Drain
 		if !s.Drain {
 			delete(m.drained, s.ID)
-		} else if ok && !running && !fenced && m.drained[s.ID].gen != s.Generation {
+		} else if (ok && !running || !ok && ownDisk[s.ID]) && !fenced && m.drained[s.ID].gen != s.Generation {
 			if m.mayTry(s.ID, s.Power) { // a last copy that failed is tried again after vpsRetry
 				s := s
 				m.do(s.ID, "draining", func() error { return m.drain(s) })
@@ -623,11 +686,11 @@ func (m *vpsManager) reconcile(specs []proto.VPSSpec, remove []string, fresh, pa
 		case !ok:
 			m.restarted[s.ID] = s.Restart
 			s := s
-			m.do(s.ID, "creating", func() error { return m.create(s) })
+			m.do(s.ID, "creating", func() error { return m.noteTry(s, m.create(s)) })
 		case !running:
 			m.restarted[s.ID] = s.Restart
 			s := s
-			m.do(s.ID, "starting", func() error { return m.startMade(s) })
+			m.do(s.ID, "starting", func() error { return m.noteTry(s, m.startMade(s)) })
 		case asked:
 			m.restarted[s.ID] = s.Restart
 			s := s
@@ -666,6 +729,24 @@ func (m *vpsManager) reconcile(specs []proto.VPSSpec, remove []string, fresh, pa
 			m.do(id, "stopping", func() error { return m.stop(id) })
 		}
 	}
+	// A disk still served for a VPS not listed here, with no container running
+	// on it (one removed under the agent, or stopped some other way): closed,
+	// so its device and mount don't stay until the agent restarts (O-4 in the
+	// VPS move test of 2026-12-25). The disk itself stays (rule 2).
+	for id := range m.servers {
+		box, ok := have[id]
+		if wanted[id] || (ok && (box.State == "running" || box.State == "paused")) || m.busy[id] != "" || !(fresh || paused) || !m.mayTry(id, "") {
+			continue
+		}
+		log.Printf("vps: %s is no longer listed for this machine and nothing runs on its disk: closing the disk, keeping it", id)
+		m.do(id, "closing its disk", func() error {
+			d, ok := m.disk(id)
+			if !ok {
+				return nil
+			}
+			return m.closeDisk(id, d)
+		})
+	}
 }
 
 // boxFor is VPS s's container, if the listing has one made for its
@@ -695,6 +776,7 @@ func (m *vpsManager) sweepIfDue() {
 	m.mu.Unlock()
 	if due {
 		m.sweepAside(time.Now())
+		m.sweepPre() // decision 0054 (prefetch.go)
 	}
 	if low {
 		m.reclaim(m.reserveMB)
@@ -896,11 +978,31 @@ func (m *vpsManager) create(s proto.VPSSpec) error {
 
 // makeDisk makes a VPS's disk: restored from its newest copy when the control
 // plane has one, otherwise a new ext4 image filled from its system's image.
-// Whatever a half-finished earlier try left is thrown away first: nothing in
-// it was ever the VPS's.
+// Nothing a half-finished earlier try left was ever the VPS's: a new image is
+// made again from the start, but a restore goes on from what it had fetched
+// (restore.go), or from what a planned move fetched ahead (prefetch.go).
 func (m *vpsManager) makeDisk(s proto.VPSSpec, d vpsDisk) error {
 	m.unmountDisk(d.mnt)
-	os.RemoveAll(d.dir)
+	restoring := s.CopySeq > 0 && s.CopyKey != "" && m.hub != nil
+	pre := m.stopPrefetch(s.ID)
+	switch {
+	case restoring && pre != "" && hasRestore(pre):
+		os.RemoveAll(d.dir)
+		if err := os.Rename(pre, d.dir); err != nil {
+			log.Printf("vps: %s: taking what was fetched ahead of its move: %v", s.Name, err)
+			os.RemoveAll(pre)
+		} else {
+			log.Printf("vps: %s: its restore goes on from what was fetched ahead of its move", s.Name)
+		}
+		keepRestore(d.dir)
+	case restoring && hasRestore(d.dir):
+		keepRestore(d.dir)
+	default:
+		os.RemoveAll(d.dir)
+	}
+	if pre != "" {
+		os.RemoveAll(pre) // what is left of it is of no use now
+	}
 	m.reclaim(m.reserveMB) // set-aside disks give way first if room is short
 	if err := os.MkdirAll(d.dir, 0o700); err != nil {
 		return err
@@ -910,7 +1012,7 @@ func (m *vpsManager) makeDisk(s proto.VPSSpec, d vpsDisk) error {
 		size = 10 << 10
 	}
 	how := "made from " + s.Image
-	if s.CopySeq > 0 && s.CopyKey != "" && m.hub != nil {
+	if restoring {
 		seq, err := m.restore(s, d)
 		if err != nil {
 			return fmt.Errorf("restoring its newest copy: %w", err)
@@ -953,7 +1055,11 @@ func (m *vpsManager) makeDisk(s proto.VPSSpec, d vpsDisk) error {
 	if err := saveDiskOwner(d, s.Generation, m.machine); err != nil {
 		return err
 	}
-	return os.WriteFile(d.ready, []byte(how+"\n"), 0o600)
+	if err := os.WriteFile(d.ready, []byte(how+"\n"), 0o600); err != nil {
+		return err
+	}
+	dropRestore(d.dir) // whole now
+	return nil
 }
 
 // seed fills a new disk with the system image's files: podman export, into tar.
@@ -1096,6 +1202,9 @@ func (m *vpsManager) pause(id string, on bool) error {
 	if out, err := m.run(verb, vpsContainer(id)); err != nil {
 		return fmt.Errorf("%s", lastLines(out, 2))
 	}
+	if !on {
+		log.Printf("vps: %s resumed: the control plane answers again", id)
+	}
 	return nil
 }
 
@@ -1169,7 +1278,7 @@ func (m *vpsManager) reports(specs []proto.VPSSpec, remove []string) []proto.VPS
 		box, ok := boxFor(m.have, s) // an older placement's container says nothing about this one
 		switch busy := m.busy[s.ID]; {
 		case busy == "creating":
-			r.State = proto.VPSCreating
+			r.State, r.Doing = proto.VPSCreating, m.doing[s.ID] // a restore's progress
 		case m.errs[s.ID] != "" && busy == "":
 			r.State, r.Error = proto.VPSFailed, m.errs[s.ID]
 		case !ok:
@@ -1184,6 +1293,9 @@ func (m *vpsManager) reports(specs []proto.VPSSpec, remove []string) []proto.VPS
 		}
 		if dm := m.drained[s.ID]; s.Drain && dm.gen == s.Generation && r.State == proto.VPSStopped {
 			r.Drained, r.DrainedSeq = true, dm.seq
+		}
+		if fm, ok := m.failing[s.ID]; ok && fm.gen == s.Generation && (r.State == proto.VPSFailed || r.State == proto.VPSCreating) {
+			r.FailingSince = fm.since.UnixMilli() // O-5 (noteTry)
 		}
 		// How it boots (decision 0035).
 		if ok {
@@ -1204,8 +1316,8 @@ func (m *vpsManager) reports(specs []proto.VPSSpec, remove []string) []proto.VPS
 		}
 		// How far behind the hub its disk is (decision 0022).
 		if srv := m.servers[s.ID]; srv != nil {
-			needCopy, lag, backlog, rate, throttled := srv.state()
-			r.DiskMode, r.LagMS, r.BacklogBytes, r.UploadBps, r.Throttled = proto.DiskLog, lag.Milliseconds(), backlog, int64(rate), throttled
+			needCopy, lag, backlog, drain, throttled := srv.state()
+			r.DiskMode, r.LagMS, r.BacklogBytes, r.UploadBps, r.Throttled = proto.DiskLog, lag.Milliseconds(), backlog, int64(drain), throttled
 			if needCopy {
 				r.DiskMode = proto.DiskPhotos
 			}
@@ -1323,6 +1435,30 @@ func (a *Agent) vpsFenced() bool {
 	return vpsFencedAt(a.lastSyncOK, a.leaseFrom, a.startedAt, time.Now())
 }
 
+// retryMaxVPS is the longest wait between tries at the control plane (a
+// sync, the tunnel) while this machine keeps VPSs; a minute otherwise. A
+// VPS is paused while the control plane doesn't answer (vpsFence), and
+// after a hard cut, where every try fails at once, the wait grew to a
+// minute and more: a VPS stayed paused up to two minutes after the link
+// was back (O-10 in the VPS move test of 2026-12-25).
+const retryMaxVPS = 4 * time.Second
+
+// retryMax is the longest wait between tries at the control plane: a wait
+// is between it and twice it.
+func (a *Agent) retryMax() time.Duration {
+	if a.vps != nil && (a.vps.anyBoxes() || len(a.desiredVPS()) > 0) {
+		return retryMaxVPS
+	}
+	return time.Minute
+}
+
+// desiredVPS is the VPSs this machine keeps, as last told.
+func (a *Agent) desiredVPS() []proto.VPSSpec {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.desired.VPS
+}
+
 // vpsLoop keeps the VPSs in step: every 3 s, and at once when the desired
 // state changes or a step finishes.
 func (a *Agent) vpsLoop(ctx context.Context) {
@@ -1338,6 +1474,7 @@ func (a *Agent) vpsLoop(ctx context.Context) {
 		a.mu.Lock()
 		specs := append([]proto.VPSSpec(nil), a.desired.VPS...)
 		remove := append([]string(nil), a.desired.VPSRemove...)
+		prefetch := append([]proto.VPSPrefetch(nil), a.desired.VPSPrefetch...)
 		fresh := a.vpsFresh
 		a.mu.Unlock()
 		if !isDocker(a.cfg.RuntimeBin) {
@@ -1349,6 +1486,9 @@ func (a *Agent) vpsLoop(ctx context.Context) {
 		fenced := a.vpsFenced()
 		a.vps.reconcile(specs, remove, fresh, a.paused.Load(), fenced)
 		a.vps.noteFailPower(specs)
+		if fresh {
+			a.vps.prefetches(prefetch) // VPSs moving here, fetched ahead (decision 0054)
+		}
 		// The fence keeper, for when this agent is gone (vpsfence.go). While the
 		// control plane doesn't answer, this agent pauses its VPSs itself.
 		if !fenced && (len(specs) > 0 || a.vps.anyBoxes()) {
@@ -1373,6 +1513,15 @@ func (a *Agent) vpsReports() []proto.VPSReport {
 	specs, remove := a.desired.VPS, a.desired.VPSRemove
 	a.mu.Unlock()
 	return a.vps.reports(specs, remove)
+}
+
+// prefetchReports is what the next sync says about the VPSs moving here
+// that are fetched ahead of their moves (decision 0054).
+func (a *Agent) prefetchReports() []proto.VPSPrefetchReport {
+	if a.vps == nil {
+		return nil
+	}
+	return a.vps.prefetchReports()
 }
 
 // vpsSpec is a VPS this machine keeps, by id.

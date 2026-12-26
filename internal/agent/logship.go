@@ -34,8 +34,9 @@ const (
 	nbdTimeout  = 90 * time.Second
 )
 
-func nbdOptions(id string) nbd.Options {
-	return nbd.Options{Identifier: nbdIdentifier(id), DeadConnTimeout: nbdDeadConn, Timeout: nbdTimeout}
+// nbdOptions are a VPS disk's device's, named ident (nbdIdentifier).
+func nbdOptions(ident string) nbd.Options {
+	return nbd.Options{Identifier: ident, DeadConnTimeout: nbdDeadConn, Timeout: nbdTimeout}
 }
 
 func (d vpsDisk) logDir() string    { return filepath.Join(d.dir, "log") }
@@ -191,8 +192,9 @@ func (m *vpsManager) attach(s proto.VPSSpec, d vpsDisk) (*diskServer, error) {
 	if lg.State().Acked > srv.hubSeq {
 		srv.hubSeq = lg.State().Acked
 	}
-	opts := nbdOptions(s.ID)
-	idx, _ := nbd.FindDevice(opts.Identifier)
+	// Its device is named after its folder (nbdIdentifier); one an older
+	// agent made has the older name, and is found by it.
+	idx, ident := findDiskDevice(s.ID, d.dir)
 	fail := func(err error) (*diskServer, error) {
 		lg.Close()
 		img.Close()
@@ -204,19 +206,21 @@ func (m *vpsManager) attach(s proto.VPSSpec, d vpsDisk) (*diskServer, error) {
 	// replaced. Taking it over fails, again and again (seen on 2026-11-30).
 	if idx >= 0 && (st.Mode != "nbd" || st.Clean) {
 		log.Printf("vps %s: nbd%d is an older disk's, not this one's: letting it go", s.ID, idx)
-		if !releaseDevice(s.ID, idx) {
+		if !releaseDevice(s.ID, idx, ident) {
 			return fail(fmt.Errorf("nbd%d, the device of an older disk of it, is still held (restarting the machine frees it)", idx))
 		}
 		idx = -1
 	}
+	fresh := nbdOptions(nbdIdentifier(s.ID, d.dir))
 	var dev *nbd.Device
 	if idx >= 0 {
-		if dev, err = nbd.Reattach(idx, srv, srv.size, opts); err != nil {
+		srv.ident = ident
+		if dev, err = nbd.Reattach(idx, srv, srv.size, nbdOptions(ident)); err != nil {
 			// The kernel won't hand it back (it may have given up on it): let
 			// it go, and serve the disk on a new device. What it held in
 			// flight is lost, so the log can't be trusted: a photo goes first.
 			log.Printf("vps %s: taking nbd%d over failed (%v): a new device instead", s.ID, idx, err)
-			if !releaseDevice(s.ID, idx) {
+			if !releaseDevice(s.ID, idx, ident) {
 				return fail(fmt.Errorf("nbd%d can't be taken over (%v), and is still held (restarting the machine frees it)", idx, err))
 			}
 			idx = -1
@@ -224,11 +228,12 @@ func (m *vpsManager) attach(s proto.VPSSpec, d vpsDisk) (*diskServer, error) {
 				needCopy, why = true, "its device couldn't be taken over"
 				lg.Reset(lg.Next() - 1)
 			}
-			srv.needCopy = true
-			dev, err = nbd.Attach(srv, srv.size, opts)
+			srv.needCopy, srv.ident = true, fresh.Identifier
+			dev, err = nbd.Attach(srv, srv.size, fresh)
 		}
 	} else {
-		dev, err = nbd.Attach(srv, srv.size, opts)
+		srv.ident = fresh.Identifier
+		dev, err = nbd.Attach(srv, srv.size, fresh)
 	}
 	if err != nil {
 		return fail(err)
@@ -260,9 +265,9 @@ func (m *vpsManager) attach(s proto.VPSSpec, d vpsDisk) (*diskServer, error) {
 // mount namespace kept is unmounted there: a service sandboxed by systemd
 // that started while the disk was mounted (polkitd, on 2026-11-30) keeps the
 // device set up for as long as it runs, and this VPS could never get a
-// device again. It says whether the device is gone.
-func releaseDevice(id string, idx int) bool {
-	ident := nbdIdentifier(id)
+// device again. ident is the device's name, as it was found. It says
+// whether the device is gone.
+func releaseDevice(id string, idx int, ident string) bool {
 	nbd.Release(idx)
 	for i := 0; i < 40; i++ { // 10 s
 		if nbd.BackendID(idx) != ident {
@@ -312,7 +317,7 @@ func (m *vpsManager) supervise(id string, srv *diskServer) {
 		for try := 1; try <= 3; try++ {
 			var nd *nbd.Device
 			// dev.Size: what it served, which a grow (vpsgrow.go) may have changed.
-			if nd, err = nbd.Reattach(dev.Index, srv, dev.Size(), nbdOptions(id)); err == nil {
+			if nd, err = nbd.Reattach(dev.Index, srv, dev.Size(), nbdOptions(srv.ident)); err == nil {
 				srv.dev = nd
 				break
 			}
@@ -353,7 +358,7 @@ func (m *vpsManager) detach(id string, d vpsDisk, clean bool) error {
 			log.Printf("vps: %s: %v: disconnecting it all the same", id, werr)
 		}
 		err = srv.dev.Disconnect()
-		if err != nil && nbd.BackendID(idx) == nbdIdentifier(id) && releaseDevice(id, idx) {
+		if err != nil && nbd.BackendID(idx) == srv.ident && releaseDevice(id, idx, srv.ident) {
 			err = nil // another program's copy of its mount kept it: unmounted there, it is gone
 		}
 		if serr := srv.log.Sync(); err == nil {
@@ -450,7 +455,7 @@ func (m *vpsManager) shipIfDue(ctx context.Context, s proto.VPSSpec, srv *diskSe
 	if d, ok := m.disk(s.ID); !ok || !diskFor(s, d) {
 		return nil
 	}
-	srv.hubHas(uint64(max(s.LogSeq, 0)), 0)
+	srv.hubHas(uint64(max(s.LogSeq, 0)), nil)
 	srv.mu.Lock()
 	srv.budget = time.Duration(s.LagBudget) * time.Second
 	needCopy, hasCopy, hub, last := srv.needCopy, srv.hasCopy, srv.hubSeq, srv.lastBundle
@@ -472,7 +477,7 @@ func (m *vpsManager) shipIfDue(ctx context.Context, s proto.VPSSpec, srv *diskSe
 	if time.Since(last) < bundleEvery && backlog < bundleSoon {
 		return nil
 	}
-	recs, err := srv.log.Read(from, bundleMax)
+	recs, err := srv.log.Read(from, srv.batchMax())
 	if err != nil {
 		srv.fallback(fmt.Sprintf("reading its write log: %v", err))
 		return nil
@@ -502,7 +507,8 @@ func (m *vpsManager) shipIfDue(ctx context.Context, s proto.VPSSpec, srv *diskSe
 	case err == nil || (errors.Is(err, errGap) && uint64(ans.LogSeq) >= b.To):
 		upto := min(uint64(ans.LogSeq), b.To)
 		srv.log.Ack(upto)
-		srv.hubHas(upto, time.Since(start))
+		// A big batch went because much waited: the link set its pace.
+		srv.hubHas(upto, &upload{start: start, end: time.Now(), big: backlog >= bundleSoon})
 		srv.mu.Lock()
 		srv.sinceCopy += int64(len(sealed))
 		srv.mu.Unlock()

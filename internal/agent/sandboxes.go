@@ -33,8 +33,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/devweekends/meshly-control-plane/pkg/labguest"
 	"github.com/devweekends/meshly-agent/internal/microvm"
+	"github.com/devweekends/meshly-control-plane/pkg/labguest"
 	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 

@@ -39,6 +39,31 @@ go mod edit -replace github.com/devweekends/meshly-control-plane=../meshly-contr
 
 Drop the replace before you commit, and require the control plane's new commit instead.
 
+## Versions and releases
+
+The agent, the `meshly` CLI and the desktop app carry one version, from `internal/version`. Versions are semantic ([semver.org](https://semver.org)), `vMAJOR.MINOR.PATCH`:
+
+- **Patch** (v0.1.0 to v0.1.1): fixes only.
+- **Minor** (v0.1.1 to v0.2.0): new features that keep working with what came before.
+- **Major**: a change that breaks what people, scripts or older agents rely on. Under v1.0.0 the first number stays 0, and a minor release may still break things; its notes say so.
+
+To release:
+
+1. Merge to `main` and check CI.
+2. Tag it with `git tag -a v0.1.0 -m "v0.1.0"`, then `git push origin v0.1.0`.
+3. Build from the tag. `scripts/package-provider.sh` and `scripts/build-desktop.sh` stamp the version from `VERSION`, or from `git describe` when `VERSION` is unset. A build that isn't stamped says `dev` and the commit it came from.
+4. Make a GitHub release from the tag, saying what changed.
+
+Where it shows:
+
+- `meshly version` prints the CLI's version.
+- `meshly status` prints the agent's version and the CLI's.
+- `meshly-agent -version` prints the agent's, and the agent logs it when it starts.
+- The agent's local API has it as `version` in `GET /local/status`.
+- The desktop app shows its own version and the agent's under Settings, About.
+
+An agent from before versions sends no `version`, and the CLI and the app call it "older than v0.1.0". The control plane's decision 0056 says why versions came in.
+
 ## Safety
 
 Run `bash scripts/ci-guard.sh` after every pull. It fails on the signs of the worm that hit Meshly's repository in October and November 2026.

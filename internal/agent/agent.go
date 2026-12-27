@@ -92,6 +92,8 @@ type Agent struct {
 	tun  *Tunnels
 	http *http.Client
 
+	status statusCache // the local API's status, shared by its callers (statuscache.go)
+
 	mu            sync.Mutex
 	offerChanged  bool // the owner set the offer (POST /local/limits): owner.json keeps it
 	labsDiskGB    int  // the owner's limit for the labs' disk (POST /local/labs/disk); 0: not set

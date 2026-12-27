@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/devweekends/meshly-agent/internal/version"
 	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
@@ -38,7 +39,7 @@ func (a *Agent) serveLocal() {
 func (a *Agent) localMux() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /local/status", func(w http.ResponseWriter, r *http.Request) {
-		writeLocal(w, a.localStatus())
+		writeLocal(w, a.sharedLocalStatus()) // statuscache.go
 	})
 	mux.HandleFunc("POST /local/device", func(w http.ResponseWriter, r *http.Request) {
 		var d proto.DeviceReport
@@ -55,7 +56,7 @@ func (a *Agent) localMux() *http.ServeMux {
 			signal(a.labsKick) // lab machines stop at once (labsLoop)
 			go a.leave("owner paused sharing")
 		}
-		writeLocal(w, a.localStatus())
+		writeLocal(w, a.freshLocalStatus())
 	})
 	mux.HandleFunc("POST /local/resume", func(w http.ResponseWriter, r *http.Request) {
 		if a.paused.Swap(false) {
@@ -65,7 +66,7 @@ func (a *Agent) localMux() *http.ServeMux {
 			default:
 			}
 		}
-		writeLocal(w, a.localStatus())
+		writeLocal(w, a.freshLocalStatus())
 	})
 	// Edorax's labs: with the owner's yes, this machine runs learners' lab
 	// sessions (each a set of microVMs with no internet) and nothing else, and
@@ -99,7 +100,7 @@ func (a *Agent) localMux() *http.ServeMux {
 			signal(a.labsKick)
 			signal(a.kick) // tell the control plane at once
 		}
-		writeLocal(w, a.localStatus())
+		writeLocal(w, a.freshLocalStatus())
 	})
 	mux.HandleFunc("POST /local/labs/disk", a.handleLabsDisk) // labsdisk.go
 	// The owner lets agent sandboxes here reach the internet from this
@@ -133,7 +134,7 @@ func (a *Agent) localMux() *http.ServeMux {
 			signal(a.labsKick)
 			signal(a.kick) // tell the control plane at once
 		}
-		writeLocal(w, a.localStatus())
+		writeLocal(w, a.freshLocalStatus())
 	})
 	mux.HandleFunc("POST /local/limits", func(w http.ResponseWriter, r *http.Request) {
 		var l proto.LocalLimits
@@ -162,7 +163,7 @@ func (a *Agent) localMux() *http.ServeMux {
 		}
 		log.Printf("owner changed the offer to %d mCPU, %d MB", l.CPUMilli, l.MemMB)
 		signal(a.kick)
-		writeLocal(w, a.localStatus())
+		writeLocal(w, a.freshLocalStatus())
 	})
 	return mux
 }
@@ -272,7 +273,7 @@ func (a *Agent) localStatus() localStatus {
 	maxCPU, maxMem := a.host.MaxOffer()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	st := localStatus{LocalStatus: proto.LocalStatus{
+	st := localStatus{Version: version.String(), LocalStatus: proto.LocalStatus{
 		MachineID: a.id.MachineID, Name: a.cfg.Name, Paused: a.paused.Load(),
 		LastSyncOK: a.lastSyncOK, LastError: a.lastErr, RuntimeError: a.runtimeErr,
 		OfferCPUMilli: a.cfg.CPUMilli, OfferMemMB: a.cfg.MemMB, MaxCPUMilli: maxCPU, MaxMemMB: maxMem,

@@ -36,7 +36,8 @@ type labsDisk struct {
 // disk with the rest of the labs.
 type localStatus struct {
 	proto.LocalStatus
-	Labs localLabs `json:"labs"`
+	Labs    localLabs `json:"labs"`
+	Version string    `json:"version"` // this agent's release (internal/version)
 }
 
 type localLabs struct {
@@ -114,5 +115,5 @@ func (a *Agent) handleLabsDisk(w http.ResponseWriter, r *http.Request) {
 	}
 	log.Printf("owner lets prepared labs take up to %d GB of disk", c.LimitGB)
 	a.labs.setDiskLimit(c.LimitGB)
-	writeLocal(w, a.localStatus())
+	writeLocal(w, a.freshLocalStatus())
 }

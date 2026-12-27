@@ -81,20 +81,9 @@ func findDistro() string {
 	}
 	var names []string
 	for _, line := range strings.Split(decodeUTF16(out), "\n") {
-		n := strings.TrimSpace(strings.Trim(line, "\x00\r"))
-		if n != "" && !strings.HasPrefix(strings.ToLower(n), "docker-desktop") {
-			names = append(names, n)
-		}
+		names = append(names, strings.TrimSpace(strings.Trim(line, "\x00\r")))
 	}
-	for _, n := range names {
-		if strings.Contains(strings.ToLower(n), "ubuntu") {
-			return n
-		}
-	}
-	if len(names) > 0 {
-		return names[0]
-	}
-	return ""
+	return pickDistro(names)
 }
 
 func decodeUTF16(b []byte) string {

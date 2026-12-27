@@ -127,3 +127,28 @@ func TestForgetOffer(t *testing.T) {
 		t.Fatalf("no offer left: %v %v", forgot, err)
 	}
 }
+
+// The limit for the labs' disk, as people write it, and what status says.
+func TestLabsDisk(t *testing.T) {
+	for _, args := range [][]string{{"10"}, {"10gb"}, {"10GB"}, {"10", "GB"}} {
+		if gb, err := labsDiskGB(args); err != nil || gb != 10 {
+			t.Errorf("%v: %d %v", args, gb, err)
+		}
+	}
+	for _, args := range [][]string{nil, {"ten"}, {"1.5"}, {"10", "20"}} {
+		if _, err := labsDiskGB(args); err == nil {
+			t.Errorf("%v was taken", args)
+		}
+	}
+	if line := labsDiskLine(map[string]any{}); line != "" {
+		t.Errorf("an agent that says nothing of the disk: %q", line)
+	}
+	disk := map[string]any{"limit_gb": 10.0, "used_mb": 3584.0}
+	if line := labsDiskLine(map[string]any{"disk": disk}); !strings.HasPrefix(line, "3.5 GB of prepared labs, at most 10 GB") {
+		t.Errorf("status: %q", line)
+	}
+	disk["limit_gb"] = 0.0
+	if line := labsDiskLine(map[string]any{"disk": disk}); !strings.Contains(line, "no limit") {
+		t.Errorf("status without a limit: %q", line)
+	}
+}

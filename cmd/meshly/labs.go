@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 )
 
@@ -131,4 +132,43 @@ func unpackLabTools(bundle, dir string) error {
 	}
 	os.RemoveAll(old)
 	return nil
+}
+
+// labsDiskCmd: meshly labs disk GB. Every lab leaves a prepared copy, so its
+// next start is quick; past this limit the ones used longest ago are removed.
+func labsDiskCmd(args []string) {
+	gb, err := labsDiskGB(args)
+	if err != nil {
+		die("%v", err)
+	}
+	if _, err := local("POST", "/local/labs/disk", map[string]int{"limit_gb": gb}); err != nil {
+		die("%v", err)
+	}
+	fmt.Printf("prepared labs now take at most %d GB of disk here\n", gb)
+}
+
+// labsDiskGB reads the limit as people write it: 10, 10gb or "10 GB". The
+// agent says which limits it takes.
+func labsDiskGB(args []string) (int, error) {
+	n := strings.TrimSpace(strings.TrimSuffix(strings.ToLower(strings.Join(args, " ")), "gb"))
+	gb, err := strconv.Atoi(n)
+	if err != nil {
+		return 0, errors.New("usage: meshly labs disk GB, a whole number, for example meshly labs disk 10")
+	}
+	return gb, nil
+}
+
+// labsDiskLine is the labs' disk in meshly status; "" from an agent that
+// doesn't say.
+func labsDiskLine(labs map[string]any) string {
+	d, _ := labs["disk"].(map[string]any)
+	if d == nil {
+		return ""
+	}
+	used, _ := d["used_mb"].(float64)
+	most := "no limit"
+	if gb, _ := d["limit_gb"].(float64); gb > 0 {
+		most = fmt.Sprintf("at most %.0f GB", gb)
+	}
+	return fmt.Sprintf("%.1f GB of prepared labs, %s (meshly labs disk GB to change)", used/1024, most)
 }

@@ -94,6 +94,7 @@ type Agent struct {
 
 	mu            sync.Mutex
 	offerChanged  bool // the owner set the offer (POST /local/limits): owner.json keeps it
+	labsDiskGB    int  // the owner's limit for the labs' disk (POST /local/labs/disk); 0: not set
 	desired       proto.SyncResponse
 	trafficCarry  map[string]proto.Traffic // by endpoint, until a copy's reading carries it (metrics.go)
 	starting      map[string]bool

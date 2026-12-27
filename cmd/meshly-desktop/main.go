@@ -35,6 +35,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/devweekends/meshly-agent/internal/version"
 )
 
 //go:embed ui
@@ -131,7 +133,7 @@ func handleAccount(w http.ResponseWriter, r *http.Request) {
 	// returning: someone signed in on this app before, so it opens on Log in;
 	// a first run opens on Sign up.
 	writeJSON(w, 200, map[string]any{"signed_in": c.Session != "", "email": c.Email, "name": c.Name, "coordinator": c.Coordinator,
-		"returning": c.Returning || c.Email != ""})
+		"returning": c.Returning || c.Email != "", "version": version.String()})
 }
 
 func handleSignIn(path string) http.HandlerFunc {

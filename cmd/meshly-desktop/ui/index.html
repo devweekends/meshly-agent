@@ -463,6 +463,10 @@ details pre{margin:0 24px 20px;padding:12px;max-height:260px;overflow:auto;borde
       <div class="card-b"><div class="person"><div class="avatar" id="acc-initials">?</div><div style="min-width:0"><div style="font-weight:500" id="acc-name"></div><div class="small muted" id="acc-email"></div></div></div></div>
       <div class="card-f"><span class="small muted">Logging out does not stop sharing: the agent keeps running until you pause it.</span><button class="btn secondary" type="button" id="logout"><svg class="i"><use href="#i-logout"/></svg>Log out</button></div>
     </div>
+    <div class="card">
+      <div class="card-h"><h2>About</h2></div>
+      <div class="card-b"><div class="small muted">Meshly <span id="ver-app"></span> · agent <span id="ver-agent"></span></div></div>
+    </div>
   </section>
 </main>
 </div>
@@ -882,6 +886,9 @@ async function loadSettings() {
   const name = account ? account.name || "" : "";
   $("acc-name").textContent = name; $("acc-email").textContent = account ? account.email : "";
   $("acc-initials").textContent = name.split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join("") || "?";
+  // Versions (semantic, internal/version): this app's, and the agent's from its status.
+  $("ver-app").textContent = (account && account.version) || "dev";
+  $("ver-agent").textContent = local ? (local.version || "older than v0.1.0") : "not running";
 }
 // ---------- charts: the dashboard's line chart, in plain SVG. Hover to read
 // every series at one moment; the line breaks where readings stopped.
@@ -954,7 +961,28 @@ async function refreshServer() {
   }
   return true;
 }
-async function refresh(full) {
+// One refresh at a time. Each asks the agent for its status, which runs
+// podman ps, so asking every two seconds without waiting piled them up on a
+// slow laptop (69 at once on one PC, 2026-12-27). A refresh asked for while
+// one runs (a click, a change) runs once, after it; the next timed one comes
+// 2 s after the last answer, or 10 s while the window is hidden (on a Mac;
+// Windows' webview doesn't say when it's minimized).
+let refreshing = null, refreshQueued = null, queuedFull = false;
+function refresh(full) {
+  if (!refreshing) {
+    refreshing = refreshOnce(full).catch(() => {}).finally(() => { refreshing = null; });
+    return refreshing;
+  }
+  queuedFull = queuedFull || !!full;
+  if (!refreshQueued) refreshQueued = refreshing.then(() => { const f = queuedFull; queuedFull = false; refreshQueued = null; return refresh(f); });
+  return refreshQueued;
+}
+async function poll() {
+  await refresh(false);
+  setTimeout(poll, document.hidden ? 10000 : 2000);
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(false); });
+async function refreshOnce(full) {
   if (!account) { if (!$("auth").hidden) refreshAuthNotes(); return; }
   tick++;
   try {
@@ -976,8 +1004,8 @@ async function start() {
 $("me-btn").onclick = () => document.querySelector('nav button[data-view="settings"]').click();
 let resizing;
 window.addEventListener("resize", () => { clearTimeout(resizing); resizing = setTimeout(() => document.querySelectorAll(".chart").forEach(c => c._args && draw(c)), 100); });
-setInterval(() => refresh(false), 2000);
 start();
+setTimeout(poll, 2000);
 </script>
 </body>
 </html>

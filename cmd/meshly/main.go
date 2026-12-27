@@ -41,6 +41,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/devweekends/meshly-agent/internal/version"
 )
 
 const (
@@ -178,6 +180,8 @@ func main() {
 		}
 	}
 	switch cmd {
+	case "version", "--version", "-v":
+		fmt.Println("meshly", version.String())
 	case "login":
 		login(args)
 	case "join":
@@ -221,6 +225,7 @@ from any computer (Linux, macOS, Windows: login and ssh).
   meshly labs disk GB                                   the most disk prepared labs may take here
   meshly labs internet on | off                         let agent sandboxes here reach the websites they list, or not
   meshly ssh NAME [COMMAND] | ssh config NAME          your VPSs (after meshly login)
+  meshly version                                        which release this is
 `
 
 // labsCmd: meshly labs on|off. With on, this server runs lab sessions for
@@ -766,6 +771,11 @@ func status() {
 	}
 	fmt.Printf("machine   %v (%v)\npaused    %v\nlast sync %s\nsharing   %v mCPU, %v MB (at most %v mCPU, %v MB)\n",
 		st["machine_id"], st["name"], st["paused"], sync, st["offer_cpu_milli"], st["offer_mem_mb"], st["max_cpu_milli"], st["max_mem_mb"])
+	agentVersion, _ := st["version"].(string)
+	if agentVersion == "" {
+		agentVersion = "older than v0.1.0" // agents before versions say none
+	}
+	fmt.Printf("version   agent %s, meshly %s\n", agentVersion, version.String())
 	if e, _ := st["runtime_error"].(string); e != "" {
 		fmt.Println("runtime  ", e)
 	}

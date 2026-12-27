@@ -33,18 +33,23 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 CP=${1%/}
 PIKO=${2%/}
-CLI_LDFLAGS="-s -w -X main.defaultServer=$CP"
+# The release these builds are (internal/version): VERSION, or the release tag
+# this commit has (git describe: v0.1.0, or v0.1.0-3-g1a2b3c4 three commits
+# after it), or none, and then they say dev and their commit.
+VERSION=${VERSION:-$(git describe --tags --match 'v[0-9]*' --dirty 2>/dev/null || true)}
+VER="-X github.com/devweekends/meshly-agent/internal/version.Version=$VERSION"
+CLI_LDFLAGS="-s -w $VER -X main.defaultServer=$CP"
 export CGO_ENABLED=0 GOFLAGS=-mod=mod
 OUT=dist/Meshly
 rm -rf "$OUT" dist/Meshly.zip dist/download
 mkdir -p "$OUT/agent" dist/download
-GOOS=windows GOARCH=amd64 go build -ldflags "-H windowsgui -s -w -X main.defaultCoordinator=$CP -X main.defaultPikoUpstream=$PIKO" \
+GOOS=windows GOARCH=amd64 go build -ldflags "-H windowsgui -s -w $VER -X main.defaultCoordinator=$CP -X main.defaultPikoUpstream=$PIKO" \
   -o "$OUT/Meshly.exe" ./cmd/meshly-desktop
-GOOS=linux GOARCH=amd64 go build -ldflags "-s -w" -o "$OUT/agent/meshly-agent" ./cmd/agent
+GOOS=linux GOARCH=amd64 go build -ldflags "-s -w $VER" -o "$OUT/agent/meshly-agent" ./cmd/agent
 cp "$OUT/agent/meshly-agent" dist/download/agent-linux-amd64
-GOOS=darwin GOARCH=arm64 go build -ldflags "-s -w -X main.defaultCoordinator=$CP -X main.defaultPikoUpstream=$PIKO" \
+GOOS=darwin GOARCH=arm64 go build -ldflags "-s -w $VER -X main.defaultCoordinator=$CP -X main.defaultPikoUpstream=$PIKO" \
   -o dist/download/meshly-desktop-macos ./cmd/meshly-desktop
-GOOS=linux GOARCH=arm64 go build -ldflags "-s -w" -o dist/download/agent-linux-arm64 ./cmd/agent
+GOOS=linux GOARCH=arm64 go build -ldflags "-s -w $VER" -o dist/download/agent-linux-arm64 ./cmd/agent
 GOOS=linux GOARCH=amd64 go build -ldflags "$CLI_LDFLAGS" -o dist/download/ccloud-linux-amd64 ./cmd/meshly
 GOOS=linux GOARCH=arm64 go build -ldflags "$CLI_LDFLAGS" -o dist/download/ccloud-linux-arm64 ./cmd/meshly
 GOOS=darwin GOARCH=arm64 go build -ldflags "$CLI_LDFLAGS" -o dist/download/ccloud-macos-arm64 ./cmd/meshly

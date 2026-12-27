@@ -92,13 +92,14 @@ func (a *Agent) tunnelLoop(ctx context.Context) {
 		if err == nil {
 			continue // closed because it was no longer wanted
 		}
+		backoff = min(backoff, a.retryMax())
 		wait := backoff + time.Duration(mrand.Int64N(int64(backoff)))
 		if errors.Is(err, errNoTunnelEndpoint) {
 			wait = 5 * time.Minute
 		}
 		log.Printf("tunnel: %v; trying again in %s", err, wait.Round(time.Second))
 		sleepCtx(ctx, wait)
-		backoff = min(backoff*2, time.Minute)
+		backoff = min(backoff*2, a.retryMax())
 	}
 }
 

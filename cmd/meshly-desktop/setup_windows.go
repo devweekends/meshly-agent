@@ -132,7 +132,7 @@ func setupRoutes(mux *http.ServeMux) {
 			writeJSON(w, 400, map[string]string{"error": "WSL with Ubuntu is not installed"})
 			return
 		case c.PikoUpstream == "":
-			writeJSON(w, 400, map[string]string{"error": "enter the tunnel address in Settings first"})
+			writeJSON(w, 400, map[string]string{"error": "this Meshly has no tunnel address built in: download it again from meshlycloud.com"})
 			return
 		}
 		if _, err := os.Stat(script); err != nil {
@@ -189,7 +189,7 @@ func setupRoutes(mux *http.ServeMux) {
 }
 
 // afterAddressChange points the installed agent at the new coordinator and Piko
-// addresses (quick-tunnel addresses change on every restart) and restarts it.
+// addresses and restarts it: when Meshly moved to a new address (followMovedServer).
 func afterAddressChange(c Config) string {
 	distro := findDistro()
 	if distro == "" || wsl("-d", distro, "-u", "root", "--", "test", "-x", "/opt/meshly/update-agent.sh").Run() != nil {

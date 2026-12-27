@@ -7,7 +7,8 @@ credits for every hour your laptop helps. Your own programs always come first.
 1. Unzip this whole folder somewhere (for example Documents\Meshly).
    Keep Meshly.exe and the "agent" folder together.
 
-2. Double-click Meshly.exe and sign up (or log in).
+2. Double-click Meshly.exe and sign up (or log in). Continue with Google or
+   GitHub opens your browser: sign in there, and you come back to Meshly.
 
 3. On "This laptop":
    - If Meshly says WSL is missing: open PowerShell as administrator, run

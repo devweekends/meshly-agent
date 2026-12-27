@@ -6,7 +6,10 @@
 //     a Linux VM made with Lima on a Mac), share it, set limits, pause, and
 //     watch live graphs of the whole laptop and Meshly's part.
 //   - Earnings: credits earned, time in the pool, how much apps ran here.
-//   - Settings: the account, and Meshly's server addresses.
+//   - Settings: the account.
+//
+// People log in with a password here, or with Google or GitHub in their own
+// browser (browsersignin.go).
 //
 // The app is only a front end: the agent enforces every limit, so closing the
 // app changes nothing about what the laptop shares. On Windows it also keeps
@@ -52,6 +55,7 @@ func main() {
 		return
 	}
 	loadConfig()
+	go followMovedServer()
 	prepareAhead() // a Mac's first run: Lima and the VM while the person signs up
 	go deviceLoop()
 
@@ -60,6 +64,7 @@ func main() {
 		log.Fatal(err)
 	}
 	host := l.Addr().String()
+	appHost = host
 	mux := http.NewServeMux()
 	ui, _ := fs.Sub(uiFiles, "ui")
 	files := http.FileServer(http.FS(ui))
@@ -73,13 +78,19 @@ func main() {
 	api.HandleFunc("POST /api/signup", handleSignIn("/api/v1/auth/signup"))
 	api.HandleFunc("POST /api/logout", handleLogout)
 	api.HandleFunc("POST /api/forgot", handleForgot) // forgot.go
+	// Google and GitHub: signing in in the person's browser (browsersignin.go)
+	api.HandleFunc("POST /api/browser-signin", handleBrowserSigninStart)
+	api.HandleFunc("GET /api/browser-signin", handleBrowserSigninStatus)
+	api.HandleFunc("POST /api/browser-signin/open", handleBrowserSigninOpen)
+	api.HandleFunc("POST /api/browser-signin/cancel", handleBrowserSigninCancel)
 	api.Handle("/api/cp/", proxy(func(c Config) (string, string) { return c.Coordinator, "" }, "/api/cp", true))
 	api.Handle("/api/local/", proxy(func(c Config) (string, string) { return c.AgentAPI, "/local" }, "/api/local", false))
 	api.HandleFunc("GET /api/device", handleDeviceHistory)
-	api.HandleFunc("GET /api/config", handleGetConfig)
-	api.HandleFunc("POST /api/config", handleSaveConfig)
 	setupRoutes(api) // This-laptop setup: install and start the agent (Windows: WSL; Mac: a Lima VM)
 	mux.Handle("/api/", ownWindowOnly(host, api))
+	// The browser comes back here after Continue with Google: the one page
+	// another site may send someone to, so it checks the sign-in's own state.
+	mux.HandleFunc("GET /auth/callback", handleBrowserSigninCallback)
 
 	go http.Serve(l, mux)
 	openWindow("http://" + host + "/")
@@ -144,7 +155,7 @@ func handleSignIn(path string) http.HandlerFunc {
 			return
 		}
 		c := currentConfig()
-		c.Session, c.Email, c.Name, c.Returning = reply.Token, reply.User.Email, reply.User.Name, true
+		c.Session, c.SessionServer, c.Email, c.Name, c.Returning = reply.Token, c.Coordinator, reply.User.Email, reply.User.Name, true
 		if err := saveConfig(c); err != nil {
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
 			return
@@ -158,7 +169,7 @@ func handleLogout(w http.ResponseWriter, r *http.Request) {
 	if c.Session != "" {
 		cpCall("POST", "/api/v1/auth/logout", c.Session, []byte("{}"), nil)
 	}
-	c.Session, c.Email, c.Name, c.CapacityID = "", "", "", ""
+	c.Session, c.SessionServer, c.Email, c.Name, c.CapacityID = "", "", "", "", ""
 	saveConfig(c)
 	writeJSON(w, 200, map[string]string{"logged_out": "ok"})
 }
@@ -235,38 +246,22 @@ func providerKey() (string, error) {
 	return reply.Key, nil
 }
 
-// --- settings: only the server addresses can be changed here.
-
-func handleGetConfig(w http.ResponseWriter, r *http.Request) {
+// followMovedServer points the agent this app installed at Meshly's current
+// addresses, once, when the app's file still named the server Meshly used to
+// be at (addressesMoved in config.go). The old addresses reach the same server
+// for now, so an agent that can't be updated yet keeps working.
+func followMovedServer() {
+	if !addressesMoved {
+		return
+	}
 	c := currentConfig()
-	writeJSON(w, 200, map[string]string{"coordinator": c.Coordinator, "piko_upstream": c.PikoUpstream})
-}
-
-func handleSaveConfig(w http.ResponseWriter, r *http.Request) {
-	var in Config
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		writeJSON(w, 400, map[string]string{"error": "bad settings"})
+	if err := saveConfig(c); err != nil { // the file no longer names the old server
+		log.Printf("moving to %s: %v", c.Coordinator, err)
 		return
 	}
-	c, old := currentConfig(), currentConfig()
-	if in.Coordinator != "" {
-		c.Coordinator = strings.TrimRight(in.Coordinator, "/")
+	if note := afterAddressChange(c); note != "" {
+		log.Printf("moving to %s: %s", c.Coordinator, note)
 	}
-	if in.PikoUpstream != "" {
-		c.PikoUpstream = strings.TrimRight(in.PikoUpstream, "/")
-	}
-	if c.Coordinator != old.Coordinator {
-		c.Session, c.Email, c.Name = "", "", "" // an account belongs to one server
-	}
-	if err := saveConfig(c); err != nil {
-		writeJSON(w, 500, map[string]string{"error": err.Error()})
-		return
-	}
-	note := ""
-	if c.Coordinator != old.Coordinator || c.PikoUpstream != old.PikoUpstream {
-		note = afterAddressChange(c) // the installed agent follows the new addresses
-	}
-	writeJSON(w, 200, map[string]string{"saved": "ok", "note": note})
 }
 
 // proxy forwards /api/<x>/rest to the server or the agent; for the server it

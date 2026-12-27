@@ -98,11 +98,12 @@ func netRealInner(t *testing.T) {
 			return string(out), nil
 		}
 	}
-	g, err := gateway.New(gateway.Config{Server: "http://unused.test", Token: "t", StateDir: t.TempDir(), WAN: "gwinet0", Run: inNS(gwNS)})
+	g, err := gateway.New(gateway.Config{Server: "http://unused.test", Token: "t", StateDir: t.TempDir(), WGDir: t.TempDir(), WAN: "gwinet0", Run: inNS(gwNS)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	m := newVPSManager("podman", "m-net", t.TempDir(), 10, nil)
+	m.wgDir = t.TempDir() // as the agent does under /etc/wireguard
 	type box struct {
 		id   string
 		ns   string
@@ -218,6 +219,55 @@ func netRealInner(t *testing.T) {
 	conn.Close()
 	if string(buf[:n]) != "5.161.200.2" {
 		t.Fatalf("c saw the call come from %q", buf[:n])
+	}
+
+	// c's firewall (decision 0045): only what its rules let in, from where
+	// they say; its own connections' answers still get back.
+	walled := func(rules ...proto.FirewallRule) {
+		t.Helper()
+		pc := peer(c, "5.161.200.50")
+		pc.Firewall = &proto.Firewall{Rules: rules}
+		if err := g.Apply(proto.GatewayState{Version: 2, Peers: []proto.GatewayPeer{peer(a, ""), peer(b, ""), pc},
+			Addresses: []string{"5.161.200.50"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reaches := func(nsPath string) bool {
+		conn, err := dialInNetns(nsPath, "5.161.200.50:9090", 2*time.Second)
+		if err != nil {
+			return false
+		}
+		conn.Close()
+		return true
+	}
+	pings := func() bool {
+		return exec.Command("nsenter", "--net=/var/run/netns/"+inetNS, "ping", "-c", "1", "-W", "2", "5.161.200.50").Run() == nil
+	}
+	inet := "/var/run/netns/" + inetNS
+	if !pings() || !reaches(b.ns) {
+		t.Fatal("before its firewall: ping and b reach c's public address")
+	}
+	walled(proto.FirewallRule{Proto: "tcp", Ports: "9091"})
+	if reaches(inet) || pings() {
+		t.Fatal("c's firewall let in a port (or a ping) it has no rule for")
+	}
+	if got, err := from(c, "5.161.200.2:8080"); err != nil || got != "5.161.200.50" {
+		t.Fatalf("behind its firewall, c's own connections still work: %q %v", got, err)
+	}
+	walled(proto.FirewallRule{Proto: "tcp", Ports: "9000-9100", From: "5.161.200.2"}, proto.FirewallRule{Proto: "icmp"})
+	if !reaches(inet) || !pings() {
+		t.Fatal("c's firewall kept out what its rules let in")
+	}
+	if reaches(b.ns) {
+		t.Fatal("c's firewall let in b, from an address its rule doesn't name")
+	}
+	walled(proto.FirewallRule{Proto: "tcp", Ports: "9090", From: "203.0.113.0/24"})
+	if reaches(inet) {
+		t.Fatal("c's firewall let in the internet from an address its rule doesn't name")
+	}
+	if err := g.Apply(proto.GatewayState{Version: 3, Peers: []proto.GatewayPeer{peer(a, ""), peer(b, ""), peer(c, "5.161.200.50")},
+		Addresses: []string{"5.161.200.50"}}); err != nil || !reaches(inet) {
+		t.Fatalf("with its firewall off, everything reaches c again: %v", err)
 	}
 
 	// Looked at again: still in place, nothing remade.

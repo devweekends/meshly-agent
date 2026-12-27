@@ -42,6 +42,10 @@ type fakeHub struct {
 	batches  []fakeBatch
 	refused  map[string]int // log answers other than 200, by error
 	nows     []int64        // each copy's (or unchanged copy's) Now (decision 0039)
+	// packFails: how many more times a pack's fetch fails (503), by pack;
+	// served: how many times each was handed out.
+	packFails map[int64]int
+	served    map[int64]int
 }
 
 type fakeBatch struct {
@@ -50,7 +54,7 @@ type fakeBatch struct {
 }
 
 func newFakeHub(t *testing.T) (*fakeHub, *hubClient) {
-	h := &fakeHub{gen: 1, packs: map[int64][]byte{}, diskMB: 256, refused: map[string]int{}}
+	h := &fakeHub{gen: 1, packs: map[int64][]byte{}, diskMB: 256, refused: map[string]int{}, packFails: map[int64]int{}, served: map[int64]int{}}
 	logReply := func(w http.ResponseWriter, code int, a proto.VPSLogAnswer) {
 		if code != 200 {
 			h.refused[a.Error]++
@@ -184,7 +188,22 @@ func newFakeHub(t *testing.T) (*fakeHub, *hubClient) {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		id, _ := strconv.ParseInt(r.PathValue("pack"), 10, 64)
-		w.Write(h.packs[id])
+		if fenced(r) {
+			reply(w, 409, proto.VPSCopyAnswer{Error: "fenced"})
+			return
+		}
+		if h.packFails[id] > 0 {
+			h.packFails[id]--
+			reply(w, 503, proto.VPSCopyAnswer{Error: "the link dropped"})
+			return
+		}
+		b, ok := h.packs[id]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		h.served[id]++
+		w.Write(b)
 	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)

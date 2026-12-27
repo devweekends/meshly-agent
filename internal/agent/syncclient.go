@@ -38,13 +38,16 @@ func (a *Agent) syncOnce(ctx context.Context, leaving bool) (proto.SyncResponse,
 		host.VPSSystemd = host.VPSStore && a.vps.systemdHost // decision 0035
 		if host.VPSStore {
 			host.VPSCan = []string{proto.VPSCanRescue, proto.VPSCanSetup, proto.VPSCanMetadata, // decision 0037
-				proto.VPSCanSnapshot, proto.VPSCanGrow} // decisions 0039, 0038
+				proto.VPSCanSnapshot, proto.VPSCanGrow, // decisions 0039, 0038
+				proto.VPSCanPrecopy} // decision 0054 (prefetch.go)
 			if ok, _ := a.vps.netCan(); ok {
 				host.VPSCan = append(host.VPSCan, proto.VPSCanNet) // decision 0044
 			}
 		}
 	}
 	host.Labs, host.LabsError, host.Arch = a.labs.hostInfo()
+	host.Sandboxes = host.Labs && a.labs.canSandbox()                                           // decision 0046 (sandboxes.go)
+	host.SandboxInternet = host.Sandboxes && a.labs.canSandboxNet() && a.sandboxInternet.Load() // decision 0049 (sandboxnet.go)
 	host.LabsShare = a.labsShare.Load()
 	a.mu.Lock()
 	have := a.desired.Version
@@ -73,7 +76,7 @@ func (a *Agent) syncOnce(ctx context.Context, leaving bool) (proto.SyncResponse,
 
 	body, _ := json.Marshal(proto.SyncRequest{HaveVersion: have, Leaving: leaving, Instances: insts, Host: host,
 		OfferCPUMilli: offerCPU, OfferMemMB: offerMem, RuntimeError: runtimeErr, Samples: samples, Builds: builds,
-		VPS: a.vpsReports(), Labs: a.labs.reports()})
+		VPS: a.vpsReports(), VPSPrefetch: a.prefetchReports(), Labs: a.labs.reports()})
 	reqCtx, cancel := context.WithTimeout(ctx, 35*time.Second) // the server holds at most -hold (10 s by default)
 	defer cancel()
 	var kicked atomic.Bool

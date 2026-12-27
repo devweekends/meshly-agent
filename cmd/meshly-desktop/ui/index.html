@@ -382,6 +382,16 @@ details pre{margin:0 24px 20px;padding:12px;max-height:260px;overflow:auto;borde
         </ul>
       </div>
       <div class="stats flat" id="labs-stats" hidden></div>
+      <form id="labs-disk-form" novalidate style="gap:0" hidden>
+        <div class="card-b">
+          <div class="slider">
+            <div class="row"><label for="labs-disk">Disk for labs</label><output id="labs-disk-out" for="labs-disk" class="tnum"></output></div>
+            <input id="labs-disk" type="range" min="5" step="1" max="95" aria-describedby="labs-disk-about">
+          </div>
+          <p class="small muted" id="labs-disk-about" style="margin-top:12px"></p>
+        </div>
+        <div class="card-f"><span class="small muted" id="labs-disk-free"></span><span style="display:flex;align-items:center;gap:12px"><span class="err" id="labs-disk-err"></span><button type="submit" class="btn secondary" id="labs-disk-save" disabled>Save</button></span></div>
+      </form>
     </div>
 
     <div class="grid" id="live" hidden>
@@ -671,7 +681,43 @@ function refreshLabs() {
   $("labs-stats").hidden = !L.share;
   $("labs-stats").html = stat("Labs here now", L.running || 0) + stat("Memory they hold", mem(L.mem_mb || 0)) +
     stat("Earning now", perMin + (perMin === 1 ? " credit" : " credits") + " a minute");
+  refreshLabsDisk(L);
 }
+// The disk prepared labs may take (the agent's POST /local/labs/disk). An
+// agent from before it says nothing of the disk, and no control is shown.
+let labsDiskDirty = false;
+function refreshLabsDisk(L) {
+  const d = L.disk;
+  $("labs-disk-form").hidden = !L.share || !d;
+  if (!L.share || !d) { labsDiskDirty = false; return; }
+  const s = $("labs-disk");
+  s.min = d.min_gb; s.max = d.max_gb;
+  if (!labsDiskDirty) s.value = d.limit_gb || d.max_gb;
+  $("labs-disk-about").textContent = "Each lab leaves a prepared copy here, so its next start takes seconds, not minutes. Past this limit, the copies used longest ago are removed.";
+  $("labs-disk-free").textContent = d.keep_free_gb
+    ? `${gb(d.free_mb)} free on this computer. No new lab starts below ${d.keep_free_gb} GB.` : "";
+  showLabsDisk();
+}
+function showLabsDisk() {
+  const d = local && local.labs && local.labs.disk, s = $("labs-disk");
+  if (!d) return;
+  s.style.setProperty("--p", (100 * (s.value - s.min) / ((s.max - s.min) || 1)).toFixed(1) + "%");
+  const limit = labsDiskDirty || d.limit_gb ? `${s.value} GB` : "No limit";
+  $("labs-disk-out").innerHTML = `${limit}<small>${mem(d.used_mb)} used</small>`;
+  s.setAttribute("aria-valuetext", limit === "No limit" ? limit : `${s.value} gigabytes`);
+  $("labs-disk-save").disabled = !labsDiskDirty;
+}
+$("labs-disk").addEventListener("input", () => { labsDiskDirty = true; $("labs-disk-err").textContent = ""; showLabsDisk(); });
+$("labs-disk-form").addEventListener("submit", async e => {
+  e.preventDefault();
+  $("labs-disk-save").disabled = true;
+  try {
+    await api("/api/local/labs/disk", {method: "POST", body: JSON.stringify({limit_gb: +$("labs-disk").value})});
+    labsDiskDirty = false; $("labs-disk-err").textContent = "";
+    $("labs-disk-save").textContent = "Saved"; setTimeout(() => $("labs-disk-save").textContent = "Save", 1500);
+  } catch (err) { $("labs-disk-err").textContent = "Could not save: " + err.message; }
+  refresh();
+});
 $("labs-btn").addEventListener("click", async () => {
   if (labsAgain) {
     if (!confirm("Set up this Mac again?\n\nMeshly restarts its Linux VM with nested virtualization, installs the lab tools and joins this Mac again. Apps running here now move to other laptops. It takes a few minutes.")) return;

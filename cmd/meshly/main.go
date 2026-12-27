@@ -218,15 +218,21 @@ from any computer (Linux, macOS, Windows: login and ssh).
   meshly join   --builder --key KEY [--server URL] [--name NAME]
   meshly status | limits --cpu M --mem MB | pause | resume | leave | logs
   meshly labs on | off                                  run Edorax learners' labs here (and no apps), or stop
+  meshly labs disk GB                                   the most disk prepared labs may take here
   meshly ssh NAME [COMMAND] | ssh config NAME          your VPSs (after meshly login)
 `
 
 // labsCmd: meshly labs on|off. With on, this server runs lab sessions for
 // Edorax's learners, each in its own small VMs with no internet, and no apps;
 // its owner earns credits for them as for apps. Off ends the sessions here.
+// meshly labs disk GB sets how much disk the prepared labs may take.
 func labsCmd(args []string) {
+	if len(args) > 0 && args[0] == "disk" {
+		labsDiskCmd(args[1:])
+		return
+	}
 	if len(args) != 1 || (args[0] != "on" && args[0] != "off") {
-		die("usage: meshly labs on | off")
+		die("usage: meshly labs on | off | disk GB")
 	}
 	st, err := local("POST", "/local/labs", map[string]bool{"share": args[0] == "on"})
 	if err != nil {
@@ -423,6 +429,9 @@ func join(args []string) {
 	if *builder {
 		if *key == "" {
 			die("a builder joins with its key from Admin > Builders")
+		}
+		if runtime.GOARCH != "amd64" { // what it builds must run on x86 machines: it would get no work
+			die("a builder must be an x86-64 server (this one is %s); an ARM server can share apps: run meshly join without --builder", runtime.GOARCH)
 		}
 		railpack = builderTools()
 		*cpu, *mem = most() // a builder shares nothing: builds use what the machine has
@@ -743,6 +752,9 @@ func status() {
 		fmt.Printf("labs      on, but this server can't run them: %v\n", labs["problem"])
 	case labs["share"] == true:
 		fmt.Printf("labs      on: %v running, %v MB (meshly labs off to stop)\n", labs["running"], labs["mem_mb"])
+		if line := labsDiskLine(labs); line != "" {
+			fmt.Println("labs disk", line)
+		}
 	case labs["possible"] == true:
 		fmt.Println("labs      off (meshly labs on: run Edorax learners' labs here instead of apps)")
 	default:

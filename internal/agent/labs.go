@@ -186,7 +186,7 @@ type labManager struct {
 	dir                       string // stateDir/labs
 	notify                    func()
 	key                       string // what every template's key includes: the agent's tools
-	storeMB                   int    // the most the store keeps before old templates go (0: no limit)
+	storeMB                   int    // the most the store keeps before old templates go (0: no limit); under mu once it runs (labsdisk.go)
 	// hostFreeMB is the free space on the disk under the agent's machine as
 	// the desktop app last measured it (a Mac's VM grows on the Mac's disk),
 	// or -1 when nothing measures it there.
@@ -1408,7 +1408,8 @@ func (m *labManager) makeRoom(keep ...string) (hostFree int) {
 	if m.hostFreeMB != nil {
 		hostFree = m.hostFreeMB()
 	}
-	if m.storeMB <= 0 || m.store == nil {
+	budget := m.budgetMB()
+	if budget <= 0 || m.store == nil {
 		return hostFree
 	}
 	dir := filepath.Join(m.store.Dir, "templates")
@@ -1450,7 +1451,7 @@ func (m *labManager) makeRoom(keep ...string) (hostFree int) {
 	sort.Slice(old, func(i, j int) bool { return old[i].used.Before(old[j].used) })
 	for _, c := range old {
 		used := m.storeUsedMB()
-		if used <= m.storeMB && m.store.FreeMB() >= labStoreReserveMB && (hostFree < 0 || hostFree >= labHostReserveMB) {
+		if used <= budget && m.store.FreeMB() >= labStoreReserveMB && (hostFree < 0 || hostFree >= labHostReserveMB) {
 			return hostFree
 		}
 		m.mu.Lock()
@@ -1465,7 +1466,7 @@ func (m *labManager) makeRoom(keep ...string) (hostFree int) {
 		if hostFree >= 0 {
 			hostFree += max(0, used-m.storeUsedMB())
 		}
-		log.Printf("labs: removed the template %s, last used %s, to keep the lab store under %d GB and room on the disk", c.key, c.used.Format(time.RFC3339), m.storeMB>>10)
+		log.Printf("labs: removed the template %s, last used %s, to keep the lab store under %d GB and room on the disk", c.key, c.used.Format(time.RFC3339), budget>>10)
 	}
 	return hostFree
 }

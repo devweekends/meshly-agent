@@ -22,6 +22,7 @@ import (
 //	POST /local/resume   share again
 //	POST /local/limits   change the offer {cpu_milli, mem_mb}
 //	POST /local/labs     run Edorax's lab sessions here, or stop {share}
+//	POST /local/labs/disk  the most disk prepared labs may take {limit_gb}
 //	POST /local/device   the whole computer's numbers, from the desktop app (Windows)
 
 func (a *Agent) serveLocal() {
@@ -99,6 +100,7 @@ func (a *Agent) localMux() *http.ServeMux {
 		}
 		writeLocal(w, a.localStatus())
 	})
+	mux.HandleFunc("POST /local/labs/disk", a.handleLabsDisk) // labsdisk.go
 	mux.HandleFunc("POST /local/limits", func(w http.ResponseWriter, r *http.Request) {
 		var l proto.LocalLimits
 		if err := json.NewDecoder(r.Body).Decode(&l); err != nil || l.CPUMilli <= 0 || l.MemMB <= 0 {
@@ -157,14 +159,15 @@ func (a *Agent) labsPossible() (bool, string) {
 }
 
 // The owner's choices that outlive a restart, in owner.json: whether lab
-// sessions may run here, and what the machine offers once the owner changed it
-// (0: not changed, the -cpu and -mem flags say). Until the owner chooses, the
-// flags say. meshly join drops the offer (cmd/meshly forgetOffer): what join
+// sessions may run here, and what the machine offers and the disk prepared
+// labs may take once the owner changed them (0: not changed, the -cpu, -mem
+// and -labs-store-gb flags say). Until the owner chooses, the flags say. meshly join drops the offer (cmd/meshly forgetOffer): what join
 // asked for is the newer choice.
 type ownerChoices struct {
-	LabsShare bool `json:"labs_share"`
-	CPUMilli  int  `json:"cpu_milli,omitempty"`
-	MemMB     int  `json:"mem_mb,omitempty"`
+	LabsShare  bool `json:"labs_share"`
+	CPUMilli   int  `json:"cpu_milli,omitempty"`
+	MemMB      int  `json:"mem_mb,omitempty"`
+	LabsDiskGB int  `json:"labs_disk_gb,omitempty"`
 }
 
 func (a *Agent) loadOwner() {
@@ -177,6 +180,14 @@ func (a *Agent) loadOwner() {
 				a.mu.Lock()
 				a.cfg.CPUMilli, a.cfg.MemMB, a.offerChanged = c.CPUMilli, c.MemMB, true
 				a.mu.Unlock()
+			}
+			if c.LabsDiskGB > 0 {
+				a.mu.Lock()
+				a.labsDiskGB = c.LabsDiskGB
+				a.mu.Unlock()
+				if a.labs != nil {
+					a.labs.setDiskLimit(c.LabsDiskGB)
+				}
 			}
 		}
 	}
@@ -193,6 +204,7 @@ func (a *Agent) saveOwner() error {
 	if a.offerChanged {
 		c.CPUMilli, c.MemMB = a.cfg.CPUMilli, a.cfg.MemMB
 	}
+	c.LabsDiskGB = a.labsDiskGB
 	a.mu.Unlock()
 	b, _ := json.MarshalIndent(c, "", "  ")
 	tmp := filepath.Join(a.cfg.StateDir, "owner.json.tmp")
@@ -202,7 +214,7 @@ func (a *Agent) saveOwner() error {
 	return os.Rename(tmp, filepath.Join(a.cfg.StateDir, "owner.json"))
 }
 
-func (a *Agent) localStatus() proto.LocalStatus {
+func (a *Agent) localStatus() localStatus {
 	reports := map[string]string{}
 	for _, r := range a.report() {
 		reports[r.ID] = r.State
@@ -216,18 +228,19 @@ func (a *Agent) localStatus() proto.LocalStatus {
 		labStates[r.ID] = r.State
 	}
 	labsOK, labsWhy := a.labsPossible()
+	labsDisk := a.labs.disk()
 	host := a.host.Last()
 	cores := float64(runtime.NumCPU())
 	maxCPU, maxMem := a.host.MaxOffer()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	st := proto.LocalStatus{
+	st := localStatus{LocalStatus: proto.LocalStatus{
 		MachineID: a.id.MachineID, Name: a.cfg.Name, Paused: a.paused.Load(),
 		LastSyncOK: a.lastSyncOK, LastError: a.lastErr, RuntimeError: a.runtimeErr,
 		OfferCPUMilli: a.cfg.CPUMilli, OfferMemMB: a.cfg.MemMB, MaxCPUMilli: maxCPU, MaxMemMB: maxMem,
 		ReserveMemMB: a.host.Reserve(host.MemTotalMB), Host: host,
 		Instances: []proto.LocalInstance{},
-	}
+	}}
 	// The owner sees sizes and usage, not whose apps run here.
 	for _, s := range a.desired.Instances {
 		state := reports[s.ID]
@@ -250,7 +263,7 @@ func (a *Agent) localStatus() proto.LocalStatus {
 	}
 	// Lab sessions kept here (labs.go): the size of their machines, not
 	// whose they are. While paused or not shared, none run (labsLoop).
-	st.Labs = proto.LocalLabs{Share: a.labsShare.Load(), Possible: labsOK, Problem: labsWhy, NoTools: a.labs == nil, Waiting: a.labs.diskWait()}
+	st.Labs = localLabs{Disk: labsDisk, LocalLabs: proto.LocalLabs{Share: a.labsShare.Load(), Possible: labsOK, Problem: labsWhy, NoTools: a.labs == nil, Waiting: a.labs.diskWait()}}
 	if !st.Paused && st.Labs.Share {
 		for _, l := range a.desired.Labs {
 			cpu, mem := 0, 0

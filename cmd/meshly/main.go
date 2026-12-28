@@ -174,7 +174,7 @@ func main() {
 	}
 	cmd, args := os.Args[1], os.Args[2:]
 	switch cmd {
-	case "join", "status", "limits", "pause", "resume", "labs", "leave", "logs":
+	case "join", "status", "limits", "pause", "resume", "labs", "leave", "logs", "update":
 		if runtime.GOOS != "linux" {
 			die("meshly %s is for Linux servers, which join the pool. On this computer, meshly logs you in to your VPSs: meshly login, then meshly ssh NAME", cmd)
 		}
@@ -197,6 +197,8 @@ func main() {
 		fmt.Println("done:", cmd)
 	case "labs":
 		labsCmd(args)
+	case "update":
+		update(args) // update.go
 	case "leave":
 		leave()
 	case "logs":
@@ -221,6 +223,7 @@ from any computer (Linux, macOS, Windows: login and ssh).
                 without --key, allow this computer in the browser
   meshly join   --builder --key KEY [--server URL] [--name NAME]
   meshly status | limits --cpu M --mem MB | pause | resume | leave | logs
+  meshly update [--labs]                                the newest agent and CLI from the platform (--labs: the lab tools too)
   meshly labs on | off                                  run Edorax learners' labs here (and no apps), or stop
   meshly labs disk GB                                   the most disk prepared labs may take here
   meshly labs internet on | off                         let agent sandboxes here reach the websites they list, or not
@@ -802,6 +805,8 @@ func status() {
 			fmt.Println("internet  on: agent sandboxes may reach the websites they list, from this server (meshly labs internet off to stop)")
 		case problem == "":
 			fmt.Println("internet  off for sandboxes (meshly labs internet on: let them reach websites, through a filter)")
+		default: // off, and it couldn't be on here: say why, rather than nothing
+			fmt.Printf("internet  off for sandboxes, and this server can't give it yet: %s\n", problem)
 		}
 	}
 	insts, _ := st["instances"].([]any)

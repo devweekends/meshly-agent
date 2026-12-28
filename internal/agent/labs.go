@@ -712,6 +712,7 @@ func (m *labManager) buildConfig(t *labTemplate, disk string, machine proto.LabM
 	cfg, err := m.machineConfig(dir, uid, disk)
 	if cfg.Jail != nil {
 		cfg.Jail.Labels = append(cfg.Jail.Labels, "cc.template="+filepath.Base(t.dir))
+		cfg.Jail.Snapshots = true // it saves the template's snapshot (microvm.SnapshotMemoryLimitMiB)
 		if err == nil && machine.NIC {
 			ns := templateNetNS(t)
 			if err = makeSandboxNetNS(ns, uid); err == nil {

@@ -19,6 +19,9 @@
 #                                    agent folder, for Linux servers with KVM and
 #                                    Windows laptops whose WSL has it: they can then
 #                                    share with Edorax's labs (scripts/labs-tools.sh)
+#   dist/download/VERSION            the release these are, such as v0.1.1: the
+#                                    control plane tells machines on an older one
+#                                    to update (meshly-control-plane decision 0057)
 #   dist/download/labs-linux-arm64.tar.gz  the ARM ones, for Macs (M3 or later and
 #                                    macOS 15 or later): their VM downloads them at setup
 # Copy dist/Meshly.zip and dist/download/* to the control plane's -download-dir.
@@ -75,6 +78,11 @@ else
   echo "package-provider.sh: no LABS_KERNEL_ARM64, so no ARM lab tools: Macs can't share with Edorax's labs" >&2
 fi
 sed 's/$/\r/' packaging/README-PROVIDER.txt > "$OUT/README.txt"
+# Only a release (vX.Y.Z, from the tag or VERSION) goes in VERSION: a build
+# from no release, or one with changes, must not tell machines to update to it.
+case "$VERSION" in
+  v[0-9]*.[0-9]*.[0-9]*) case "$VERSION" in *-dirty|*-g[0-9a-f]*) ;; *) echo "$VERSION" > dist/download/VERSION ;; esac ;;
+esac
 python3 - <<'PY'
 import os, zipfile
 root = "dist/Meshly"

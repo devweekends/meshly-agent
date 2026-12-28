@@ -21,7 +21,11 @@
 #                                    share with Edorax's labs (scripts/labs-tools.sh)
 #   dist/download/VERSION            the release these are, such as v0.1.1: the
 #                                    control plane tells machines on an older one
-#                                    to update (meshly-control-plane decision 0057)
+#                                    to update (meshly-control-plane decision 0057).
+#                                    Meshly.zip carries it too (Meshly/VERSION): the
+#                                    control plane offers desktop apps the release the
+#                                    zip says it is, so a half-replaced downloads folder
+#                                    never offers an old zip as a new one (decision 0060)
 #   dist/download/labs-linux-arm64.tar.gz  the ARM ones, for Macs (M3 or later and
 #                                    macOS 15 or later): their VM downloads them at setup
 # Copy dist/Meshly.zip and dist/download/* to the control plane's -download-dir.
@@ -81,7 +85,7 @@ sed 's/$/\r/' packaging/README-PROVIDER.txt > "$OUT/README.txt"
 # Only a release (vX.Y.Z, from the tag or VERSION) goes in VERSION: a build
 # from no release, or one with changes, must not tell machines to update to it.
 case "$VERSION" in
-  v[0-9]*.[0-9]*.[0-9]*) case "$VERSION" in *-dirty|*-g[0-9a-f]*) ;; *) echo "$VERSION" > dist/download/VERSION ;; esac ;;
+  v[0-9]*.[0-9]*.[0-9]*) case "$VERSION" in *-dirty|*-g[0-9a-f]*) ;; *) echo "$VERSION" > dist/download/VERSION; cp dist/download/VERSION "$OUT/VERSION" ;; esac ;;
 esac
 python3 - <<'PY'
 import os, zipfile

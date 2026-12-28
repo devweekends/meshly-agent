@@ -27,6 +27,10 @@ credits for every hour your laptop helps. Your own programs always come first.
      sizes and usage only, not whose apps they are or what they contain.
    - A newer Meshly updates the agent in Ubuntu by itself, the next time it
      starts sharing ("Update the agent"): you don't set the laptop up again.
+   - Meshly updates itself: it downloads a newer version in the background,
+     checks it, and shows "Restart to update" at the top of the window (or
+     puts it in place the next time it opens). Sharing keeps running while it
+     restarts. Settings > Updates says which version you have.
    - While sharing, Meshly keeps Ubuntu running (Windows would otherwise stop
      it a few seconds after use, and the agent with it). Closing Meshly's
      window does not stop sharing: use "Pause sharing" for that.

@@ -60,7 +60,7 @@ Where it shows:
 - `meshly status` prints the agent's version and the CLI's.
 - `meshly-agent -version` prints the agent's, and the agent logs it when it starts.
 - The agent's local API has it as `version` in `GET /local/status`.
-- The desktop app shows its own version and the agent's under Settings, About.
+- The desktop app shows its own version and the agent's under Settings, Updates.
 - Since v0.1.1 the agent sends it with each sync (`agent_version`), and the dashboard shows each machine's version. A machine older than the release the platform hands out shows "Update to vX" (the control plane's decision 0057). The release build writes `dist/download/VERSION` for that, only for a clean release tag.
 
 An agent from before versions sends no `version`, and the CLI and the app call it "older than v0.1.0". The control plane's decision 0056 says why versions came in.
@@ -68,7 +68,7 @@ An agent from before versions sends no `version`, and the CLI and the app call i
 To update:
 
 - **A Linux server:** `sudo meshly update`. It downloads the agent and the CLI from the platform the server joined, keeps the old ones as `.old`, restarts the agent, and puts the old agent back if the new one doesn't answer within a minute. The settings and identity stay. The lab tools change only with `--labs`, because new ones make the server prepare each lab again. A CLI older than v0.1.1 has no `update`: download the new CLI first (the dashboard's notice gives the command).
-- **A Windows or Mac laptop:** download the Meshly app again and open it. It keeps its settings.
+- **A Windows or Mac laptop:** from v0.2.0 the Meshly app updates itself: it checks a minute after it opens and every 6 hours, downloads a newer release in the background, checks its SHA-256, and offers **Restart to update** (or puts it in place the next time it opens). The agent it brings follows. Meshly v0.1.1 and older have no updater: download the app again and open it once; it keeps its settings. The control plane's decision 0060 says how. Release builds put `VERSION` inside Meshly.zip too (`Meshly/VERSION`), which is what the server offers apps.
 
 ## Safety
 

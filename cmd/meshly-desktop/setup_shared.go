@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"sync"
 	"time"
 )
@@ -19,8 +18,6 @@ var setup struct {
 	mu   sync.Mutex
 	busy bool
 }
-
-func setupLogPath() string { return filepath.Join(filepath.Dir(userConfigPath()), "setup.log") }
 
 func agentRunning() bool {
 	c := http.Client{Timeout: 1500 * time.Millisecond}
@@ -75,4 +72,37 @@ func endSetup() {
 	setup.mu.Lock()
 	setup.busy = false
 	setup.mu.Unlock()
+}
+
+func setupBusy() bool {
+	setup.mu.Lock()
+	defer setup.mu.Unlock()
+	return setup.busy
+}
+
+// autoStartLoop starts sharing again by itself when the agent has stopped on a
+// computer that shares (decision 0059): Windows stopped Ubuntu, the Mac
+// restarted and its VM with it, or the laptop woke up. It looks every 20
+// seconds while someone is signed in, and after a failed start waits longer
+// each time (1, 2, 5, then 15 minutes), so a computer that can't start the
+// agent isn't kept busy. The window shows each start's steps, as for a start
+// by hand.
+func autoStartLoop() {
+	waits := []time.Duration{time.Minute, 2 * time.Minute, 5 * time.Minute, 15 * time.Minute}
+	failed := 0
+	var next time.Time
+	time.Sleep(3 * time.Second)
+	for {
+		if currentConfig().Session != "" && time.Now().After(next) && !setupBusy() && !agentRunning() && autoStartReady() && startSetup() {
+			err := autoStart()
+			endSetup()
+			if err != nil {
+				next = time.Now().Add(waits[min(failed, len(waits)-1)])
+				failed++
+			} else {
+				failed, next = 0, time.Time{}
+			}
+		}
+		time.Sleep(20 * time.Second)
+	}
 }

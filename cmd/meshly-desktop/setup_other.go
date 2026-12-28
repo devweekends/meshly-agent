@@ -17,3 +17,6 @@ func setupRoutes(mux *http.ServeMux) {
 }
 
 func prepareAhead() {}
+
+// autoStartLoop: on Linux the agent runs as a service, which starts itself.
+func autoStartLoop() {}

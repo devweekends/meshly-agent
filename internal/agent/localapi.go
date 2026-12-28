@@ -187,7 +187,11 @@ func (a *Agent) labsPossible() (bool, string) {
 		if osName() == "mac" {
 			return false, missing + " in Meshly's VM: update the Meshly app and press Set up this Mac again in its Edorax labs card (labs need an Apple M3 chip or later, macOS 15 or later and Lima 1.0 or later)"
 		}
-		return false, missing + ": set this machine up again (the Meshly app, or meshly join)"
+		// Without KVM the tools wouldn't help: that is the reason to give.
+		if !kvmWorks() {
+			return false, kvmProblem()
+		}
+		return false, missing + ": the newest Meshly app installs them the next time it starts sharing (on a server, meshly join)"
 	}
 	why := a.labs.problem()
 	return why == "", why

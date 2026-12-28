@@ -39,7 +39,7 @@ func TestScriptsTar(t *testing.T) {
 		}
 		got[h.Name] = true
 	}
-	for _, n := range []string{"install-agent.sh", "start-agent.sh", "stop-agent.sh", "update-agent.sh"} {
+	for _, n := range []string{"install-agent.sh", "start-agent.sh", "stop-agent.sh", "update-agent.sh", "refresh-agent.sh", "install-labs.sh"} {
 		if !got[n] {
 			t.Errorf("%s is missing from the archive", n)
 		}

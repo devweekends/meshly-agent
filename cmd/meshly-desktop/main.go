@@ -58,7 +58,8 @@ func main() {
 	}
 	loadConfig()
 	go followMovedServer()
-	prepareAhead() // a Mac's first run: Lima and the VM while the person signs up
+	prepareAhead()     // a Mac's first run: Lima and the VM while the person signs up
+	go autoStartLoop() // start sharing again by itself when the agent stopped (decision 0059)
 	go deviceLoop()
 
 	l, err := net.Listen("tcp", listenAddr())
@@ -292,11 +293,24 @@ func proxy(target func(Config) (base, prefix string), strip string, withSession 
 				}
 			}
 		}
+		if !withSession {
+			rp.Transport = localTransport
+		}
 		rp.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
 			writeJSON(w, 502, map[string]string{"error": "unreachable"})
 		}
 		rp.ServeHTTP(w, r)
 	})
+}
+
+// localTransport reaches the agent on this computer: when it isn't running,
+// the window learns so in seconds, not after the default 30-second dial
+// timeout (WSL's forwarded localhost can leave a connection hanging while
+// Ubuntu is stopped or booting).
+var localTransport = &http.Transport{
+	DialContext:           (&net.Dialer{Timeout: 3 * time.Second}).DialContext,
+	ResponseHeaderTimeout: 10 * time.Second,
+	IdleConnTimeout:       30 * time.Second,
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

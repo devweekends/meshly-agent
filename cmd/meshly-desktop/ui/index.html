@@ -73,6 +73,9 @@ aside{border-right:1px solid var(--border);background:var(--sidebar);display:fle
 nav{display:flex;flex-direction:column;gap:2px;padding:0 12px}
 nav button{display:flex;align-items:center;gap:10px;height:36px;padding:0 10px;border:0;border-radius:6px;background:none;color:var(--fg-2);font-weight:400;font-size:14px;cursor:pointer;text-align:left;transition:background-color .1s,color .1s}
 nav button svg{color:var(--fg-3)}
+nav .navcount{margin-left:auto;min-width:20px;height:20px;padding:0 6px;border-radius:999px;background:var(--surface-3);color:var(--fg-2);font-size:12px;font-weight:500;display:inline-flex;align-items:center;justify-content:center;font-variant-numeric:tabular-nums}
+.stat a.goto{color:inherit;text-decoration:none;border-bottom:1px dashed var(--border-strong)} .stat a.goto:hover{color:var(--link);border-color:var(--link)}
+a[data-labs],a.goto-laptop{color:var(--link);text-decoration:none;white-space:nowrap} a[data-labs]:hover,a.goto-laptop:hover{text-decoration:underline}
 nav button[aria-current="true"]{background:color-mix(in oklab,var(--surface-3) 85%,transparent);color:var(--fg);font-weight:500}
 nav button[aria-current="true"] svg{color:var(--fg);stroke-width:2.1}
 .conn{margin:auto 12px 0;padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:var(--surface);display:flex;flex-direction:column;gap:8px;font-size:12px;color:var(--fg-3)}
@@ -231,6 +234,32 @@ details summary::-webkit-details-marker{display:none}
 details summary::before{content:"›";display:inline-block;margin-right:8px;transition:transform .15s var(--ease)}
 details[open] summary::before{transform:rotate(90deg)}
 details pre{margin:0 24px 20px;padding:12px;max-height:260px;overflow:auto;border:1px solid var(--border);border-radius:8px;background:var(--surface-2);font-size:12px;line-height:18px;white-space:pre-wrap}
+/* What to share (decision 0059): presets, then the steps of setting up */
+.presets{display:grid;grid-template-columns:repeat(auto-fit,minmax(128px,1fr));gap:10px}
+.preset{all:unset;box-sizing:border-box;cursor:pointer;display:flex;flex-direction:column;gap:3px;padding:12px 14px;border:1px solid var(--border);border-radius:8px;background:var(--surface);min-width:0}
+.preset:hover{border-color:var(--border-strong)}
+.preset:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.preset b{font-size:14px;font-weight:600}
+.preset .amt{font-size:13px;color:var(--fg-2);font-variant-numeric:tabular-nums}
+.preset small{font-size:12px;color:var(--fg-3)}
+.preset[aria-pressed=true]{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent);background:var(--accent-soft)}
+.custom{display:flex;flex-direction:column;gap:18px;padding:4px 0}
+.share-sum{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--fg-3)}
+.share-sum b{color:var(--fg);font-weight:500}
+.prog{display:flex;flex-direction:column;gap:8px}
+.prog .row{display:flex;justify-content:space-between;gap:12px;font-size:13px;color:var(--fg-3)}
+.prog .row b{color:var(--fg);font-weight:500}
+.steps{list-style:none;margin:4px 0 0;padding:0;display:flex;flex-direction:column;gap:12px}
+.steps li{display:grid;grid-template-columns:20px 1fr auto;gap:10px;align-items:start;font-size:13.5px;color:var(--fg)}
+.steps .mk{width:18px;height:18px;border-radius:50%;border:1.5px solid var(--border-strong);display:flex;align-items:center;justify-content:center;margin-top:1px;box-sizing:border-box}
+.steps .mk svg{width:12px;height:12px;stroke-width:3}
+.steps li.done .mk,.steps li.skipped .mk{background:var(--ok);border-color:var(--ok);color:#fff}
+.steps li.failed .mk{background:var(--bad);border-color:var(--bad);color:#fff;font-size:12px;font-weight:700}
+.steps li.active .mk{border-color:var(--surface-3);border-top-color:var(--accent);animation:spin .8s linear infinite}
+.steps li.waiting{color:var(--fg-3)}
+.steps li small{display:block;font-size:12px;color:var(--fg-3);margin-top:2px}
+.steps li.failed small{color:var(--bad-fg)}
+.steps .t{font-size:12px;color:var(--fg-3);font-variant-numeric:tabular-nums;white-space:nowrap}
 .spin{width:16px;height:16px;border-radius:50%;border:2px solid var(--surface-3);border-top-color:var(--fg-2);animation:spin .8s linear infinite;flex:none}
 @keyframes spin{to{transform:rotate(360deg)}}
 
@@ -272,6 +301,7 @@ details pre{margin:0 24px 20px;padding:12px;max-height:260px;overflow:auto;borde
   <symbol id="i-play" viewBox="0 0 24 24"><path d="M6 4.8a1.5 1.5 0 0 1 2.25-1.3l10.5 7.2a1.5 1.5 0 0 1 0 2.6l-10.5 7.2A1.5 1.5 0 0 1 6 19.2z"/></symbol>
   <symbol id="i-shield" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></symbol>
   <symbol id="i-alert" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></symbol>
   <symbol id="i-terminal" viewBox="0 0 24 24"><path d="M12 19h8"/><path d="m4 17 6-6-6-6"/></symbol>
   <symbol id="i-share" viewBox="0 0 24 24"><path d="M12 3v12"/><path d="m8 11 4 4 4-4"/><path d="M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/></symbol>
   <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></symbol>
@@ -330,6 +360,7 @@ details pre{margin:0 24px 20px;padding:12px;max-height:260px;overflow:auto;borde
   <div class="navlabel">Share</div>
   <nav aria-label="Views">
     <button type="button" data-view="laptop" aria-current="true"><svg class="i"><use href="#i-laptop"/></svg>This laptop</button>
+    <button type="button" data-view="running" aria-current="false"><svg class="i"><use href="#i-box"/></svg>Running here<span class="navcount" id="nav-running" hidden></span></button>
     <button type="button" data-view="earnings" aria-current="false"><svg class="i"><use href="#i-coins"/></svg>Earnings</button>
     <button type="button" data-view="settings" aria-current="false"><svg class="i"><use href="#i-settings"/></svg>Settings</button>
   </nav>
@@ -350,16 +381,16 @@ details pre{margin:0 24px 20px;padding:12px;max-height:260px;overflow:auto;borde
       <p class="sub">Share spare CPU and memory with the community. Your own programs always come first: shared apps run at the lowest CPU priority and stop the moment you need the memory.</p>
     </div>
 
-    <div class="card" id="setup-card" hidden>
+    <div class="card" id="setup-card">
       <div class="setup">
-        <div class="ico" id="setup-ico"><svg class="i"><use href="#i-share"/></svg></div>
+        <div class="ico" id="setup-ico"><svg class="i"><use href="#i-laptop"/></svg></div>
         <div class="setup-body">
-          <h2 id="setup-title">Share this laptop</h2>
-          <div id="setup-body"></div>
+          <h2 id="setup-title">Checking this laptop…</h2>
+          <div id="setup-body"><p style="display:flex;align-items:center;gap:10px"><span class="spin" aria-hidden="true"></span>Asking Meshly's agent how sharing is going.</p></div>
           <div class="setup-actions"><button type="button" class="btn primary" id="setup-btn" hidden></button><span class="err" id="setup-err"></span></div>
         </div>
       </div>
-      <details id="setup-log-box" hidden><summary>Setup log</summary><pre id="setup-log"></pre></details>
+      <details id="setup-log-box" hidden><summary>Details</summary><pre id="setup-log"></pre></details>
     </div>
 
     <div class="card" id="share-card" hidden>
@@ -368,7 +399,7 @@ details pre{margin:0 24px 20px;padding:12px;max-height:260px;overflow:auto;borde
           <div class="orb" id="share-orb"><span></span></div>
           <div style="min-width:0"><h2 id="share-state">—</h2><p id="share-detail"></p></div>
         </div>
-        <button type="button" class="btn secondary" id="pause-btn"></button>
+        <span style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn secondary" id="change-btn">Change</button><button type="button" class="btn secondary" id="pause-btn"></button></span>
       </div>
       <div class="hero-note" id="share-note-box" hidden><div class="notice" id="share-note"></div></div>
       <div class="stats flat" id="share-stats"></div>
@@ -383,7 +414,7 @@ details pre{margin:0 24px 20px;padding:12px;max-height:260px;overflow:auto;borde
         <span style="display:flex;align-items:center;gap:12px"><span class="err" id="labs-err"></span><button type="button" class="btn primary" id="labs-btn">Share with Edorax</button></span>
       </div>
       <div class="hero-note" id="labs-note-box" hidden><div class="notice" id="labs-note"></div></div>
-      <div class="card-b" id="labs-about" style="padding-top:0">
+      <div class="card-b" id="labs-about" style="padding-top:0" hidden>
         <ul class="points">
           <li>Each lab runs in its own small virtual machines. They can't reach the internet, your network or your files.</li>
           <li>While this is on, community apps don't run here: they move to other laptops.</li>
@@ -415,6 +446,7 @@ details pre{margin:0 24px 20px;padding:12px;max-height:260px;overflow:auto;borde
         <form id="limits-form" novalidate style="gap:0">
           <div class="card-h"><div><h2>What you share</h2><p>Meshly never uses more than this, and less whenever you are busy.</p></div></div>
           <div class="card-b" style="display:flex;flex-direction:column;gap:22px">
+            <div class="presets" id="lim-presets" role="group" aria-label="How much to share"></div>
             <div class="slider">
               <div class="row"><label for="lim-cpu">CPU</label><output id="lim-cpu-out" for="lim-cpu" class="tnum">—</output></div>
               <input id="lim-cpu" type="range" min="0.25" step="0.25" max="8">
@@ -438,9 +470,17 @@ details pre{margin:0 24px 20px;padding:12px;max-height:260px;overflow:auto;borde
       </div>
     </div>
 
-    <div class="card" id="running-card" hidden>
+  </section>
+
+  <!-- Running here: what the community runs on this laptop now -->
+  <section id="view-running" class="page" hidden>
+    <div class="head">
+      <h1>Running here</h1>
+      <p class="sub">What the community runs on this laptop right now. Your own programs still come first: these run at the lowest CPU priority, and the newest stops the moment you need the memory.</p>
+    </div>
+    <div class="card" id="running-card">
       <div class="card-h" style="padding-bottom:16px"><div><h2 id="running-title">Apps running here</h2><p id="running-sub">Each runs in its own isolated container, at the lowest priority.</p></div></div>
-      <div class="tbl"><table><thead><tr><th>App</th><th>State</th><th class="num">Size</th><th class="num">CPU used</th><th class="num">Memory used</th></tr></thead><tbody id="here-rows"></tbody></table></div>
+      <div class="tbl"><table><thead><tr><th>App</th><th>State</th><th class="num">Size</th><th class="num">CPU used</th><th class="num">Memory used</th></tr></thead><tbody id="here-rows"><tr><td colspan="5"><div class="empty"><b>Checking this laptop…</b>Asking Meshly's agent what runs here.</div></td></tr></tbody></table></div>
       <div class="privacy"><svg class="i"><use href="#i-shield"/></svg><span id="running-privacy">You see sizes and usage only, not whose apps they are or what they contain.</span></div>
     </div>
   </section>
@@ -541,7 +581,7 @@ async function refreshAuthNotes() {
   const mac = !!st && st.platform === "darwin";
   const auto = !!st && st.supported && !st.installed && st.bundle && (mac || st.wsl);
   $("share-row").hidden = !auto;
-  if (auto) $("share-row").textContent = `Once you're signed in, Meshly starts sharing this ${mac ? "Mac" : "laptop"}: up to 2 cores and 2 GB of memory to start, at the lowest priority. You can pause or change it at any time.`;
+  if (auto) $("share-row").textContent = `Once you're signed in, you choose how much of this ${mac ? "Mac" : "laptop"} to share, and Meshly sets it up. Shared apps run at the lowest priority, and you can pause or change it at any time.`;
   const prep = mac && auto ? (st.preparing ? `<span class="spin" aria-hidden="true"></span><span>Getting this Mac ready while you sign up: Lima and a small Linux VM, about 1 GB, once.</span>`
     : st.vm ? `${icon("i-check")}<span>This Mac is ready to share.</span>` : "") : "";
   $("prep-row").hidden = !prep;
@@ -611,16 +651,40 @@ function showLimits() {
   c.setAttribute("aria-valuetext", `${c.value} cores`); m.setAttribute("aria-valuetext", `${m.value} gigabytes`);
   $("lim-save").disabled = !limitsDirty;
 }
-["lim-cpu","lim-mem"].forEach(id => $(id).addEventListener("input", () => { limitsDirty = true; $("lim-err").textContent = ""; showLimits(); }));
+["lim-cpu","lim-mem"].forEach(id => $(id).addEventListener("input", () => { limitsDirty = true; $("lim-err").textContent = ""; markLimPreset(); showLimits(); }));
+let limPresets = null, limCustom = false;
+function markLimPreset() {
+  if (!limPresets) return;
+  const sel = limCustom ? "custom" : presetOf(limPresets, +$("lim-cpu").value, +$("lim-mem").value);
+  $("lim-presets").querySelectorAll(".preset").forEach(b => b.setAttribute("aria-pressed", b.dataset.preset === sel));
+}
+$("lim-presets").addEventListener("click", e => {
+  const t = e.target.closest(".preset"); if (!t || !limPresets) return;
+  const p = limPresets.find(x => x.id === t.dataset.preset);
+  limCustom = !p;
+  if (p) { $("lim-cpu").value = p.cpu; $("lim-mem").value = p.mem; }
+  limitsDirty = true; $("lim-err").textContent = "";
+  markLimPreset(); showLimits();
+  if (!p) $("lim-cpu").focus();
+});
+$("change-btn").addEventListener("click", () => {
+  $("limits-form").scrollIntoView({behavior: "smooth", block: "center"});
+  const b = $("lim-presets").querySelector('[aria-pressed="true"]') || $("lim-presets").querySelector(".preset");
+  if (b) setTimeout(() => b.focus({preventScroll: true}), 350);
+});
 async function refreshLaptop() {
   try { local = await api("/api/local/status"); autoShare = false; setConn("agent", local.paused ? "" : "ok", local.paused ? "Paused" : "Running"); }
   catch (e) { local = null; setConn("agent", "bad", "Not running"); }
   // A laptop that was removed (or a server that was reset) must join again.
   const rejected = local && /unknown machine token/.test(local.last_error || "");
-  ["share-card","labs-card","live","controls","running-card"].forEach(id => $(id).hidden = !local || rejected);
-  if (!local || rejected) $("top-state").html = "";
+  ["share-card","labs-card","live","controls"].forEach(id => $(id).hidden = !local || rejected);
+  if (!local || rejected) {
+    $("top-state").html = ""; $("nav-running").hidden = true;
+    $("here-rows").html = `<tr><td colspan="5"><div class="empty"><b>${rejected ? "This laptop has to join Meshly again" : "Meshly's agent isn't running"}</b>Nothing from the community runs here until it does. <a href="#" class="goto-laptop">See This laptop</a></div></td></tr>`;
+  }
   if (!local || rejected) { await refreshSetup(rejected); return; }
-  $("setup-card").hidden = true;
+  // A setup or start shows its last steps (connected, ready for apps) while the agent answers.
+  if (setupWatch) await refreshSetup(false, true); else $("setup-card").hidden = true;
   if (local.labs && !local.labs.possible && (!setupInfo || setupInfo.busy || Date.now() - setupInfoAt > 30000)) {
     setupInfo = await api("/api/setup/status").catch(() => setupInfo);
     setupInfoAt = Date.now();
@@ -637,14 +701,19 @@ async function refreshLaptop() {
   $("share-orb").className = "orb " + orb;
   $("share-state").textContent = state;
   $("top-state").html = `<span class="badge ${orb}${!local.paused && orb === "ok" ? " moving" : ""}"><i></i>${esc(state)}</span>`;
-  $("share-detail").textContent = `${local.name} · checked in ${ago(local.last_sync_ok)}`;
+  // Sharing says how much, and whether anything has come yet.
+  const appsHere = local.instances.filter(i => i.kind !== "lab").length, labsOn = !!(local.labs && local.labs.share);
+  if (state === "Sharing") $("share-state").textContent = `Sharing ${coresOf(local.offer_cpu_milli)} and ${gb(local.offer_mem_mb)}`;
+  $("share-detail").textContent = (state === "Sharing" && !labsOn ? (appsHere ? `${appsHere} ${appsHere === 1 ? "app" : "apps"} running here` : "Waiting for the first app") + " · " : "") +
+    `${local.name} · checked in ${ago(local.last_sync_ok)}`;
   $("share-note-box").hidden = !note;
   $("share-note").className = "notice " + noteKind;
   $("share-note").html = note ? icon(noteKind ? "i-alert" : "i-pause") + `<span>${esc(note)}</span>` : "";
   const L = local.labs || {}, labs = local.instances.filter(i => i.kind === "lab"), apps = local.instances.filter(i => i.kind !== "lab");
   $("share-stats").html =
     stat("Sharing up to", `${coresOf(local.offer_cpu_milli)} · ${gb(local.offer_mem_mb)}`) +
-    (L.share ? stat("Labs here", labs.length) : stat("Apps here", apps.length)) +
+    (L.share ? stat("Labs here", `<a href="#" class="goto" data-goto="running" title="See what runs here">${labs.length}</a>`)
+      : stat("Apps here", `<a href="#" class="goto" data-goto="running" title="See what runs here">${apps.length}</a>`)) +
     stat("Meshly CPU", `${Math.round(local.meshly_cpu_pct || 0)}%`, "of the whole laptop") +
     stat("Meshly memory", mem(local.meshly_mem_mb || 0));
   if (local.max_cpu_milli) {
@@ -653,6 +722,14 @@ async function refreshLaptop() {
     $("lim-max").textContent = `This laptop allows at most ${coresOf(local.max_cpu_milli)} and ${gb(local.max_mem_mb)}.`;
   }
   if (!limitsDirty) { $("lim-cpu").value = local.offer_cpu_milli/1000; $("lim-mem").value = +(local.offer_mem_mb/1024).toFixed(2); }
+  if (local.max_cpu_milli) {
+    // The same presets as before setup, from what this machine has.
+    limPresets = presetsFor({cpu_milli: h.hw_cpu_milli || Math.round(local.max_cpu_milli / 0.9), mem_mb: h.hw_mem_mb || local.max_mem_mb + local.reserve_mem_mb,
+      max_cpu_milli: local.max_cpu_milli, max_mem_mb: local.max_mem_mb});
+    const key = JSON.stringify(limPresets);
+    if ($("lim-presets").dataset.key !== key) { $("lim-presets").html = presetTiles(limPresets, ""); $("lim-presets").dataset.key = key; }
+    markLimPreset();
+  }
   showLimits();
   const busy = Math.round(dev ? dev.cpu_busy_pct : h.cpu_busy_pct), total = (dev ? dev.mem_total_mb : h.mem_total_mb) || 1, avail = dev ? dev.mem_avail_mb : h.mem_avail_mb;
   const reserve = dev ? Math.max(1024, total/10) : local.reserve_mem_mb;
@@ -673,6 +750,7 @@ async function refreshLaptop() {
   const idle = local.paused ? ["Sharing is paused", L.share ? "Resume sharing to take labs again." : "Resume sharing to take apps again."]
     : L.share ? ["No lab here right now", "Labs appear here when Edorax's learners start one on this laptop."]
     : ["Nothing here right now", "Apps from the community appear here when they are placed on this laptop."];
+  $("nav-running").hidden = !rows.length; $("nav-running").textContent = rows.length;
   $("here-rows").html = rows.length ? rows.map(([name, i]) => `<tr><td style="font-weight:500">${name}</td><td>${pill(i.state)}</td>
     <td class="num">${coresOf(i.cpu_milli)} · ${mem(i.mem_mb)}</td><td class="num">${i.kind === "lab" ? `<span class="muted" title="Not measured for labs">n/a</span>` : (Math.round(i.cpu_pct*10)/10) + "%"}</td><td class="num">${i.kind === "lab" ? `<span class="muted" title="Not measured for labs">n/a</span>` : mem(i.mem_used_mb)}</td></tr>`).join("")
     : `<tr><td colspan="5"><div class="empty"><b>${idle[0]}</b>${idle[1]}</div></td></tr>`;
@@ -699,21 +777,33 @@ function refreshLabs() {
   let note = "", kind = "", orb = "";
   if (L.share && !L.possible) { kind = "bad"; orb = "bad"; note = "This laptop can't run labs right now: " + L.problem; }
   else if (settingUp) { note = "Meshly is setting this Mac up again. Apps running here move to other laptops while its VM restarts; this card comes back when the agent does."; }
-  else if (!L.share && !L.possible && mac && !setupInfo.nest) { kind = "warn"; note = "This Mac can't run Edorax's labs: they need an Apple M3 chip or later, macOS 15 or later and Lima 1.0 or later (brew upgrade lima). It shares apps as before."; }
   else if (labsAgain && !setupInfo.nested) { kind = "warn"; note = "This Mac can run Edorax's labs once Meshly's VM is set up again: that turns on nested virtualization and installs the lab tools. Apps running here move to other laptops while the VM restarts." + said; }
   else if (labsAgain) { kind = "warn"; note = "The lab tools aren't installed in Meshly's VM: setting this Mac up again installs them. Apps running here move to other laptops while it runs." + said; }
-  else if (!L.share && !L.possible) { kind = "warn"; note = "This laptop can't run labs: " + L.problem + "." + said; }
   else if (L.share && local.paused) { orb = "warn"; note = "Sharing is paused: labs start here again when you resume."; }
   else if (L.waiting) { kind = "warn"; orb = L.share ? "warn" : ""; note = L.share ? "Labs running here go on, but " + L.waiting + "." : "No lab can come here now: " + L.waiting + "."; }
   else if (L.share) orb = "ok";
+  // Labs are an option most providers won't use: the card is one row, with
+  // how they work and, when this laptop can't run them, why, a click away
+  // (decision 0059). Only something the owner can act on is shown open.
+  const unavailable = !L.share && !L.possible && !labsAgain && !settingUp;
+  const why = !unavailable ? ""
+    : mac && !setupInfo.nest ? "Edorax's labs need an Apple M3 chip or later, macOS 15 or later and Lima 1.0 or later (brew upgrade lima). This Mac shares apps as before."
+    : L.problem ? "This laptop can't run labs: " + L.problem + "." + said
+    : "The agent here is from an older Meshly, which doesn't say why. Meshly updates it the next time it starts sharing." + said;
+  if (!unavailable && labsOpen === "why") labsOpen = "";
+  if (!note && labsOpen === "why") { note = why; kind = ""; }
+  btn.hidden = unavailable;
   $("labs-orb").className = "orb " + orb;
   $("labs-state").textContent = L.share ? "Sharing with Edorax" : "Edorax labs";
-  $("labs-detail").textContent = L.share ? "This laptop runs Edorax learners' labs instead of apps."
-    : "Let learners on Edorax, DevWeekends' learning platform, use this laptop for their hands-on labs.";
+  const link = (k, t) => `<a href="#" data-labs="${k}" aria-expanded="${labsOpen === k}">${t}</a>`;
+  const detail = L.share ? "This laptop runs Edorax learners' labs instead of apps."
+    : unavailable ? "Hands-on labs for learners on Edorax. Not available on this laptop. " + link("why", "Why?")
+    : "Let learners on Edorax, DevWeekends' learning platform, use this laptop for their hands-on labs. " + link("how", "How labs work");
+  if ($("labs-detail").innerHTML !== detail) $("labs-detail").html = detail;
   $("labs-note-box").hidden = !note;
   $("labs-note").className = "notice " + kind;
-  $("labs-note").html = note ? icon(kind ? "i-alert" : "i-pause") + `<span>${esc(note)}</span>` : "";
-  $("labs-about").hidden = !!L.share;
+  $("labs-note").html = note ? icon(kind ? "i-alert" : labsOpen === "why" ? "i-info" : "i-pause") + `<span>${esc(note)}</span>` : "";
+  $("labs-about").hidden = !!L.share || labsOpen !== "how";
   // Billing starts when a lab is ready: 1 credit a minute per 256 MB it holds.
   const perMin = labs.filter(i => i.state === "ready").reduce((a, i) => a + Math.max(1, Math.ceil(i.mem_mb/256)), 0);
   $("labs-stats").hidden = !L.share;
@@ -721,6 +811,14 @@ function refreshLabs() {
     stat("Earning now", perMin + (perMin === 1 ? " credit" : " credits") + " a minute");
   refreshLabsDisk(L);
 }
+let labsOpen = ""; // "how" or "why": what the labs card shows opened
+document.addEventListener("click", e => {
+  const a = e.target.closest("a[data-labs]");
+  if (!a) return;
+  e.preventDefault();
+  labsOpen = labsOpen === a.dataset.labs ? "" : a.dataset.labs;
+  if (local) refreshLabs();
+});
 // The disk prepared labs may take (the agent's POST /local/labs/disk). An
 // agent from before it says nothing of the disk, and no control is shown.
 let labsDiskDirty = false;
@@ -792,54 +890,203 @@ $("limits-form").addEventListener("submit", async e => {
   const cpu = Math.round(parseFloat($("lim-cpu").value)*1000), m = Math.round(parseFloat($("lim-mem").value)*1024);
   if (!(cpu > 0) || !(m > 0)) { $("lim-err").textContent = "Share more than zero cores and memory."; return; }
   $("lim-save").disabled = true;
-  try { await api("/api/local/limits", {method: "POST", body: JSON.stringify({cpu_milli: cpu, mem_mb: m})}); $("lim-err").textContent = ""; limitsDirty = false; $("lim-save").textContent = "Saved"; setTimeout(() => $("lim-save").textContent = "Save", 1500); }
+  try { await api("/api/local/limits", {method: "POST", body: JSON.stringify({cpu_milli: cpu, mem_mb: m})}); $("lim-err").textContent = ""; limitsDirty = false; limCustom = false; $("lim-save").textContent = "Saved"; setTimeout(() => $("lim-save").textContent = "Save", 1500); }
   catch (err) { $("lim-err").textContent = "Could not save: " + err.message; }
   refresh();
 });
 
-// Setup: install the agent inside WSL and join with a one-time key for this account.
-async function refreshSetup(rejected) {
-  let st;
-  try { st = await api("/api/setup/status"); } catch (e) { return; }
-  const card = $("setup-card"), body = $("setup-body"), b = $("setup-btn");
-  card.hidden = false; b.hidden = true; setupAction = null;
-  // Before the first install, a missing agent is expected, not an error.
-  if (!st.installed && !rejected) setConn("agent", "", st.busy ? "Installing…" : "Not installed");
-  let ico = "i-share";
-  // On a Mac the agent runs in a Linux VM that Meshly makes with Lima; on Windows, in WSL.
-  const mac = st.platform === "darwin", where = mac ? "Meshly's Linux VM" : st.distro;
-  if (!st.supported) {
-    $("setup-title").textContent = "Share this laptop"; ico = "i-terminal";
-    body.html = `<p>On ${esc(st.platform)}, run <code>agent/install-agent.sh</code> as root to install the agent.</p>`;
-  } else if (!mac && !st.wsl) {
-    $("setup-title").textContent = "One step before sharing"; ico = "i-terminal";
-    body.html = `<p>Meshly runs shared apps inside WSL (Linux on Windows). Open <b>PowerShell as administrator</b>, run the command below, restart the PC, open <b>Ubuntu</b> from the Start menu once to finish its setup, then come back here.</p><pre>wsl --install -d Ubuntu</pre>`;
-  } else if (st.busy) {
-    $("setup-title").textContent = "Setting up this laptop…";
-    body.html = `<p style="display:flex;align-items:center;gap:10px"><span class="spin" aria-hidden="true"></span>${mac ? (st.preparing ? "Downloading Lima and Meshly's Linux VM, about 1 GB, once. Then Meshly installs its agent and starts sharing." : "Setting up Meshly's Linux VM and its agent. The first time, this takes a few minutes.") : `Installing in ${esc(st.distro)}. This takes a minute or two the first time.`}</p>`;
-  } else if (!st.installed || rejected) {
-    $("setup-title").textContent = rejected ? "Join Meshly again" : "Share this laptop"; ico = rejected ? "i-refresh" : "i-share";
-    body.html = !st.bundle
-      ? `<p><b>Unzip first.</b> Meshly was started from inside the zip, so it cannot find its <code>agent</code> folder. Close Meshly, right-click Meshly.zip → <b>Extract All…</b>, then open Meshly.exe from the extracted folder.</p>`
-      : rejected ? `<p>Meshly's server no longer knows this laptop (it was removed from the pool, or the server was reset). Join again to keep sharing.</p>`
-      : mac ? `<p>Meshly makes a small Linux VM with Lima${st.lima ? "" : ` (it downloads Lima first, ${esc(String(st.lima_size_mb || 50))} MB, once)`}, installs its agent and the Podman container runtime in it, joins this Mac to your account, and starts sharing. The VM can't see your files. You can pause or change what you share at any time.${st.nest ? " This Mac can also run Edorax's labs, if you choose to share with Edorax." : ""}</p>`
-      : `<p>Meshly installs its agent and the Podman container runtime inside ${esc(st.distro)}, joins this laptop to your account, and starts sharing. You can pause or change what you share at any time.</p>`;
-    if (st.bundle) { b.hidden = false; b.textContent = rejected ? "Join again" : "Share this laptop"; setupAction = "install"; }
-    // Just signed in on a computer that isn't sharing yet: start at once.
-    if (autoShare && st.bundle && !rejected) { autoShare = false; b.click(); }
-  } else {
-    $("setup-title").textContent = "Start sharing"; ico = "i-play";
-    body.html = mac ? `<p>The agent is installed in ${where} but not running${st.vm === "Running" ? "" : " (the VM stops when the Mac restarts)"}.</p>`
-      : `<p>The agent is installed in ${esc(st.distro)} but not running (WSL may have been shut down).</p>`;
-    b.hidden = false; b.textContent = "Start sharing"; setupAction = "start";
+// ---------- What to share, and setting up (decision 0059)
+// Presets come first, as in Folding@home and BOINC: three sizes worked out
+// from what this computer has, and Custom for the sliders. The same tiles are
+// in What you share, so changing it later is the same choice.
+const step4 = v => Math.max(0.25, Math.floor(v * 4) / 4); // quarter cores, quarter GB
+function presetsFor(m) {
+  const cores = m.cpu_milli / 1000, gbs = m.mem_mb / 1024;
+  const fit = (c, g) => ({cpu: step4(Math.min(c, m.max_cpu_milli / 1000)), mem: step4(Math.min(g, m.max_mem_mb / 1024))});
+  return [
+    {id: "light", name: "Light", note: "You won't notice it", ...fit(Math.max(1, Math.floor(cores / 4)), Math.max(1, gbs / 8))},
+    {id: "balanced", name: "Balanced", note: "Recommended", ...fit(Math.max(1, Math.floor(cores / 2)), Math.max(1, gbs / 4))},
+    {id: "more", name: "More", note: "For when you're away", ...fit(Math.max(1, cores - (cores >= 8 ? 2 : 1)), gbs / 2)},
+  ];
+}
+const cnum = c => +(+c).toFixed(2);
+const shareText = (cpu, memGB) => `${cnum(cpu)} ${cnum(cpu) === 1 ? "core" : "cores"} and ${cnum(memGB)} GB`;
+// The tiles' markup; sel is a preset's id or "custom".
+function presetTiles(ps, sel) {
+  return ps.map(p => `<button type="button" class="preset" data-preset="${p.id}" aria-pressed="${sel === p.id}"><b>${p.name}</b><span class="amt">${esc(shareText(p.cpu, p.mem))}</span><small>${p.note}</small></button>`).join("") +
+    `<button type="button" class="preset" data-preset="custom" aria-pressed="${sel === "custom"}"><b>Custom</b><span class="amt">Choose exactly</span><small>Set CPU and memory</small></button>`;
+}
+// Which preset these amounts are, if any.
+const presetOf = (ps, cpu, memGB) => (ps.find(p => p.cpu === cnum(cpu) && p.mem === cnum(memGB)) || {id: "custom"}).id;
+// At most what a unit of each earns: 1 credit a minute per quarter core and 256 MB in use.
+const perHour = (cpu, memGB) => Math.max(0, Math.min(Math.floor(cpu * 4), Math.floor(memGB * 4))) * 60;
+
+// The choice before setup. It is kept while the card refreshes.
+let choose = null; // {m, ps, sel, cpu, mem}
+function chooserFor(m, cur) {
+  const ps = presetsFor(m);
+  const sel = cur ? presetOf(ps, cur.cpu, cur.mem) : "balanced";
+  const p = ps.find(x => x.id === sel) || ps[1];
+  return {m, ps, sel, cpu: cur ? cur.cpu : p.cpu, mem: cur ? cur.mem : p.mem};
+}
+function chooserHTML(c, intro) {
+  return `${intro}
+    <div class="presets" id="ch-presets" role="group" aria-label="How much to share">${presetTiles(c.ps, c.sel)}</div>
+    <div class="custom" id="ch-custom" ${c.sel === "custom" ? "" : "hidden"}>
+      <div class="slider"><div class="row"><label for="ch-cpu">CPU</label><output id="ch-cpu-out" class="tnum"></output></div>
+        <input id="ch-cpu" type="range" min="0.25" step="0.25" max="${c.m.max_cpu_milli / 1000}" value="${c.cpu}"></div>
+      <div class="slider"><div class="row"><label for="ch-mem">Memory</label><output id="ch-mem-out" class="tnum"></output></div>
+        <input id="ch-mem" type="range" min="0.25" step="0.25" max="${step4(c.m.max_mem_mb / 1024)}" value="${c.mem}"></div>
+    </div>
+    <div class="share-sum" id="ch-sum"></div>`;
+}
+function showChooser() {
+  const c = choose; if (!c || !$("ch-presets")) return;
+  $("ch-presets").querySelectorAll(".preset").forEach(b => b.setAttribute("aria-pressed", b.dataset.preset === c.sel));
+  $("ch-custom").hidden = c.sel !== "custom";
+  const cpuEl = $("ch-cpu"), memEl = $("ch-mem");
+  cpuEl.value = c.cpu; memEl.value = c.mem;
+  for (const el of [cpuEl, memEl]) el.style.setProperty("--p", (100 * (el.value - el.min) / ((el.max - el.min) || 1)).toFixed(1) + "%");
+  $("ch-cpu-out").innerHTML = `${cnum(c.cpu)} ${cnum(c.cpu) === 1 ? "core" : "cores"}<small>of ${cnum(c.m.max_cpu_milli / 1000)}</small>`;
+  $("ch-mem-out").innerHTML = `${cnum(c.mem)} GB<small>of ${cnum(step4(c.m.max_mem_mb / 1024))} GB</small>`;
+  const freeCPU = Math.max(0, c.m.cpu_milli / 1000 - c.cpu), freeMem = Math.max(0, c.m.mem_mb / 1024 - c.mem);
+  const mac = setupInfo && setupInfo.platform === "darwin";
+  $("ch-sum").html = `<span>Stays free for you: <b>${esc(shareText(freeCPU, +freeMem.toFixed(1)))}</b>, and Meshly gives way whenever you need more.</span>
+    <span>Earns up to <b>${perHour(c.cpu, c.mem)} credits an hour</b> while apps use all of it. You can change this at any time.</span>
+    <span>${mac ? "Meshly's Linux VM" : "Ubuntu (WSL)"} can use ${esc(shareText(c.m.cpu_milli / 1000, +(c.m.mem_mb / 1024).toFixed(1)))} of this computer.</span>`;
+  const b = $("setup-btn");
+  if (setupAction === "install") b.textContent = `Share ${shareText(c.cpu, c.mem)}`;
+}
+document.addEventListener("click", e => {
+  const t = e.target.closest("#ch-presets .preset");
+  if (!t || !choose) return;
+  choose.sel = t.dataset.preset;
+  const p = choose.ps.find(x => x.id === choose.sel);
+  if (p) { choose.cpu = p.cpu; choose.mem = p.mem; }
+  showChooser();
+});
+document.addEventListener("input", e => {
+  if (!choose || (e.target.id !== "ch-cpu" && e.target.id !== "ch-mem")) return;
+  choose.cpu = +$("ch-cpu").value; choose.mem = +$("ch-mem").value; choose.sel = "custom";
+  showChooser();
+});
+
+// The steps of a setup or start, as the app tracks them (progress.go).
+function fmtSecs(ms) { const s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? s + "s" : Math.floor(s / 60) + "m " + String(s % 60).padStart(2, "0") + "s"; }
+const typical = {ubuntu: 4, key: 2, lima: 240, vm: 30, download: 15, podman: 90, agent: 10, start: 5, connect: 10, ready: 15};
+function progressHTML(p) {
+  const now = Date.now();
+  let left = 0;
+  for (const s of p.steps) {
+    const w = typical[s.id] || 10;
+    if (s.state === "waiting") left += w;
+    else if (s.state === "active") left += Math.max(3, w - (now - s.since) / 1000);
   }
+  const head = p.failed ? `<b>Stopped at a step</b><span>${p.percent}%</span>`
+    : p.done ? `<b>Done</b><span>100%</span>`
+    : `<b>${left >= 90 ? "About " + Math.round(left / 60) + " minutes left" : left >= 60 ? "About a minute left" : left > 20 ? "Less than a minute left" : "Almost done"}</b><span>${p.percent}%</span>`;
+  const li = p.steps.map(s => {
+    const mk = s.state === "done" || s.state === "skipped" ? icon("i-check") : s.state === "failed" ? "!" : "";
+    const t = s.state === "active" ? fmtSecs(now - s.since) : (s.state === "done" && s.took_ms >= 1000) ? fmtSecs(s.took_ms) : "";
+    const sub = s.state === "failed" ? (p.error || "This step failed: see Details below.") : s.state === "active" ? (s.hint || "") : s.state === "skipped" ? "Not needed" : "";
+    return `<li class="${s.state}"><span class="mk" aria-hidden="true">${mk}</span><span>${esc(s.label)}${sub ? `<small>${esc(sub)}</small>` : ""}</span><span class="t">${t}</span></li>`;
+  }).join("");
+  return `<div class="prog"><div class="row">${head}</div><div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${p.percent}"><i style="width:${p.percent}%"${p.failed ? ' class="warn"' : ""}></i></div></div><ol class="steps">${li}</ol>`;
+}
+// setupWatch: a run started here (or found running), so its steps stay on
+// screen after the agent answers, until the server lists this laptop (and 8
+// seconds more, to show it done) or a step fails.
+let setupWatch = false, setupView = "", lastChoice = null;
+
+// Setup: install the agent (WSL, or a Mac's Lima VM) and join with a one-time key for this account.
+let setupAsking = false;
+async function refreshSetup(rejected, running) {
+  // Never a blank page while the agent doesn't answer: until setup's status
+  // comes (it can take seconds while Windows starts Ubuntu), say so.
+  if (!running && $("setup-card").hidden) {
+    $("setup-card").hidden = false; setupView = "checking";
+    $("setup-title").textContent = "Checking this laptop…"; $("setup-ico").html = icon("i-laptop");
+    $("setup-body").html = `<p style="display:flex;align-items:center;gap:10px"><span class="spin" aria-hidden="true"></span>Meshly's agent isn't answering yet. Looking at what's set up here.</p>`;
+    $("setup-btn").hidden = true;
+  }
+  if (setupAsking) return; // the last refresh's question is still out
+  setupAsking = true;
+  let st;
+  try { st = await api("/api/setup/status"); } catch (e) { return; } finally { setupAsking = false; }
+  setupInfo = Object.assign(setupInfo || {}, st); setupInfoAt = Date.now();
+  const card = $("setup-card"), body = $("setup-body"), b = $("setup-btn");
+  const p = st.progress, mac = st.platform === "darwin", where = mac ? "Meshly's Linux VM" : st.distro;
+  const showSteps = p && (st.busy || (setupWatch && (!p.done || Date.now() - p.finished < 8000)) || (!running && p.failed));
+  if (running && !showSteps) { setupWatch = false; card.hidden = true; return; }
+  card.hidden = false;
+  // Before the first install, a missing agent is expected, not an error.
+  if (!st.installed && !rejected && !running) setConn("agent", "", st.busy ? "Installing…" : "Not installed");
+  let ico = "i-share", title, view, html = null, action = null, label = "";
+  if (!st.supported) {
+    title = "Share this laptop"; ico = "i-terminal"; view = "unsupported";
+    html = `<p>On ${esc(st.platform)}, run <code>agent/install-agent.sh</code> as root to install the agent.</p>`;
+  } else if (!mac && !st.wsl) {
+    title = "One step before sharing"; ico = "i-terminal"; view = "nowsl";
+    html = `<p>Meshly runs shared apps inside WSL (Linux on Windows). Open <b>PowerShell as administrator</b>, run the command below, restart the PC, open <b>Ubuntu</b> from the Start menu once to finish its setup, then come back here.</p><pre>wsl --install -d Ubuntu</pre>`;
+  } else if (showSteps) {
+    setupWatch = true;
+    const install = p.plan.startsWith("install");
+    title = p.failed ? (install ? "Setup stopped" : "Sharing didn't start") : p.done ? "This laptop is sharing" : install ? (mac ? "Setting up this Mac" : "Setting up this laptop") : "Starting sharing";
+    ico = p.failed ? "i-alert" : p.done ? "i-check" : install ? "i-share" : "i-play";
+    view = "steps"; html = progressHTML(p);
+    if (p.failed && !st.busy) {
+      action = install ? "install" : "start"; label = "Try again";
+      html += `<p class="small muted">Open Details below to see what happened, then try again.</p>`;
+    }
+  } else if (st.busy) {
+    // A Mac getting Lima and its VM ahead, while the person signs up.
+    title = "Getting this Mac ready…"; view = "preparing";
+    html = `<p style="display:flex;align-items:center;gap:10px"><span class="spin" aria-hidden="true"></span>Downloading Lima and Meshly's Linux VM, about 1 GB, once. Sharing comes next.</p>`;
+  } else if (!st.installed || rejected) {
+    title = rejected ? "Join Meshly again" : "Share this laptop"; ico = rejected ? "i-refresh" : "i-share";
+    if (!st.bundle) {
+      view = "nobundle";
+      html = `<p><b>Unzip first.</b> Meshly was started from inside the zip, so it cannot find its <code>agent</code> folder. Close Meshly, right-click Meshly.zip → <b>Extract All…</b>, then open Meshly.exe from the extracted folder.</p>`;
+    } else if (st.machine) {
+      view = "choose:" + (rejected ? "r" : "") + st.machine.cpu_milli + "/" + st.machine.mem_mb;
+      action = "install";
+      if (setupView !== view) {
+        choose = chooserFor(st.machine, rejected && local ? {cpu: local.offer_cpu_milli / 1000, mem: local.offer_mem_mb / 1024} : lastChoice);
+        const intro = rejected ? `<p>Meshly's server no longer knows this laptop (it was removed from the pool, or the server was reset). Choose what to share and join again.</p>`
+          : mac ? `<p>Choose how much of this Mac to share. Meshly then makes a small Linux VM with Lima${st.lima ? "" : ` (it downloads Lima first, ${esc(String(st.lima_size_mb || 50))} MB, once)`}, installs its agent and the Podman container runtime in it, and joins this Mac to your account. The VM can't see your files.${st.nest ? " This Mac can also run Edorax's labs, if you choose to share with Edorax." : ""}</p>`
+          : `<p>Choose how much of this laptop to share. Meshly then installs its agent and the Podman container runtime inside ${esc(st.distro)} and joins this laptop to your account. Shared apps run at the lowest priority, and stop the moment you need the memory.</p>`;
+        html = chooserHTML(choose, intro);
+      }
+    } else {
+      view = "nomachine"; action = "install"; label = rejected ? "Join again" : "Share this laptop";
+      html = `<p>Meshly installs its agent and the Podman container runtime inside ${esc(where)} and joins this laptop to your account. You can change what you share once it runs.</p>`;
+    }
+  } else {
+    title = "Sharing has stopped"; ico = "i-play"; view = "stopped"; action = "start"; label = "Start sharing";
+    html = mac ? `<p>The agent in ${where} isn't running${st.vm === "Running" ? "" : " (the VM stops when the Mac restarts)"}. Meshly starts it again by itself within a minute, or start it now.</p>`
+      : `<p>The agent in ${esc(st.distro)} isn't running: Windows may have stopped Ubuntu. Meshly starts it again by itself within a minute, or start it now.</p>`;
+  }
+  $("setup-title").textContent = title;
   $("setup-ico").html = icon(ico);
+  if (html !== null && (view === "steps" || setupView !== view)) body.html = html;
+  setupView = view;
+  setupAction = action;
+  b.hidden = !action;
+  if (action) b.textContent = label;
+  if (view.startsWith("choose")) showChooser();
+  autoShare = false;
   $("setup-log-box").hidden = !st.log; $("setup-log").textContent = st.log || "";
 }
 $("setup-btn").addEventListener("click", async () => {
   if (!setupAction) return;
   $("setup-btn").disabled = true; $("setup-err").textContent = "";
-  try { await api("/api/setup/" + setupAction, {method: "POST"}); } catch (e) { $("setup-err").textContent = e.message; }
+  let body = "{}";
+  if (setupAction === "install") {
+    if (choose && setupView.startsWith("choose")) lastChoice = {cpu: choose.cpu, mem: choose.mem};
+    if (lastChoice) body = JSON.stringify({cpu_milli: Math.round(lastChoice.cpu * 1000), mem_mb: Math.round(lastChoice.mem * 1024)});
+  }
+  try { await api("/api/setup/" + setupAction, {method: "POST", body}); setupWatch = true; setupView = ""; }
+  catch (e) { $("setup-err").textContent = e.message; }
   $("setup-btn").disabled = false; refresh();
 });
 
@@ -947,8 +1194,8 @@ let view = "laptop", tick = 0;
 document.querySelectorAll("nav button").forEach(b => b.addEventListener("click", () => {
   view = b.dataset.view;
   document.querySelectorAll("nav button").forEach(x => x.setAttribute("aria-current", x === b));
-  ["laptop","earnings","settings"].forEach(v => $("view-" + v).hidden = v !== view);
-  $("crumb").textContent = b.textContent.trim();
+  ["laptop","running","earnings","settings"].forEach(v => $("view-" + v).hidden = v !== view);
+  $("crumb").textContent = b.firstChild.nextSibling.textContent.trim();
   if (view === "settings") loadSettings();
   if (view === "earnings") earnShown = "";
   refresh(true);
@@ -986,8 +1233,12 @@ async function refreshOnce(full) {
   if (!account) { if (!$("auth").hidden) refreshAuthNotes(); return; }
   tick++;
   try {
-    if (tick % 5 === 1 || full) { if (!(await refreshServer())) return; }
-    if (view === "laptop") await refreshLaptop();
+    // The server and this laptop are asked together: the page shouldn't wait
+    // for Meshly's server before it says how the laptop is.
+    const server = (tick % 5 === 1 || full) ? refreshServer() : Promise.resolve(true);
+    const laptop = view === "laptop" || view === "running" ? refreshLaptop() : Promise.resolve();
+    const [ok] = await Promise.all([server, laptop]);
+    if (!ok) return;
     if (view === "earnings" && (full || tick % 5 === 0)) await refreshEarnings(full || tick % 15 === 0);
   } catch (e) { /* the next refresh tries again */ }
 }
@@ -1002,6 +1253,12 @@ async function start() {
   refresh(true);
 }
 $("me-btn").onclick = () => document.querySelector('nav button[data-view="settings"]').click();
+document.addEventListener("click", e => {
+  const a = e.target.closest("a[data-goto], a.goto-laptop");
+  if (!a) return;
+  e.preventDefault();
+  document.querySelector(`nav button[data-view="${a.dataset.goto || "laptop"}"]`).click();
+});
 let resizing;
 window.addEventListener("resize", () => { clearTimeout(resizing); resizing = setTimeout(() => document.querySelectorAll(".chart").forEach(c => c._args && draw(c)), 100); });
 start();

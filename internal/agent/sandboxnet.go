@@ -27,6 +27,10 @@ package agent
 //   - A website the sandbox has an API key for (decision 0063) is the one
 //     exception to "the filter never sees inside": there it answers the TLS
 //     itself and adds the key to each request (sandboxkeys.go).
+//   - A sandbox with a fixed outgoing address (decision 0064) has every
+//     connection made by its gateway instead of from the machine
+//     (sandboxegress.go): the filter checks the name as ever, then asks the
+//     gateway, which looks it up and connects from its own address.
 //
 // The list keeps a sandbox to the names it shows, not to what a website's
 // servers do with them: a CDN that serves one name's connection as another
@@ -151,6 +155,10 @@ type sandboxNet struct {
 	keysLogged map[string]bool
 	ca         *sandboxCA
 	upRoots    *x509.CertPool
+
+	// egress: its gateway, when its internet leaves from a fixed address
+	// (sandboxegress.go, decision 0064); nil: this machine's internet.
+	egress *gatewayEgress
 }
 
 type dnsEntry struct {
@@ -201,7 +209,7 @@ func makeSandboxNetNS(ns string, uid int) error {
 // TAP, and the filter listening there, with the sandbox's API keys and the
 // machine's authority that signs for their hosts (decision 0063; none: no
 // keys).
-func startSandboxNet(id, ns string, allow []string, secrets []proto.LabSecret, ca *sandboxCA, notify func()) (*sandboxNet, error) {
+func startSandboxNet(id, ns string, allow []string, secrets []proto.LabSecret, ca *sandboxCA, egress *proto.LabEgress, notify func()) (*sandboxNet, error) {
 	l80, l443, l53, u53, err := listenSandboxNet(ns)
 	if err != nil {
 		return nil, err
@@ -210,6 +218,7 @@ func startSandboxNet(id, ns string, allow []string, secrets []proto.LabSecret, c
 	if len(secrets) > 0 && ca != nil {
 		n.secrets, n.ca = secrets, ca
 	}
+	n.setEgress(egress)
 	n.serve(l80, l443, l53, u53)
 	log.Printf("labs: sandbox %s has the internet: %s", id, strings.Join(allow, ", "))
 	return n, nil
@@ -680,8 +689,12 @@ func (n *sandboxNet) join(c net.Conn, port int) {
 	n.splice(c, up)
 }
 
-// dialHost connects to host's public addresses on port, IPv4 first, four at most.
+// dialHost connects to host's public addresses on port, IPv4 first, four at
+// most; or, with a fixed outgoing address, has its gateway do it.
 func (n *sandboxNet) dialHost(ctx context.Context, host string, port int) (net.Conn, error) {
+	if g := n.egressNow(); g != nil {
+		return g.connect(ctx, host, port)
+	}
 	addrs, err := n.resolve(ctx, host)
 	if err != nil {
 		return nil, err

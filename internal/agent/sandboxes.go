@@ -110,14 +110,15 @@ func (m *labManager) internetFor(spec proto.LabSpec) []string {
 	return spec.Internet.Allow
 }
 
-// internetKey says what a sandbox's internet is, its keys too (decision
-// 0063): compared, it tells reconcile when setInternet has something to
-// change. A key's value counts, so a new one reaches the filter.
-func internetKey(allow []string, secrets []proto.LabSecret) string {
+// internetKey says what a sandbox's internet is, its keys (decision 0063)
+// and its gateway (decision 0064) too: compared, it tells reconcile when
+// setInternet has something to change. A key's value counts, so a new one
+// reaches the filter.
+func internetKey(allow []string, secrets []proto.LabSecret, egress *proto.LabEgress) string {
 	if allow == nil {
 		return ""
 	}
-	key := strings.Join(allow, ",")
+	key := strings.Join(allow, ",") + egressKey(egress)
 	if len(secrets) > 0 {
 		h := sha256.New()
 		for _, k := range secrets {
@@ -130,7 +131,7 @@ func internetKey(allow []string, secrets []proto.LabSecret) string {
 
 // inetKeyOf is internetKey for what a sandbox's spec and its machine's owner say now.
 func (m *labManager) inetKeyOf(spec proto.LabSpec) string {
-	return internetKey(m.internetFor(spec), m.secretsFor(spec))
+	return internetKey(m.internetFor(spec), m.secretsFor(spec), spec.Egress)
 }
 
 // kickInternet starts setInternet for a running sandbox whose internet is
@@ -159,6 +160,7 @@ func (m *labManager) setInternet(s *labSession) {
 		return
 	}
 	want, secrets, key, n, ns, id := m.internetFor(s.spec), m.secretsFor(s.spec), m.inetKeyOf(s.spec), s.inet, s.netns, s.spec.ID
+	egress := s.spec.Egress
 	if ns == "" { // no network card (made before it had one): nothing to connect
 		if want != nil && s.inetKey != key {
 			log.Printf("labs: sandbox %s: no network card, so no internet", id)
@@ -186,11 +188,12 @@ func (m *labManager) setInternet(s *labSession) {
 		if n.ca != nil {
 			n.setSecrets(secrets)
 		}
+		n.setEgress(egress)
 		m.mu.Lock()
 		s.inetKey = key
 		m.mu.Unlock()
 	case want != nil && vm != nil:
-		n, err := startSandboxNet(id, ns, want, secrets, m.sandboxCA(), m.notify)
+		n, err := startSandboxNet(id, ns, want, secrets, m.sandboxCA(), egress, m.notify)
 		if err == nil {
 			err = guestSetNet(vm)
 			if err != nil {
@@ -242,12 +245,12 @@ func (m *labManager) sandboxStart(ctx context.Context, s *labSession, machine pr
 // nil: no internet.
 func (m *labManager) sandboxFilter(s *labSession) (*labguest.NetConfig, error) {
 	m.mu.Lock()
-	want, secrets, key, ns, id := m.internetFor(s.spec), m.secretsFor(s.spec), m.inetKeyOf(s.spec), s.netns, s.spec.ID
+	want, secrets, key, ns, id, egress := m.internetFor(s.spec), m.secretsFor(s.spec), m.inetKeyOf(s.spec), s.netns, s.spec.ID, s.spec.Egress
 	m.mu.Unlock()
 	if want == nil || ns == "" {
 		return nil, nil
 	}
-	n, err := startSandboxNet(id, ns, want, secrets, m.sandboxCA(), m.notify)
+	n, err := startSandboxNet(id, ns, want, secrets, m.sandboxCA(), egress, m.notify)
 	if err != nil {
 		return nil, fmt.Errorf("the sandbox's internet: %w", err)
 	}

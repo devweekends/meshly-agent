@@ -322,13 +322,13 @@ func TestAddKeys(t *testing.T) {
 
 func TestInternetKeyCountsKeys(t *testing.T) {
 	allow := []string{"example.com"}
-	a := internetKey(allow, []proto.LabSecret{testKey})
+	a := internetKey(allow, []proto.LabSecret{testKey}, nil)
 	changed := testKey
 	changed.Value = "another"
-	if a == internetKey(allow, nil) || a == internetKey(allow, []proto.LabSecret{changed}) || a != internetKey(allow, []proto.LabSecret{testKey}) {
+	if a == internetKey(allow, nil, nil) || a == internetKey(allow, []proto.LabSecret{changed}, nil) || a != internetKey(allow, []proto.LabSecret{testKey}, nil) {
 		t.Error("a sandbox's keys don't show in its internet's key")
 	}
-	if internetKey(nil, []proto.LabSecret{testKey}) != "" {
+	if internetKey(nil, []proto.LabSecret{testKey}, nil) != "" {
 		t.Error("no internet, yet a key")
 	}
 	if strings.Contains(a, testKey.Value) {

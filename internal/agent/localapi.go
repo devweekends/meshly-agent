@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/devweekends/meshly-agent/internal/version"
 	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
@@ -22,6 +23,7 @@ import (
 //	POST /local/resume   share again
 //	POST /local/limits   change the offer {cpu_milli, mem_mb}
 //	POST /local/labs     run Edorax's lab sessions here, or stop {share}
+//	POST /local/labs/disk  the most disk prepared labs may take {limit_gb}
 //	POST /local/labs/internet  let agent sandboxes here reach the internet, or not {internet}
 //	POST /local/device   the whole computer's numbers, from the desktop app (Windows)
 
@@ -37,7 +39,7 @@ func (a *Agent) serveLocal() {
 func (a *Agent) localMux() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /local/status", func(w http.ResponseWriter, r *http.Request) {
-		writeLocal(w, a.localStatus())
+		writeLocal(w, a.sharedLocalStatus()) // statuscache.go
 	})
 	mux.HandleFunc("POST /local/device", func(w http.ResponseWriter, r *http.Request) {
 		var d proto.DeviceReport
@@ -54,7 +56,7 @@ func (a *Agent) localMux() *http.ServeMux {
 			signal(a.labsKick) // lab machines stop at once (labsLoop)
 			go a.leave("owner paused sharing")
 		}
-		writeLocal(w, a.localStatus())
+		writeLocal(w, a.freshLocalStatus())
 	})
 	mux.HandleFunc("POST /local/resume", func(w http.ResponseWriter, r *http.Request) {
 		if a.paused.Swap(false) {
@@ -64,7 +66,7 @@ func (a *Agent) localMux() *http.ServeMux {
 			default:
 			}
 		}
-		writeLocal(w, a.localStatus())
+		writeLocal(w, a.freshLocalStatus())
 	})
 	// Edorax's labs: with the owner's yes, this machine runs learners' lab
 	// sessions (each a set of microVMs with no internet) and nothing else, and
@@ -98,8 +100,9 @@ func (a *Agent) localMux() *http.ServeMux {
 			signal(a.labsKick)
 			signal(a.kick) // tell the control plane at once
 		}
-		writeLocal(w, a.localStatus())
+		writeLocal(w, a.freshLocalStatus())
 	})
+	mux.HandleFunc("POST /local/labs/disk", a.handleLabsDisk) // labsdisk.go
 	// The owner lets agent sandboxes here reach the internet from this
 	// machine (decision 0049): websites see its address. Off takes the
 	// running ones off at once (reconcile, within two seconds).
@@ -131,7 +134,7 @@ func (a *Agent) localMux() *http.ServeMux {
 			signal(a.labsKick)
 			signal(a.kick) // tell the control plane at once
 		}
-		writeLocal(w, a.localStatus())
+		writeLocal(w, a.freshLocalStatus())
 	})
 	mux.HandleFunc("POST /local/limits", func(w http.ResponseWriter, r *http.Request) {
 		var l proto.LocalLimits
@@ -160,7 +163,7 @@ func (a *Agent) localMux() *http.ServeMux {
 		}
 		log.Printf("owner changed the offer to %d mCPU, %d MB", l.CPUMilli, l.MemMB)
 		signal(a.kick)
-		writeLocal(w, a.localStatus())
+		writeLocal(w, a.freshLocalStatus())
 	})
 	return mux
 }
@@ -184,21 +187,26 @@ func (a *Agent) labsPossible() (bool, string) {
 		if osName() == "mac" {
 			return false, missing + " in Meshly's VM: update the Meshly app and press Set up this Mac again in its Edorax labs card (labs need an Apple M3 chip or later, macOS 15 or later and Lima 1.0 or later)"
 		}
-		return false, missing + ": set this machine up again (the Meshly app, or meshly join)"
+		// Without KVM the tools wouldn't help: that is the reason to give.
+		if !kvmWorks() {
+			return false, kvmProblem()
+		}
+		return false, missing + ": the newest Meshly app installs them the next time it starts sharing (on a server, meshly join)"
 	}
 	why := a.labs.problem()
 	return why == "", why
 }
 
 // The owner's choices that outlive a restart, in owner.json: whether lab
-// sessions may run here, and what the machine offers once the owner changed it
-// (0: not changed, the -cpu and -mem flags say). Until the owner chooses, the
-// flags say. meshly join drops the offer (cmd/meshly forgetOffer): what join
+// sessions may run here, and what the machine offers and the disk prepared
+// labs may take once the owner changed them (0: not changed, the -cpu, -mem
+// and -labs-store-gb flags say). Until the owner chooses, the flags say. meshly join drops the offer (cmd/meshly forgetOffer): what join
 // asked for is the newer choice.
 type ownerChoices struct {
-	LabsShare bool `json:"labs_share"`
-	CPUMilli  int  `json:"cpu_milli,omitempty"`
-	MemMB     int  `json:"mem_mb,omitempty"`
+	LabsShare  bool `json:"labs_share"`
+	CPUMilli   int  `json:"cpu_milli,omitempty"`
+	MemMB      int  `json:"mem_mb,omitempty"`
+	LabsDiskGB int  `json:"labs_disk_gb,omitempty"`
 	// SandboxInternet: agent sandboxes here may reach the internet from this
 	// machine, through its filter (decision 0049). Off until the owner says.
 	SandboxInternet bool `json:"sandbox_internet,omitempty"`
@@ -216,6 +224,14 @@ func (a *Agent) loadOwner() {
 				a.cfg.CPUMilli, a.cfg.MemMB, a.offerChanged = c.CPUMilli, c.MemMB, true
 				a.mu.Unlock()
 			}
+			if c.LabsDiskGB > 0 {
+				a.mu.Lock()
+				a.labsDiskGB = c.LabsDiskGB
+				a.mu.Unlock()
+				if a.labs != nil {
+					a.labs.setDiskLimit(c.LabsDiskGB)
+				}
+			}
 		}
 	}
 	if a.labsShare.Load() {
@@ -231,6 +247,7 @@ func (a *Agent) saveOwner() error {
 	if a.offerChanged {
 		c.CPUMilli, c.MemMB = a.cfg.CPUMilli, a.cfg.MemMB
 	}
+	c.LabsDiskGB = a.labsDiskGB
 	a.mu.Unlock()
 	b, _ := json.MarshalIndent(c, "", "  ")
 	tmp := filepath.Join(a.cfg.StateDir, "owner.json.tmp")
@@ -240,7 +257,7 @@ func (a *Agent) saveOwner() error {
 	return os.Rename(tmp, filepath.Join(a.cfg.StateDir, "owner.json"))
 }
 
-func (a *Agent) localStatus() proto.LocalStatus {
+func (a *Agent) localStatus() localStatus {
 	reports := map[string]string{}
 	for _, r := range a.report() {
 		reports[r.ID] = r.State
@@ -254,18 +271,19 @@ func (a *Agent) localStatus() proto.LocalStatus {
 		labStates[r.ID] = r.State
 	}
 	labsOK, labsWhy := a.labsPossible()
+	labsDisk := a.labs.disk()
 	host := a.host.Last()
 	cores := float64(runtime.NumCPU())
 	maxCPU, maxMem := a.host.MaxOffer()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	st := proto.LocalStatus{
+	st := localStatus{Version: version.String(), LocalStatus: proto.LocalStatus{
 		MachineID: a.id.MachineID, Name: a.cfg.Name, Paused: a.paused.Load(),
 		LastSyncOK: a.lastSyncOK, LastError: a.lastErr, RuntimeError: a.runtimeErr,
 		OfferCPUMilli: a.cfg.CPUMilli, OfferMemMB: a.cfg.MemMB, MaxCPUMilli: maxCPU, MaxMemMB: maxMem,
 		ReserveMemMB: a.host.Reserve(host.MemTotalMB), Host: host,
 		Instances: []proto.LocalInstance{},
-	}
+	}}
 	// The owner sees sizes and usage, not whose apps run here.
 	for _, s := range a.desired.Instances {
 		state := reports[s.ID]
@@ -288,8 +306,8 @@ func (a *Agent) localStatus() proto.LocalStatus {
 	}
 	// Lab sessions kept here (labs.go): the size of their machines, not
 	// whose they are. While paused or not shared, none run (labsLoop).
-	st.Labs = proto.LocalLabs{Share: a.labsShare.Load(), Possible: labsOK, Problem: labsWhy, NoTools: a.labs == nil, Waiting: a.labs.diskWait(),
-		Internet: a.sandboxInternet.Load(), InternetProblem: a.labs.sandboxNetProblem()}
+	st.Labs = localLabs{Disk: labsDisk, LocalLabs: proto.LocalLabs{Share: a.labsShare.Load(), Possible: labsOK, Problem: labsWhy, NoTools: a.labs == nil, Waiting: a.labs.diskWait(),
+		Internet: a.sandboxInternet.Load(), InternetProblem: a.labs.sandboxNetProblem()}}
 	if !st.Paused && st.Labs.Share {
 		for _, l := range a.desired.Labs {
 			cpu, mem := 0, 0

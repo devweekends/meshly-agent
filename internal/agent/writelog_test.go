@@ -366,9 +366,73 @@ func TestWriteLogFallbacks(t *testing.T) {
 	}
 }
 
-// Writes slow down only while the backlog would take longer than 70% of
-// the budget to send, to 80% of the upload rate; lag is the age of the
-// oldest flushed write the hub lacks.
+// Writes slow down only past 70% of the budget, by the lag or by how long
+// the backlog takes to leave; then to a share of what leaves, smaller the
+// further over, and only the floor at the budget. A write that has waited
+// paceHold goes on at once.
+func TestPaceFor(t *testing.T) {
+	const mb = 1 << 20
+	b := 10 * time.Second
+	for _, c := range []struct {
+		name    string
+		budget  time.Duration
+		lag     time.Duration
+		backlog int64
+		drain   float64
+		want    float64
+	}{
+		{"no budget", 0, time.Hour, 100 * mb, mb, 0},
+		{"within, by the lag", b, 6 * time.Second, 0, 0, 0},
+		{"within, by the backlog", b, time.Second, 6 * mb, mb, 0},
+		{"over by the lag, nothing known leaves", b, 8 * time.Second, 0, 0, throttleFloor},
+		{"just past 70%", b, 0, 7*mb + mb/100, mb, 0.8 * mb * (1 - 0.701) / 0.3},
+		{"at 90%", b, 0, 9 * mb, mb, 0.8 * mb / 3},
+		{"the lag counts when it says more", b, 9 * time.Second, mb, mb, 0.8 * mb / 3},
+		{"past the budget", b, 0, 20 * mb, mb, throttleFloor},
+	} {
+		got := paceFor(c.budget, c.lag, c.backlog, c.drain)
+		if d := got - c.want; d > c.want/50+1 || d < -c.want/50-1 {
+			t.Errorf("%s: %.0f bytes a second, want %.0f", c.name, got, c.want)
+		}
+	}
+}
+
+// What leaves is what the uploads answered in the window cleared, over the
+// wall clock from the first of them; known only once a big one is among
+// them; older ones don't count.
+func TestDrain(t *testing.T) {
+	now := time.Unix(1e9, 0)
+	s := &diskServer{}
+	if d := s.drainLocked(now); d != 0 {
+		t.Fatalf("no uploads: %.0f", d)
+	}
+	ago := func(d time.Duration) time.Time { return now.Add(-d) }
+	s.uploads = []upload{{start: ago(10 * time.Second), end: ago(9 * time.Second), bytes: 1000}}
+	if d := s.drainLocked(now); d != 0 {
+		t.Fatalf("small uploads only: %.0f", d)
+	}
+	s.uploads = []upload{
+		{start: ago(5 * time.Minute), end: ago(4 * time.Minute), bytes: 100 << 20, big: true}, // too old
+		{start: ago(20 * time.Second), end: ago(12 * time.Second), bytes: 8 << 20, big: true},
+		{start: ago(10 * time.Second), end: ago(2 * time.Second), bytes: 8 << 20, big: true},
+	}
+	if d, want := s.drainLocked(now), float64(16<<20)/20; d < want*0.99 || d > want*1.01 {
+		t.Fatalf("drain %.0f, want %.0f (16 MB over 20 s)", d, want)
+	}
+	// With a budget, a batch is small enough to go in a quarter of it.
+	s.budget = 40 * time.Second
+	if got, want := s.batchMaxAt(now), int64(float64(16<<20)/20*10); got < want-1 || got > want+1 {
+		t.Fatalf("batch max %d, want %d", got, want)
+	}
+	s.budget = 0
+	if got := s.batchMaxAt(now); got != bundleMax {
+		t.Fatalf("batch max without a budget: %d", got)
+	}
+}
+
+// slow holds a write only past the budget, never one that has waited
+// paceHold, and never with a budget of 0; lag is the age of the oldest
+// flushed write the hub lacks.
 func TestThrottleAndLag(t *testing.T) {
 	dir := t.TempDir()
 	lg, err := wlog.Open(dir, 0)
@@ -377,26 +441,35 @@ func TestThrottleAndLag(t *testing.T) {
 	}
 	defer lg.Close()
 	s := &diskServer{id: "v-1", log: lg}
-	s.rate, s.budget, s.appended = 1<<20, 10*time.Second, 9<<20 // 9 s to send, past 7 s
+	now := time.Now()
+	// 1 MB/s leaves; 9 MB waits: 9 s of a 10 s budget.
+	s.uploads = []upload{{start: now.Add(-10 * time.Second), end: now, bytes: 10 << 20, big: true}}
+	s.budget, s.appended = 10*time.Second, 9<<20
 	start := time.Now()
-	s.slow(64 << 10)
-	if d := time.Since(start); d < 60*time.Millisecond || !s.throttled {
-		t.Fatalf("a write past the budget waited %s (throttled %v), want about 78 ms", d, s.throttled)
+	s.slow(64<<10, 0)
+	// 0.8 × (1 − 0.9)/0.3 of 1 MB/s: 64 KB takes about 0.23 s.
+	if d := time.Since(start); d < 150*time.Millisecond || d > time.Second || !s.throttled {
+		t.Fatalf("a write past 70%% of the budget waited %s (throttled %v), want about 0.23 s", d, s.throttled)
+	}
+	start = time.Now()
+	s.slow(64<<10, paceHold)
+	if d := time.Since(start); d > 10*time.Millisecond {
+		t.Fatalf("a write that had waited %s already was held %s more", paceHold, d)
 	}
 	s.appended = 6 << 20 // 6 s: within the budget
 	start = time.Now()
-	s.slow(64 << 10)
+	s.slow(64<<10, 0)
 	if d := time.Since(start); d > 10*time.Millisecond || s.throttled {
 		t.Fatalf("a write within the budget waited %s", d)
 	}
 	s.budget, s.appended = 0, 100<<20 // never slowed
 	start = time.Now()
-	s.slow(64 << 10)
+	s.slow(64<<10, 0)
 	if time.Since(start) > 10*time.Millisecond {
 		t.Fatal("a budget of 0 slowed a write")
 	}
 	// Lag: from the oldest unsent flush; gone once the hub has it.
-	s.appended, s.acked, s.rate = 0, 0, 0
+	s.appended, s.acked, s.uploads = 0, 0, nil
 	s.appended = 1000
 	s.noteFlush(5)
 	time.Sleep(60 * time.Millisecond) // flushes closer than 50 ms share a mark
@@ -405,12 +478,121 @@ func TestThrottleAndLag(t *testing.T) {
 	if lag, backlog := s.lag(); lag < 55*time.Millisecond || backlog != 3000 {
 		t.Fatalf("lag %s, backlog %d", lag, backlog)
 	}
-	s.hubHas(5, 100*time.Millisecond)
-	if lag, backlog := s.lag(); lag > 25*time.Millisecond || backlog != 2000 || s.rate != 10000 {
-		t.Fatalf("after the hub got 5: lag %s, backlog %d, rate %.0f", lag, backlog, s.rate)
+	sent := time.Now()
+	s.hubHas(5, &upload{start: sent.Add(-100 * time.Millisecond), end: sent, big: true})
+	if lag, backlog := s.lag(); lag > 25*time.Millisecond || backlog != 2000 || len(s.uploads) != 1 || s.uploads[0].bytes != 1000 {
+		t.Fatalf("after the hub got 5: lag %s, backlog %d, uploads %+v", lag, backlog, s.uploads)
 	}
-	s.hubHas(9, 0)
-	if lag, backlog := s.lag(); lag != 0 || backlog != 0 {
+	s.hubHas(9, nil) // a copy: it isn't an upload of the log
+	if lag, backlog := s.lag(); lag != 0 || backlog != 0 || len(s.uploads) != 1 {
 		t.Fatalf("after the hub got all: lag %s, backlog %d", lag, backlog)
+	}
+}
+
+// The lag budget holds (F-2 in the VPS move test of 2026-12-25): a VPS that
+// would write 3 MB/s on a 1.25 MB/s upload, with a budget of 30 s, and for
+// three minutes a copy taking half the link. Simulated in steps of 10 ms:
+// the shipper sends one batch at a time, as logLoop does, each taking the
+// round trip and its bytes over the link; the VPS writes at the pace slow
+// allows, with a flush twice a second.
+func TestThrottleHoldsTheBudget(t *testing.T) {
+	const (
+		step   = 10 * time.Millisecond
+		link   = 1.25e6 // bytes a second
+		wants  = 3e6    // what the VPS would write a second
+		budget = 30 * time.Second
+		rtt    = 300 * time.Millisecond
+	)
+	s := &diskServer{budget: budget}
+	t0 := time.Unix(1e9, 0)
+	type inFlight struct {
+		start      time.Time
+		upto       uint64
+		left       float64 // bytes still to go
+		big        bool
+		answeredAt time.Time
+	}
+	var (
+		seq          uint64
+		lastFlush    = t0
+		lastBundle   = t0
+		cur          *inFlight
+		worst        [3]time.Duration // before the copy, while it goes, after it
+		wroteSteady  float64
+		steadyFrom   = t0.Add(time.Minute)
+		throttledFor time.Duration
+	)
+	for now := t0; now.Sub(t0) < 10*time.Minute; now = now.Add(step) {
+		share := 1.0 // of the link, for the log
+		at := now.Sub(t0)
+		if at >= 2*time.Minute && at < 5*time.Minute {
+			share = 0.5 // a copy goes alongside
+		}
+		lag, backlog := s.lagLocked(now)
+		switch {
+		case at >= time.Minute && at < 2*time.Minute:
+			worst[0] = max(worst[0], lag)
+		case at >= 2*time.Minute && at < 5*time.Minute:
+			worst[1] = max(worst[1], lag)
+		case at >= 6*time.Minute:
+			worst[2] = max(worst[2], lag)
+		}
+		rate := wants
+		if bps := paceFor(s.budget, lag, backlog, s.drainLocked(now)); bps > 0 {
+			rate = min(wants, bps)
+			throttledFor += step
+		}
+		n := rate * step.Seconds()
+		s.appended += int64(n)
+		if now.After(steadyFrom) {
+			wroteSteady += n
+		}
+		if now.Sub(lastFlush) >= 500*time.Millisecond {
+			seq++
+			s.marks = append(s.marks, flushMark{seq: seq, at: now, cum: s.appended})
+			lastFlush = now
+		}
+		if cur != nil {
+			if cur.left > 0 {
+				cur.left -= link * share * step.Seconds()
+				if cur.left <= 0 {
+					cur.answeredAt = now.Add(rtt)
+				}
+			}
+			if cur.left <= 0 && !now.Before(cur.answeredAt) {
+				s.hubHas(cur.upto, &upload{start: cur.start, end: now, big: cur.big})
+				cur, lastBundle = nil, now
+			}
+		}
+		if cur == nil && len(s.marks) > 0 && (backlog >= bundleSoon || now.Sub(lastBundle) >= bundleEvery) {
+			// The marks a batch of at most batchMax covers (at least one).
+			limit := s.batchMaxAt(now)
+			upto, size := s.marks[0].seq, s.marks[0].cum-s.acked
+			for _, m := range s.marks[1:] {
+				if m.cum-s.acked > limit {
+					break
+				}
+				upto, size = m.seq, m.cum-s.acked
+			}
+			cur = &inFlight{start: now, upto: upto, left: float64(size), big: backlog >= bundleSoon}
+		}
+	}
+	steady := wroteSteady / (9 * 60)
+	r := func(d time.Duration) time.Duration { return d.Round(100 * time.Millisecond) }
+	t.Logf("worst lag %s before the copy, %s while it goes, %s after (budget %s); wrote %.2f MB/s once steady (the link carries %.2f); slowed %s of 10 min",
+		r(worst[0]), r(worst[1]), r(worst[2]), budget, steady/1e6, link/1e6, throttledFor.Round(time.Second))
+	// While the link stays as it is, the budget holds.
+	if worst[0] > budget || worst[2] > budget {
+		t.Fatalf("with the link steady the lag reached %s and %s, budget %s", worst[0], worst[2], budget)
+	}
+	// When half of it goes at once, what waited already takes twice as long
+	// to leave: the lag may pass the budget for a while, never by double.
+	if worst[1] > 2*budget {
+		t.Fatalf("with half the link gone the lag reached %s, budget %s", worst[1], budget)
+	}
+	// It is slowed to about what the link carries, not far below it: the
+	// copy took half of it for three minutes of the nine.
+	if steady < 0.6*link {
+		t.Fatalf("it wrote %.2f MB/s once steady, on a link that carries %.2f", steady/1e6, link/1e6)
 	}
 }

@@ -92,8 +92,11 @@ type Agent struct {
 	tun  *Tunnels
 	http *http.Client
 
+	status statusCache // the local API's status, shared by its callers (statuscache.go)
+
 	mu            sync.Mutex
 	offerChanged  bool // the owner set the offer (POST /local/limits): owner.json keeps it
+	labsDiskGB    int  // the owner's limit for the labs' disk (POST /local/labs/disk); 0: not set
 	desired       proto.SyncResponse
 	trafficCarry  map[string]proto.Traffic // by endpoint, until a copy's reading carries it (metrics.go)
 	starting      map[string]bool
@@ -122,6 +125,18 @@ type Agent struct {
 	// vpsFresh: the desired state came from the control plane since this agent
 	// started, so a VPS it no longer lists may be stopped (vps.go, rule 2).
 	vpsFresh bool
+	// The fence outside the agent (vpsfence.go): startedAt is when this agent
+	// started; leaseFrom, the beat an earlier agent left (zero: none); beatAt,
+	// when this one last touched it (all three under mu). fenceAt and
+	// fenceStarted are the VPS loop's own: when it last made sure the fence
+	// keeper runs, and whether it started one.
+	startedAt    time.Time
+	leaseFrom    time.Time
+	beatAt       time.Time
+	beatFailed   atomic.Bool
+	fenceAt      time.Time
+	fenceStarted bool
+	fenceNoScope atomic.Bool // systemd-run couldn't start the fence keeper in a scope here
 
 	paused    atomic.Bool
 	labsShare atomic.Bool // the owner lets lab sessions run here (localapi.go)
@@ -140,6 +155,7 @@ func New(cfg Config) *Agent {
 	os.MkdirAll(cfg.StateDir, 0o700)
 	return &Agent{
 		cfg:        cfg,
+		startedAt:  time.Now(),
 		http:       &http.Client{},
 		host:       &HostReporter{ReserveMemMB: cfg.ReserveMemMB},
 		starting:   map[string]bool{},
@@ -216,6 +232,17 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 	defer a.labs.stopAll()
 	a.loadState()
+	// The beat an earlier agent left is this one's lease (vpsfence.go): its VPSs
+	// stay fenced from the start when the control plane last answered over
+	// vpsFence ago.
+	if lease, ok := readBeat(a.cfg.StateDir); ok {
+		a.mu.Lock()
+		a.leaseFrom = lease
+		a.mu.Unlock()
+		if age := time.Since(lease); age > vpsFence {
+			log.Printf("the control plane last answered %s ago: VPSs here stay paused or stopped until it answers again", age.Round(time.Second))
+		}
+	}
 	a.loadOwner()
 	a.host.Read()
 	time.Sleep(time.Second)
@@ -260,13 +287,14 @@ func (a *Agent) Run(ctx context.Context) error {
 			a.mu.Lock()
 			a.lastErr = err.Error()
 			a.mu.Unlock()
+			backoff = min(backoff, a.retryMax())
 			wait := backoff + time.Duration(rand.Int64N(int64(backoff)))
 			log.Printf("sync failed: %v; keeping current work, retrying in %s", err, wait.Round(time.Second))
 			select {
 			case <-time.After(wait):
 			case <-ctx.Done():
 			}
-			backoff = min(backoff*2, 60*time.Second)
+			backoff = min(backoff*2, a.retryMax())
 			continue
 		}
 		backoff = time.Second
@@ -279,11 +307,16 @@ func (a *Agent) Run(ctx context.Context) error {
 }
 
 func (a *Agent) apply(resp proto.SyncResponse) {
+	now := time.Now()
 	a.mu.Lock()
 	changed := resp.Version != a.desired.Version
 	a.desired = resp
 	a.vpsFresh = true
-	a.lastSyncOK, a.lastErr = time.Now().UnixMilli(), ""
+	a.lastSyncOK, a.lastErr = now.UnixMilli(), ""
+	beat := now.Sub(a.beatAt) >= beatEvery
+	if beat {
+		a.beatAt = now
+	}
 	if changed {
 		a.saveState()
 		wanted := map[string]bool{}
@@ -296,6 +329,9 @@ func (a *Agent) apply(resp proto.SyncResponse) {
 	registry := resp.Registry != a.registry
 	a.registry = resp.Registry
 	a.mu.Unlock()
+	if beat {
+		a.touchBeat(now)
+	}
 	if registry {
 		a.loginRegistry(resp.Registry)
 	}
@@ -443,6 +479,17 @@ func abs(x int) int {
 		return -x
 	}
 	return x
+}
+
+// touchBeat notes that the control plane answered at t, in the beat the fence
+// keeper watches (vpsfence.go). A failure is logged once, until it works
+// again: while it fails, the fence keeper pauses this machine's VPSs.
+func (a *Agent) touchBeat(t time.Time) {
+	err := touchFile(fenceBeatPath(a.cfg.StateDir), t)
+	if err != nil && !a.beatFailed.Load() {
+		log.Printf("vps: noting the control plane's answer for the fence keeper: %v (it pauses this machine's VPSs while this fails)", err)
+	}
+	a.beatFailed.Store(err != nil)
 }
 
 // leave is a planned departure (owner paused, or the agent is stopping): tell the

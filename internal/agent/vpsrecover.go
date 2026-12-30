@@ -87,8 +87,10 @@ func (m *vpsManager) repairDisk(id string) error {
 	if err := m.closeDisk(id, d); err != nil {
 		return fmt.Errorf("closing its disk: %w", err)
 	}
-	// closeDisk leaves a disk on a loop device mounted.
-	if err := m.unmountDisk(d.mnt); err != nil {
+	// closeDisk leaves a disk on a loop device mounted. e2fsck waits until
+	// the kernel has let that go too (diskfree.go): it must never look at a
+	// filesystem that is still mounted somewhere.
+	if err := m.unmountImage(id, d); err != nil {
 		return fmt.Errorf("unmounting its disk: %w", err)
 	}
 	if m.mounted(d.mnt) {
@@ -103,6 +105,7 @@ func (m *vpsManager) repairDisk(id string) error {
 	if err := saveDiskState(d, st); err != nil {
 		return err
 	}
+	markChecked(id, d) // no second check when it opens (fscheck.go)
 	log.Printf("vps: %s: its filesystem is mended (%s): it starts again", id, lastLines(out, 1))
 	return nil
 }

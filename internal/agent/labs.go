@@ -213,6 +213,7 @@ type labManager struct {
 	sandboxEnvOK bool // and an init's CA and variables (canSandboxSecrets)
 	warming      bool // warm's goroutine is making templates
 	warmTried    map[string]time.Time
+	buildLogs    map[string]string // the end of each Dockerfile's last build here, by its image (sandboxdockerfile.go)
 	// internetOK says whether the machine's owner lets sandboxes reach the
 	// internet from it (meshly labs internet on; the agent's owner choices).
 	internetOK func() bool
@@ -248,6 +249,9 @@ type labSession struct {
 	paused     string
 	keepPaused bool
 	woke       string
+	// A template's build (LabSpec.TemplateOnly, sandboxdockerfile.go): the
+	// end of its Dockerfile's build output, for its report.
+	buildLog string
 }
 
 type labTemplate struct {
@@ -964,9 +968,12 @@ func (m *labManager) startLocked(ctx context.Context, s *labSession, fresh bool)
 	s.report.State, s.report.Error = proto.LabPreparing, ""
 	go func() {
 		var err error
-		if len(s.spec.Machines) == 1 {
+		switch {
+		case s.spec.TemplateOnly:
+			err = m.buildOnly(sctx, s) // decision 0065 (sandboxdockerfile.go)
+		case len(s.spec.Machines) == 1:
 			err = m.startOne(sctx, s, fresh)
-		} else {
+		default:
 			err = m.startMany(sctx, s, fresh)
 		}
 		m.mu.Lock()
@@ -977,9 +984,9 @@ func (m *labManager) startLocked(ctx context.Context, s *labSession, fresh bool)
 		case err != nil:
 			log.Printf("labs: %s: %v", s.spec.ID, err)
 			m.stopMachines(s)
-			s.report = proto.LabReport{ID: s.spec.ID, Generation: s.spec.Generation, State: proto.LabFailed, Error: err.Error()}
+			s.report = proto.LabReport{ID: s.spec.ID, Generation: s.spec.Generation, State: proto.LabFailed, Error: err.Error(), Log: s.buildLog}
 		default:
-			s.report = proto.LabReport{ID: s.spec.ID, Generation: s.spec.Generation, State: proto.LabReady, Woke: s.woke}
+			s.report = proto.LabReport{ID: s.spec.ID, Generation: s.spec.Generation, State: proto.LabReady, Woke: s.woke, Log: s.buildLog}
 			s.woke = ""
 			m.kickInternet(s) // its list may have changed while it started
 		}
@@ -1379,6 +1386,9 @@ func (m *labManager) bootScripts(ctx context.Context, machines []proto.LabMachin
 func (m *labManager) templateKey(kind string, machine proto.LabMachineSpec) string {
 	parts := map[string]any{"v": 2, "kind": kind, "tools": m.key, "arch": runtime.GOARCH, "image": machine.Image,
 		"packages": machine.Packages, "build": machine.Build, "vm": machine.VM}
+	if machine.Dockerfile != "" { // only then: every other template keeps its key (decision 0065)
+		parts["dockerfile"], parts["files"] = machine.Dockerfile, machine.Files
+	}
 	if machine.VM {
 		parts["init"] = "systemd" // its disk has the guest agent's service, and it boots systemd
 	}
@@ -1872,11 +1882,17 @@ func bakedImage(image, script string) string {
 const bakeTrap = `trap 's=$?; echo "the build stopped at: $BASH_COMMAND (exit $s)" >&2' ERR
 `
 
-// bake fills mnt with the image's files after its packages and build script.
-// The first bake of an image and script keeps its result (bakedImage); later
-// ones start from that, with no network. Whichever it starts from must be
-// built for this machine's CPU (imageForThisCPU).
+// bake fills mnt with the image's files after its packages and build script,
+// or, for a template from a Dockerfile (decision 0065), with the image that
+// Dockerfile builds (bakeDockerfile). The first bake of an image and script
+// keeps its result (bakedImage); later ones start from that, with no network.
+// Whichever it starts from must be built for this machine's CPU
+// (imageForThisCPU). Either way the image's ENV goes in the disk for the
+// guest agent's commands (writeImageEnv).
 func (m *labManager) bake(machine proto.LabMachineSpec, mnt, name string) error {
+	if machine.Dockerfile != "" {
+		return m.bakeDockerfile(machine, mnt, name) // decision 0065 (sandboxdockerfile.go)
+	}
 	machine.Image = qualified(machine.Image)
 	podman := func(args ...string) (string, error) {
 		out, err := exec.Command(m.podman, args...).CombinedOutput()
@@ -1884,8 +1900,10 @@ func (m *labManager) bake(machine proto.LabMachineSpec, mnt, name string) error 
 	}
 	podman("rm", "-f", name)
 	defer podman("rm", "-f", name)
+	image := machine.Image // what its variables come from (writeImageEnv)
 	if script := installScript(machine.Packages) + machine.Build; strings.TrimSpace(script) != "" {
 		baked := bakedImage(machine.Image, script)
+		image = baked
 		if _, err := podman("image", "exists", baked); err == nil {
 			if err := imageForThisCPU(podman, baked, machine.Image); err != nil {
 				return err
@@ -1912,6 +1930,14 @@ func (m *labManager) bake(machine proto.LabMachineSpec, mnt, name string) error 
 			return fmt.Errorf("%s", lastLines(out, 3))
 		}
 	}
+	if err := m.export(name, mnt); err != nil {
+		return err
+	}
+	return writeImageEnv(podman, image, mnt)
+}
+
+// export fills mnt with the files of the container name.
+func (m *labManager) export(name, mnt string) error {
 	export := exec.Command(m.podman, "export", name)
 	untar := exec.Command("tar", "-x", "-p", "--numeric-owner", "-f", "-", "-C", mnt)
 	pipe, err := export.StdoutPipe()

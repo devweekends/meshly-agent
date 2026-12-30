@@ -13,9 +13,10 @@ package agent
 //     a sandbox's first start here would, says ready with the end of the
 //     build's output (LabReport.Log) and starts nothing (buildOnly).
 //
-// The build's RUN lines have the machine's own network, as a template's
-// build script does today: only machines the platform's admin trusts with
-// sandboxes get them. Their own network for builds is still to come.
+// The build's RUN lines, and Podman's pulls of its images, have the internet
+// through the sandboxes' filter, on a network of their own (buildnet.go,
+// decision 0068): public websites by name on ports 80 and 443, never the
+// machine's own network.
 
 import (
 	"context"
@@ -26,7 +27,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"runtime"
@@ -74,10 +74,11 @@ func writeBuildContext(dir string, machine proto.LabMachineSpec) error {
 // bakeDockerfile fills mnt with the files of machine's Dockerfile's image,
 // built here once (dockerfileImage).
 func (m *labManager) bakeDockerfile(machine proto.LabMachineSpec, mnt, name string) error {
-	podman := func(args ...string) (string, error) {
-		out, err := exec.Command(m.podman, args...).CombinedOutput()
-		return strings.TrimSpace(string(out)), err
-	}
+	// Its RUN lines and the pulls of its images have the internet through
+	// the filter, on a network of their own (buildnet.go, decision 0068).
+	p := &bakePodman{m: m, name: name}
+	defer p.close()
+	podman := p.run
 	podman("rm", "-f", name)
 	defer podman("rm", "-f", name)
 	image := dockerfileImage(machine)
@@ -99,14 +100,17 @@ func (m *labManager) bakeDockerfile(machine proto.LabMachineSpec, mnt, name stri
 		ctx, cancel := context.WithTimeout(context.Background(), labBuildTimeout)
 		defer cancel()
 		start := time.Now()
-		out, err := exec.CommandContext(ctx, m.podman, "build", "--network", "host", "--platform", "linux/"+runtime.GOARCH,
-			"-t", image, "-f", filepath.Join(dir, "Dockerfile"), dir).CombinedOutput()
-		m.keepBuildLog(image, string(out))
+		out, err := p.runCtx(ctx, "build", "--platform", "linux/"+runtime.GOARCH,
+			"-t", image, "-f", filepath.Join(dir, "Dockerfile"), dir)
+		if names := p.net.turnedAway(); len(names) > 0 {
+			out += "\n\nThe build's filter turned away: " + strings.Join(names, ", ") + " (a build reaches only public websites, by name, on ports 80 and 443).\n"
+		}
+		m.keepBuildLog(image, out)
 		switch {
 		case ctx.Err() != nil:
 			return fmt.Errorf("the Dockerfile's build took longer than %d minutes", int(labBuildTimeout/time.Minute))
 		case err != nil:
-			return fmt.Errorf("the Dockerfile's build failed: %s", lastLines(string(out), 3))
+			return fmt.Errorf("the Dockerfile's build failed: %s", lastLines(out, 3))
 		}
 		log.Printf("labs: built a template's Dockerfile as %s (%s)", image, time.Since(start).Round(time.Second))
 	}

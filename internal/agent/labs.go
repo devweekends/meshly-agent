@@ -192,6 +192,9 @@ type labManager struct {
 	// the desktop app last measured it (a Mac's VM grows on the Mac's disk),
 	// or -1 when nothing measures it there.
 	hostFreeMB func() int
+	// openBuildNet makes a bake's network (buildnet.go, decision 0068);
+	// nil: startBuildNet. Tests give one without a namespace.
+	openBuildNet func(name string) (*buildNet, error)
 
 	mu        sync.Mutex
 	store     *vpsdisk.Store
@@ -1960,10 +1963,11 @@ func (m *labManager) bake(machine proto.LabMachineSpec, mnt, name string) error 
 		return m.bakeDockerfile(machine, mnt, name) // decision 0065 (sandboxdockerfile.go)
 	}
 	machine.Image = qualified(machine.Image)
-	podman := func(args ...string) (string, error) {
-		out, err := exec.Command(m.podman, args...).CombinedOutput()
-		return strings.TrimSpace(string(out)), err
-	}
+	// Its pulls and its script have the internet through the filter, on a
+	// network of their own (buildnet.go, decision 0068).
+	p := &bakePodman{m: m, name: name}
+	defer p.close()
+	podman := p.run
 	podman("rm", "-f", name)
 	defer podman("rm", "-f", name)
 	image := machine.Image // what its variables come from (writeImageEnv)
@@ -1979,10 +1983,10 @@ func (m *labManager) bake(machine proto.LabMachineSpec, mnt, name string) error 
 			}
 		} else {
 			if err := imageForThisCPU(podman, machine.Image, machine.Image); err != nil {
-				return err
+				return p.failed(err)
 			}
-			if out, err := podman("run", "--name", name, "--network", "host", "--entrypoint", "bash", machine.Image, "-c", bakeTrap+script); err != nil {
-				return fmt.Errorf("packages and build: %s", lastLines(out, 3))
+			if out, err := podman("run", "--name", name, "--entrypoint", "bash", machine.Image, "-c", bakeTrap+script); err != nil {
+				return p.failed(fmt.Errorf("packages and build: %s", lastLines(out, 3)))
 			}
 			if out, err := podman("commit", "-q", name, baked); err != nil {
 				log.Printf("labs: keeping the bake of %s: %s", machine.Image, lastLines(out, 2)) // the next bake downloads again
@@ -1990,7 +1994,7 @@ func (m *labManager) bake(machine proto.LabMachineSpec, mnt, name string) error 
 		}
 	} else {
 		if err := imageForThisCPU(podman, machine.Image, machine.Image); err != nil {
-			return err
+			return p.failed(err)
 		}
 		if out, err := podman("create", "--name", name, machine.Image); err != nil {
 			return fmt.Errorf("%s", lastLines(out, 3))

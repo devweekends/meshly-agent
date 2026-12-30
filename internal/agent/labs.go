@@ -234,6 +234,13 @@ type labSession struct {
 	inet     *sandboxNet
 	inetKey  string
 	inetBusy atomic.Bool // a setInternet is under way (kickInternet)
+	// A paused sandbox (sandboxpause.go): its folder in store/paused, where
+	// its disk is once it has paused; whether that folder stays when the
+	// session goes (the owner stopped sharing for a while); and how it last
+	// woke, for its ready report.
+	paused     string
+	keepPaused bool
+	woke       string
 }
 
 type labTemplate struct {
@@ -356,7 +363,8 @@ func (m *labManager) ensureOpen() {
 
 // open reads the tools for the templates' key and opens the disk store. It
 // also stops machines and networks a previous run of the agent left behind:
-// sessions don't survive a restart.
+// sessions don't survive a restart. Paused sandboxes do (sandboxpause.go):
+// their folders stay, unless they are older than any paused sandbox is kept.
 func (m *labManager) open() string {
 	h := sha256.New()
 	for _, f := range []string{m.fc, m.kernel, m.guest} {
@@ -388,11 +396,12 @@ func (m *labManager) open() string {
 	for _, d := range []string{run, sessions, jails, tools} {
 		os.RemoveAll(d)
 	}
-	for _, d := range []string{run, sessions, filepath.Join(st.Dir, "templates"), jails, tools} {
+	for _, d := range []string{run, sessions, filepath.Join(st.Dir, "templates"), jails, tools, m.pausedRoot()} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return err.Error()
 		}
 	}
+	m.removeOldPaused()
 	if m.jailer != "" {
 		vmm := filepath.Join(m.dir, "vmm")
 		if err := microvm.MakeVMMRoot(vmm, m.jailer, m.fc); err != nil {
@@ -803,7 +812,10 @@ func (m *labManager) reports() []proto.LabReport {
 }
 
 // reconcile makes this machine's sessions what the control plane lists.
-func (m *labManager) reconcile(ctx context.Context, want []proto.LabSpec) {
+// sharing says the owner shares the machine with labs now: when not (want
+// is then nil), paused sandboxes' folders stay for when they share again;
+// when they do, folders no listed sandbox claims go (sweepPaused).
+func (m *labManager) reconcile(ctx context.Context, want []proto.LabSpec, sharing bool) {
 	if m == nil {
 		return
 	}
@@ -829,8 +841,15 @@ func (m *labManager) reconcile(ctx context.Context, want []proto.LabSpec) {
 				s.report.State, s.report.Error = proto.LabFailed, "this machine can't run labs: "+why
 				continue
 			}
+			if spec.Sandbox {
+				m.findPaused(s) // a paused sandbox, after the agent's restart (sandboxpause.go)
+				if spec.Paused && s.paused == "" {
+					s.report.State, s.report.Error = proto.LabFailed, "its saved memory and disk are gone from this machine"
+					continue
+				}
+			}
 			if spec.Power == proto.VPSOn {
-				m.startLocked(ctx, s, true)
+				m.startLocked(ctx, s, len(s.disks) == 0)
 			} else {
 				s.report.State = proto.LabStopped
 			}
@@ -842,6 +861,8 @@ func (m *labManager) reconcile(ctx context.Context, want []proto.LabSpec) {
 		}
 		m.kickInternet(s)
 		switch {
+		case spec.Power != proto.VPSOn && s.report.State == proto.LabReady && spec.Sandbox && len(spec.Machines) == 1:
+			m.pauseLocked(s) // a sandbox switched off pauses (sandboxpause.go)
 		case spec.Power != proto.VPSOn && s.report.State == proto.LabReady:
 			m.stopLocked(s)
 		case spec.Power == proto.VPSOn && s.report.State == proto.LabStopped:
@@ -850,9 +871,13 @@ func (m *labManager) reconcile(ctx context.Context, want []proto.LabSpec) {
 	}
 	for id, s := range m.sessions {
 		if !wanted[id] {
+			s.keepPaused = !sharing
 			m.dropLocked(s)
 			delete(m.sessions, id)
 		}
+	}
+	if sharing && m.opened && m.problem() == "" {
+		m.sweepPaused()
 	}
 }
 
@@ -906,9 +931,16 @@ func (m *labManager) cleanup(s *labSession) {
 	m.stopMachines(s)
 	os.RemoveAll(s.dir)
 	for _, d := range s.disks {
+		if s.keepPaused && s.paused != "" && filepath.Dir(d) == s.paused {
+			continue
+		}
 		os.Remove(d)
 	}
 	s.disks = map[string]string{}
+	if s.paused != "" && !s.keepPaused {
+		os.RemoveAll(s.paused)
+	}
+	s.paused = ""
 }
 
 func (m *labManager) progress(s *labSession, step string, percent int, detail string) {
@@ -940,7 +972,8 @@ func (m *labManager) startLocked(ctx context.Context, s *labSession, fresh bool)
 			m.stopMachines(s)
 			s.report = proto.LabReport{ID: s.spec.ID, Generation: s.spec.Generation, State: proto.LabFailed, Error: err.Error()}
 		default:
-			s.report = proto.LabReport{ID: s.spec.ID, Generation: s.spec.Generation, State: proto.LabReady}
+			s.report = proto.LabReport{ID: s.spec.ID, Generation: s.spec.Generation, State: proto.LabReady, Woke: s.woke}
+			s.woke = ""
 			m.kickInternet(s) // its list may have changed while it started
 		}
 		m.mu.Unlock()
@@ -1048,21 +1081,16 @@ func (m *labManager) startOne(ctx context.Context, s *labSession, fresh bool) er
 		}
 		labelJail(&cfg, s, machine.Name)
 		cfg.MemMiB = machine.MemMB
-		if machine.NIC && cfg.Jail != nil {
-			// Its snapshot opens its network card's TAP by name: in a
-			// namespace of its own, with nothing else (sandboxnet.go).
-			ns := labNetNS(s.spec.ID)
-			m.mu.Lock()
-			s.netns = ns
-			m.mu.Unlock()
-			if err := makeSandboxNetNS(ns, uid); err != nil {
-				return err
-			}
-			cfg.TAP, cfg.MAC, cfg.Jail.NetNS = sandboxTAP, sandboxMAC, "/run/netns/"+ns
+		// Its snapshot opens its network card's TAP by name: in a namespace
+		// of its own, with nothing else (sandboxnet.go).
+		if err := m.sandboxNIC(s, machine, &cfg, uid); err != nil {
+			return err
 		}
 		if vm, err = microvm.Restore(ctx, cfg, inRoot(cfg, snap), inRoot(cfg, mem)); err != nil {
 			return err
 		}
+	} else if s.spec.Sandbox {
+		return m.resumeOne(ctx, s, machine, dir, uid) // a paused sandbox (sandboxpause.go)
 	} else {
 		m.progress(s, "boot", 50, "starting the machine again")
 		m.mu.Lock()
@@ -1539,7 +1567,7 @@ func (m *labManager) storeUsedMB() int {
 		}
 	}
 	used := 0
-	for _, d := range []string{"templates", "sessions"} {
+	for _, d := range []string{"templates", "sessions", "paused"} {
 		filepath.WalkDir(filepath.Join(m.store.Dir, d), func(path string, e os.DirEntry, err error) error {
 			if err == nil && e.Type().IsRegular() {
 				used += vpsdisk.UsedMB(path)
@@ -2179,7 +2207,7 @@ func (a *Agent) labsLoop(ctx context.Context) {
 			a.labs.ensureOpen() // the first time the owner shares: the disk store
 		}
 		if fresh { // only once the control plane has answered since this agent started
-			a.labs.reconcile(ctx, want)
+			a.labs.reconcile(ctx, want, !a.paused.Load() && a.labsShare.Load())
 			if !a.paused.Load() && a.labsShare.Load() {
 				a.labs.warm(ctx, warm) // agent sandboxes' templates, made ahead (sandboxes.go)
 			}

@@ -26,7 +26,6 @@ package agent
 
 import (
 	"context"
-	"crypto/rand"
 	"fmt"
 	"log"
 	"os"
@@ -187,26 +186,37 @@ func guestSetNet(vm *microvm.Machine) error {
 	return labguest.SetNet(conn, sandboxGuestNet)
 }
 
-// sandboxStart readies a sandbox just restored from its template's snapshot:
-// with the internet, its filter first (so names answer once it is ready),
-// then its guest agent's init (sandboxInit).
+// sandboxStart readies a sandbox just restored from its template's snapshot
+// (or, resumed, booted from its disk: sandboxpause.go): with the internet,
+// its filter first (so names answer once it is ready), then its guest
+// agent's init (sandboxInit).
 func (m *labManager) sandboxStart(ctx context.Context, s *labSession, machine proto.LabMachineSpec, vm *microvm.Machine) error {
+	netCfg, err := m.sandboxFilter(s)
+	if err != nil {
+		return err
+	}
+	return sandboxInit(ctx, machine, vm, netCfg)
+}
+
+// sandboxFilter starts a starting sandbox's filter, when it may reach the
+// internet, and returns its network card's settings for its guest agent;
+// nil: no internet.
+func (m *labManager) sandboxFilter(s *labSession) (*labguest.NetConfig, error) {
 	m.mu.Lock()
 	want, ns, id := m.internetFor(s.spec), s.netns, s.spec.ID
 	m.mu.Unlock()
-	var netCfg *labguest.NetConfig
-	if want != nil && ns != "" {
-		n, err := startSandboxNet(id, ns, want, m.notify)
-		if err != nil {
-			return fmt.Errorf("the sandbox's internet: %w", err)
-		}
-		m.mu.Lock()
-		s.inet, s.inetKey = n, internetKey(want)
-		m.mu.Unlock()
-		cfg := sandboxGuestNet
-		netCfg = &cfg
+	if want == nil || ns == "" {
+		return nil, nil
 	}
-	return sandboxInit(ctx, machine, vm, netCfg)
+	n, err := startSandboxNet(id, ns, want, m.notify)
+	if err != nil {
+		return nil, fmt.Errorf("the sandbox's internet: %w", err)
+	}
+	m.mu.Lock()
+	s.inet, s.inetKey = n, internetKey(want)
+	m.mu.Unlock()
+	cfg := sandboxGuestNet
+	return &cfg, nil
 }
 
 // sandboxTmpMB is the size /tmp gets in a sandbox: half its memory, at least 64 MB.
@@ -215,22 +225,7 @@ func sandboxTmpMB(memMB int) int { return max(64, memMB/2) }
 // sandboxInit readies a sandbox just restored from its template's snapshot;
 // netCfg, when given, is its network card's settings.
 func sandboxInit(ctx context.Context, machine proto.LabMachineSpec, vm *microvm.Machine, netCfg *labguest.NetConfig) error {
-	seed := make([]byte, 64)
-	if _, err := rand.Read(seed); err != nil {
-		return err
-	}
-	dial, cancel := context.WithTimeout(ctx, 5*time.Second)
-	conn, err := vm.DialVsock(dial, labguest.Port)
-	cancel()
-	if err != nil {
-		return fmt.Errorf("the sandbox's guest agent: %w", err)
-	}
-	defer conn.Close()
-	if err := labguest.Init(conn, labguest.Request{UnixMS: time.Now().UnixMilli(), Hostname: sandboxHostname, Seed: seed,
-		TmpMB: sandboxTmpMB(machine.MemMB), Net: netCfg}); err != nil {
-		return fmt.Errorf("readying the sandbox: %w", err)
-	}
-	return nil
+	return guestInit(ctx, vm, labguest.Request{Hostname: sandboxHostname, TmpMB: sandboxTmpMB(machine.MemMB), Net: netCfg})
 }
 
 // warm makes the sandboxes' built-in templates ahead of time, one at a time,

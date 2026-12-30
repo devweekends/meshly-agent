@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"log"
 	"os"
 	"os/signal"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/devweekends/meshly-agent/internal/agent"
 	"github.com/devweekends/meshly-agent/internal/nbd"
+	"github.com/devweekends/meshly-agent/internal/version"
 )
 
 func main() {
@@ -49,7 +51,12 @@ func main() {
 	flag.BoolVar(&c.VPSWriteLog, "vps-write-log", true, "serve VPS disks through NBD and send every write to the hub within seconds, where this machine can (false: photos every minute only)")
 	release := flag.Int("release-nbd", -1, "let /dev/nbdN go and exit: a VPS disk no agent will serve again (whatever is mounted on it gets I/O errors)")
 	fence := flag.Bool("vps-fence", false, "run as the agent's VPS fence keeper (the agent starts it): pause this machine's VPSs once the agent in -state-dir hasn't heard from the control plane for a minute")
+	showVersion := flag.Bool("version", false, "print this agent's version and exit")
 	flag.Parse()
+	if *showVersion {
+		fmt.Println(version.String())
+		return
+	}
 	c.LabsVM.Packages = splitList(*labsVMPackages)
 	c.LabsUnjailed = !*labsJail
 	c.LabsVM.Images = splitList(*labsVMImages)
@@ -70,6 +77,7 @@ func main() {
 		}
 		return
 	}
+	log.Printf("meshly agent %s", version.String())
 	if err := agent.New(c).Run(ctx); err != nil {
 		log.Fatal(err)
 	}

@@ -42,7 +42,7 @@ func TestLocalLabsChoice(t *testing.T) {
 		json.Unmarshal(raw, &e)
 		return res.StatusCode, st, e.Error
 	}
-	if c, _, msg := post(`{"share": true}`); c != http.StatusConflict || !strings.Contains(msg, "lab tools") {
+	if c, _, msg := post(`{"share": true}`); c != http.StatusConflict || !strings.Contains(msg, "lab tools") && !strings.Contains(msg, "/dev/kvm") {
 		t.Fatalf("sharing without the lab tools: %d %q", c, msg)
 	}
 	if c, _, _ := post(`{}`); c != http.StatusBadRequest {
@@ -92,7 +92,7 @@ func TestLocalLabsWhyOnAMac(t *testing.T) {
 		return // the agent on a Mac itself always says mac
 	}
 	t.Setenv("MESHLY_HOST_OS", "")
-	if _, why := a.labsPossible(); !strings.HasSuffix(why, "aren't installed: set this machine up again (the Meshly app, or meshly join)") {
+	if _, why := a.labsPossible(); !strings.HasSuffix(why, "aren't installed: the newest Meshly app installs them the next time it starts sharing (on a server, meshly join)") && why != kvmProblem() {
 		t.Fatalf("another machine without the lab tools: %q", why)
 	}
 }

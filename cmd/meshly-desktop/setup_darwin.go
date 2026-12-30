@@ -195,7 +195,6 @@ func ensureLima() error {
 // containerd, no SSH keys of the owner's; only the agent's local API comes out.
 // With nest, nested virtualization, for Edorax's labs.
 func vmTemplate(nest bool) string {
-	mem, _ := unix.SysctlUint64("hw.memsize")
 	nested := ""
 	if nest {
 		nested = "# Edorax's labs run in microVMs in here: they need /dev/kvm.\nnestedVirtualization: true\n"
@@ -240,7 +239,13 @@ portForwards:
   guestIPMustBeZero: false
   proto: any
   ignore: true
-`, runtime.NumCPU(), max(2048, int(mem>>20)/2), nested, agentPort, agentPort)
+`, runtime.NumCPU(), vmMemMB(), nested, agentPort, agentPort)
+}
+
+// vmMemMB is the VM's memory: half the Mac's, at least 2 GB.
+func vmMemMB() int {
+	mem, _ := unix.SysctlUint64("hw.memsize")
+	return max(2048, int(mem>>20)/2)
 }
 
 // scriptsTar is the agent's scripts as a tar stream, for the VM.
@@ -435,11 +440,9 @@ func labsNotes() []string {
 	return out
 }
 
-// installInVM makes the VM ready and runs the agent's installer in it.
-func installInVM(c Config, key string) error {
-	if err := startVM(true); err != nil {
-		return err
-	}
+// installInVM runs the agent's installer in the running VM, with what the
+// owner chose to share.
+func installInVM(c Config, key string, choice shareChoice) error {
 	scripts, err := scriptsTar()
 	if err != nil {
 		return err
@@ -449,9 +452,80 @@ func installInVM(c Config, key string) error {
 	if err := runLima(cp); err != nil {
 		return fmt.Errorf("could not copy the installer into the VM: %w", err)
 	}
-	return runLima(inVM("sudo", "env", "NAME="+macName(), "HOST_OS=mac",
-		"bash", vmSetupDir+"/install-agent.sh", vmURL(c.Coordinator), vmURL(c.PikoUpstream), key))
+	args := []string{"sudo", "env", "NAME=" + macName(), "HOST_OS=mac"}
+	if choice.CPUMilli > 0 && choice.MemMB > 0 {
+		args = append(args, fmt.Sprintf("CPU=%d", choice.CPUMilli), fmt.Sprintf("MEM=%d", choice.MemMB))
+	}
+	args = append(args, "bash", vmSetupDir+"/install-agent.sh", vmURL(c.Coordinator), vmURL(c.PikoUpstream), key)
+	return runLima(inVM(args...))
 }
+
+// refreshInVM copies this Meshly's scripts into the VM and runs
+// refresh-agent.sh there, which brings the installed agent up to date.
+func refreshInVM(c Config) (string, error) {
+	scripts, err := scriptsTar()
+	if err != nil {
+		return "", err
+	}
+	cp := inVM("sudo", "sh", "-c", "rm -rf "+vmSetupDir+" && mkdir -p "+vmSetupDir+" && tar -xf - -C "+vmSetupDir)
+	cp.Stdin = bytes.NewReader(scripts)
+	if err := runLima(cp); err != nil {
+		return "", fmt.Errorf("could not copy the scripts into the VM: %w", err)
+	}
+	out, err := inVM("sudo", "bash", vmSetupDir+"/refresh-agent.sh", vmURL(c.Coordinator)).CombinedOutput()
+	logSetup(withoutMarkers(string(out)))
+	return string(out), err
+}
+
+// startSharing starts the VM and the agent in it, with its steps in the
+// setup log. The caller holds the setup (startSetup).
+func startSharing(auto bool) error {
+	first := "Starting sharing…\n"
+	if auto {
+		first = "Meshly's Linux VM or the agent had stopped, so Meshly is starting sharing again…\n"
+	}
+	os.MkdirAll(filepath.Dir(setupLogPath()), 0o755)
+	beginPlan("start-mac", first)
+	logMarker("step", "vm", "start")
+	if err := startVM(false); err != nil {
+		logSetup(err.Error() + "\n")
+		logMarker("step", "vm", "fail "+err.Error())
+		return err
+	}
+	logMarker("step", "vm", "done")
+	// With this Meshly's addresses: a newer Meshly may have new ones since the VM stopped.
+	c := currentConfig()
+	// The agent from Meshly's server when it is newer than the one installed,
+	// and the scripts this Meshly carries (refresh-agent.sh): opening a newer
+	// Meshly updates the agent, keeping the Mac's identity and the owner's choice.
+	logMarker("step", "update", "start")
+	switch out, err := refreshInVM(c); {
+	case err != nil:
+		logSetup("Could not update the agent (" + err.Error() + "): starting the one installed.\n")
+		logMarker("step", "update", "skip")
+	case strings.Contains(out, "::refresh updated"):
+		logMarker("step", "update", "done")
+	default:
+		logMarker("step", "update", "skip")
+	}
+	logMarker("step", "start", "start")
+	if err := runLima(inVM("sudo", "bash", "/opt/meshly/update-agent.sh", vmURL(c.Coordinator), vmURL(c.PikoUpstream))); err != nil {
+		logMarker("step", "start", "fail the agent did not start")
+		return err
+	}
+	logMarker("step", "start", "done")
+	return nil
+}
+
+// autoStartReady and autoStart are autoStartLoop's (setup_shared.go): this
+// Mac shares, and the agent is to be started again.
+func autoStartReady() bool { return fileExists(installedMark()) && vmStatus() != "" }
+
+func autoStart() error { return startSharing(true) }
+
+// macMachine is what the VM has, which is what the agent can share: all the
+// Mac's cores and the VM's memory (vmTemplate).
+func macMachine() *machineView { return newMachineView(runtime.NumCPU()*1000, vmMemMB()) }
 
 func setupRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/setup/status", func(w http.ResponseWriter, r *http.Request) {
@@ -459,53 +533,86 @@ func setupRoutes(mux *http.ServeMux) {
 		setup.mu.Lock()
 		busy := setup.busy
 		setup.mu.Unlock()
+		log := tail(setupLogPath(), 16000)
+		p := parseProgress(log, nowMS())
+		if p != nil && !p.Done && !p.Failed && !busy {
+			checkLive(p)
+			log = tail(setupLogPath(), 16000)
+			p = parseProgress(log, nowMS())
+		}
 		writeJSON(w, 200, map[string]any{
 			"supported": true, "platform": "darwin", "lima": limactl() != "" && !limaTooOld(), "lima_size_mb": limaSizeMB, "vm": vm.status,
 			// preparing: getting Lima and the VM ready, before the account (prepareAhead)
 			"preparing": preparing.Load(), "nest": canNest(), "nested": vm.nested, "labs_notes": labsNotes(),
 			"installed": vm.status != "" && fileExists(installedMark()), "running": agentRunning(), "busy": busy,
-			"bundle": true, // the scripts are in the app; the agent comes from the server
-			"log":    tail(setupLogPath(), 4000),
+			"bundle":  true, // the scripts are in the app; the agent comes from the server
+			"machine": macMachine(), "progress": p, "log": tailString(withoutMarkers(log), 4000),
 		})
 	})
 	mux.HandleFunc("POST /api/setup/install", func(w http.ResponseWriter, r *http.Request) {
+		choice := readChoice(w, r)
 		c := currentConfig()
 		if c.PikoUpstream == "" {
-			writeJSON(w, 400, map[string]string{"error": "enter the tunnel address in Settings first"})
+			writeJSON(w, 400, map[string]string{"error": "this Meshly has no tunnel address built in: download it again from meshlycloud.com"})
 			return
 		}
 		if !startSetup() {
 			writeJSON(w, 409, map[string]string{"error": "setup is already running"})
 			return
 		}
+		os.MkdirAll(filepath.Dir(setupLogPath()), 0o755)
+		if preparing.Load() { // the log tells how getting Lima and the VM goes: keep it
+			logSetup("\nSetting up this Mac: the agent's install follows once the VM is ready…\n")
+			logMarker("plan", "install-mac", "")
+		} else {
+			beginPlan("install-mac", "Setting up this Mac…\n")
+		}
 		// A one-time key from the server makes this Mac the signed-in provider's.
+		logMarker("step", "key", "start")
 		key, err := providerKey()
 		if err != nil {
+			logMarker("step", "key", "fail "+err.Error())
 			endSetup()
 			writeJSON(w, 400, map[string]string{"error": err.Error()})
 			return
 		}
-		os.MkdirAll(filepath.Dir(setupLogPath()), 0o755)
-		if preparing.Load() { // the log tells how getting Lima and the VM goes: keep it
-			logSetup("\nSetting up this Mac: the agent's install follows once the VM is ready…\n")
-		} else {
-			os.WriteFile(setupLogPath(), []byte("Setting up this Mac…\n"), 0o644)
-		}
+		logMarker("step", "key", "done")
 		os.Remove(installedMark())
 		go func() {
 			defer endSetup()
+			fail := func(step string, err error) {
+				logSetup("\nSetup failed: " + err.Error() + "\n")
+				if step != "" {
+					logMarker("step", step, "fail "+err.Error())
+				}
+			}
 			// Lima and the VM: done already when the app got them ahead, or
 			// waits for that to finish.
+			logMarker("step", "lima", "start")
 			if err := prepareVM(); err != nil {
-				logSetup("\nSetup failed: " + err.Error() + "\n")
+				fail("lima", err)
 				return
 			}
-			if err := installInVM(c, key); err != nil {
-				logSetup("\nSetup failed: " + err.Error() + "\n")
+			logMarker("step", "lima", "done")
+			logMarker("step", "vm", "start")
+			if err := startVM(true); err != nil {
+				fail("vm", err)
+				return
+			}
+			logMarker("step", "vm", "done")
+			// The installer marks its own steps, and the one it fails in.
+			if err := installInVM(c, key, choice); err != nil {
+				fail("", err)
 				return
 			}
 			os.WriteFile(installedMark(), nil, 0o644)
-			logSetup("\nDone. This Mac is sharing.\n")
+			for i := 0; i < 5; i++ {
+				if setLimits(choice.CPUMilli, choice.MemMB) == nil {
+					break
+				}
+				time.Sleep(2 * time.Second)
+			}
+			logSetup("\nThe agent is running. Meshly's server is checking this Mac…\n")
 		}()
 		writeJSON(w, 200, map[string]string{"started": "install"})
 	})
@@ -518,23 +625,16 @@ func setupRoutes(mux *http.ServeMux) {
 			writeJSON(w, 409, map[string]string{"error": "setup is already running"})
 			return
 		}
-		defer endSetup()
-		if err := startVM(false); err != nil {
-			writeJSON(w, 500, map[string]string{"error": err.Error() + "; see the setup log"})
-			return
-		}
-		// With the addresses in Settings now: they may have changed while the VM was stopped.
-		c := currentConfig()
-		if err := runLima(inVM("sudo", "bash", "/opt/meshly/update-agent.sh", vmURL(c.Coordinator), vmURL(c.PikoUpstream))); err != nil {
-			writeJSON(w, 500, map[string]string{"error": "the agent did not start; see the setup log"})
-			return
-		}
+		go func() {
+			defer endSetup()
+			startSharing(false)
+		}()
 		writeJSON(w, 200, map[string]string{"started": "agent"})
 	})
 }
 
 // afterAddressChange points the installed agent at the new coordinator and Piko
-// addresses and restarts it. A stopped VM gets them when sharing starts again.
+// addresses and restarts it (followMovedServer). A stopped VM gets them when sharing starts again.
 func afterAddressChange(c Config) string {
 	if vmStatus() != "Running" || !fileExists(installedMark()) {
 		return ""

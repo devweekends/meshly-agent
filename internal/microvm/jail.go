@@ -33,6 +33,10 @@ type Jail struct {
 	GID     int      // its group: it reads files given to the group (the kernel, a snapshot)
 	NetNS   string   // a network namespace to join (a path, /run/netns/NAME), or "": none
 	Labels  []string // key=value labels on the container, to find it again
+	// Snapshots: the machine saves a snapshot of its memory, as a lab's
+	// template does once it's made, so its container gets room for that file
+	// in the page cache too (SnapshotMemoryLimitMiB).
+	Snapshots bool
 }
 
 // A jailed machine's folder (Config.Dir) is named by its jail's id, which also
@@ -66,9 +70,22 @@ func (c Config) Root() string {
 // to boot instead of 12 s: its own page cache was evicted over and over.
 func MemoryLimitMiB(memMiB int) int { return 2*memMiB + 256 }
 
+// SnapshotMemoryLimitMiB is the limit for a machine that saves a snapshot:
+// writing its memory file puts as much again in the page cache, dirty until
+// it reaches the disk, on top of the guest's own memory. With
+// MemoryLimitMiB, a 1536 MiB template was killed for its container's
+// memory on 2026-12-28 while it saved its snapshot (limit 3328 MiB), on a
+// laptop with 25 GB free. Only templates save snapshots, one at a time per
+// lab, and their containers end once it's saved.
+func SnapshotMemoryLimitMiB(memMiB int) int { return 3*memMiB + 512 }
+
 // runArgs is podman's command line for a jailed machine: dir is its folder,
 // named by its jail's id. tap gives it /dev/net/tun.
 func (j *Jail) runArgs(dir string, memMiB int, tap bool) ([]string, error) {
+	limit := MemoryLimitMiB(memMiB)
+	if j.Snapshots {
+		limit = SnapshotMemoryLimitMiB(memMiB)
+	}
 	id := filepath.Base(dir)
 	switch {
 	case !ValidJailID(id):
@@ -88,7 +105,7 @@ func (j *Jail) runArgs(dir string, memMiB int, tap bool) ([]string, error) {
 		"--rootfs", "--read-only", "--network", network, "--device", "/dev/kvm",
 		"--cap-drop", "all", "--cap-add", "SYS_ADMIN,MKNOD,SYS_CHROOT,SETUID,SETGID,CHOWN,DAC_OVERRIDE,FOWNER",
 		"--security-opt", "no-new-privileges", "--security-opt", "apparmor=unconfined", "--security-opt", "label=disable",
-		"--pids-limit", "64", "--memory", strconv.Itoa(MemoryLimitMiB(memMiB)) + "m", "--cpu-shares", "2",
+		"--pids-limit", "64", "--memory", strconv.Itoa(limit) + "m", "--cpu-shares", "2",
 		"--oom-score-adj", "1000", "--stop-signal", "KILL",
 		"--log-driver", "k8s-file", "--log-opt", "path=" + filepath.Join(dir, ConsoleLog), "--log-opt", "max-size=1mb",
 		"--conmon-pidfile", filepath.Join(dir, conmonPID),

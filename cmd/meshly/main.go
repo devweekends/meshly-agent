@@ -41,6 +41,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/devweekends/meshly-agent/internal/version"
 )
 
 const (
@@ -172,12 +174,14 @@ func main() {
 	}
 	cmd, args := os.Args[1], os.Args[2:]
 	switch cmd {
-	case "join", "status", "limits", "pause", "resume", "labs", "leave", "logs":
+	case "join", "status", "limits", "pause", "resume", "labs", "leave", "logs", "update":
 		if runtime.GOOS != "linux" {
 			die("meshly %s is for Linux servers, which join the pool. On this computer, meshly logs you in to your VPSs: meshly login, then meshly ssh NAME", cmd)
 		}
 	}
 	switch cmd {
+	case "version", "--version", "-v":
+		fmt.Println("meshly", version.String())
 	case "login":
 		login(args)
 	case "join":
@@ -193,6 +197,8 @@ func main() {
 		fmt.Println("done:", cmd)
 	case "labs":
 		labsCmd(args)
+	case "update":
+		update(args) // update.go
 	case "leave":
 		leave()
 	case "logs":
@@ -217,14 +223,18 @@ from any computer (Linux, macOS, Windows: login and ssh).
                 without --key, allow this computer in the browser
   meshly join   --builder --key KEY [--server URL] [--name NAME]
   meshly status | limits --cpu M --mem MB | pause | resume | leave | logs
+  meshly update [--labs]                                the newest agent and CLI from the platform (--labs: the lab tools too)
   meshly labs on | off                                  run Edorax learners' labs here (and no apps), or stop
+  meshly labs disk GB                                   the most disk prepared labs may take here
   meshly labs internet on | off                         let agent sandboxes here reach the websites they list, or not
   meshly ssh NAME [COMMAND] | ssh config NAME          your VPSs (after meshly login)
+  meshly version                                        which release this is
 `
 
 // labsCmd: meshly labs on|off. With on, this server runs lab sessions for
 // Edorax's learners, each in its own small VMs with no internet, and no apps;
 // its owner earns credits for them as for apps. Off ends the sessions here.
+// meshly labs disk GB sets how much disk the prepared labs may take.
 // meshly labs internet on|off: whether agent sandboxes here may reach the
 // websites they list, through the agent's filter (decision 0049).
 func labsCmd(args []string) {
@@ -232,8 +242,12 @@ func labsCmd(args []string) {
 		labsInternet(args[1] == "on")
 		return
 	}
+	if len(args) > 0 && args[0] == "disk" {
+		labsDiskCmd(args[1:])
+		return
+	}
 	if len(args) != 1 || (args[0] != "on" && args[0] != "off") {
-		die("usage: meshly labs on | off | internet on | internet off")
+		die("usage: meshly labs on | off | disk GB | internet on | internet off")
 	}
 	st, err := local("POST", "/local/labs", map[string]bool{"share": args[0] == "on"})
 	if err != nil {
@@ -447,6 +461,9 @@ func join(args []string) {
 	if *builder {
 		if *key == "" {
 			die("a builder joins with its key from Admin > Builders")
+		}
+		if runtime.GOARCH != "amd64" { // what it builds must run on x86 machines: it would get no work
+			die("a builder must be an x86-64 server (this one is %s); an ARM server can share apps: run meshly join without --builder", runtime.GOARCH)
 		}
 		railpack = builderTools()
 		*cpu, *mem = most() // a builder shares nothing: builds use what the machine has
@@ -757,6 +774,11 @@ func status() {
 	}
 	fmt.Printf("machine   %v (%v)\npaused    %v\nlast sync %s\nsharing   %v mCPU, %v MB (at most %v mCPU, %v MB)\n",
 		st["machine_id"], st["name"], st["paused"], sync, st["offer_cpu_milli"], st["offer_mem_mb"], st["max_cpu_milli"], st["max_mem_mb"])
+	agentVersion, _ := st["version"].(string)
+	if agentVersion == "" {
+		agentVersion = "older than v0.1.0" // agents before versions say none
+	}
+	fmt.Printf("version   agent %s, meshly %s\n", agentVersion, version.String())
 	if e, _ := st["runtime_error"].(string); e != "" {
 		fmt.Println("runtime  ", e)
 	}
@@ -767,6 +789,9 @@ func status() {
 		fmt.Printf("labs      on, but this server can't run them: %v\n", labs["problem"])
 	case labs["share"] == true:
 		fmt.Printf("labs      on: %v running, %v MB (meshly labs off to stop)\n", labs["running"], labs["mem_mb"])
+		if line := labsDiskLine(labs); line != "" {
+			fmt.Println("labs disk", line)
+		}
 	case labs["possible"] == true:
 		fmt.Println("labs      off (meshly labs on: run Edorax learners' labs here instead of apps)")
 	default:
@@ -780,6 +805,8 @@ func status() {
 			fmt.Println("internet  on: agent sandboxes may reach the websites they list, from this server (meshly labs internet off to stop)")
 		case problem == "":
 			fmt.Println("internet  off for sandboxes (meshly labs internet on: let them reach websites, through a filter)")
+		default: // off, and it couldn't be on here: say why, rather than nothing
+			fmt.Printf("internet  off for sandboxes, and this server can't give it yet: %s\n", problem)
 		}
 	}
 	insts, _ := st["instances"].([]any)

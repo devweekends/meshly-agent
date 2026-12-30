@@ -3,20 +3,30 @@
 # on a Mac (run as root). The Meshly app runs this for you from "This laptop" ->
 # "Share this laptop", with a one-time key from Meshly's server. Running it
 # again joins afresh (after the laptop was removed, or the server was reset).
-# Usage: [NAME=...] [HOST_OS=mac] install-agent.sh COORDINATOR_URL PIKO_UPSTREAM_URL ENROLLMENT_KEY
+# Usage: [NAME=...] [HOST_OS=mac] [CPU=... MEM=...] install-agent.sh COORDINATOR_URL PIKO_UPSTREAM_URL ENROLLMENT_KEY
 #   NAME     the machine's name in the dashboard (default: this Linux's hostname)
 #   HOST_OS  mac when this Linux is the Mac's VM: the dashboard shows it
-set -euo pipefail
+#   CPU, MEM what to share, in millicores and MB, as the owner chose in the app
+#            (default: the agent's, 2 cores and 2 GB)
+set -Eeuo pipefail
 CP=$1
 PIKO=$2
 KEY=$3
 HERE=$(cd "$(dirname "$0")" && pwd)
+
+# The app shows the steps as they go (decision 0059): a line "::step ID STATE
+# UNIX_MS" starts and ends each, and the step running when this fails is marked
+# failed. The app hides these lines from the log it shows.
+STEP=""
+step() { [ "$2" != start ] || STEP=$1; echo "::step $1 $2 $(date +%s%3N)"; }
+trap '[ -z "$STEP" ] || step "$STEP" fail' ERR
 case $(uname -m) in x86_64) ARCH=amd64 ;; aarch64) ARCH=arm64 ;; *) ARCH=$(uname -m) ;; esac
 
 # Meshly.zip brings the agent along. The Mac's app carries only these scripts:
 # the agent, and the lab tools when the server has them for this CPU, come from
 # Meshly's server.
 if [ ! -f "$HERE/meshly-agent" ]; then
+  step download start
   echo "Downloading the agent ($ARCH) from $CP..."
   curl -fsSL --retry 3 -o "$HERE/meshly-agent" "$CP/download/agent-linux-$ARCH" ||
     { rm -f "$HERE/meshly-agent"; echo "Could not download the agent for $ARCH from $CP."; exit 1; }
@@ -24,8 +34,10 @@ if [ ! -f "$HERE/meshly-agent" ]; then
     rm -f "$HERE/labs-linux-$ARCH.tar.gz"
     echo "    Note: Meshly's server has no lab tools for $ARCH yet: this machine can't run Edorax's labs (sharing apps is fine)."
   }
+  step download done
 fi
 
+step podman start
 echo "[1/4] Installing Podman, the container runtime (first time only, takes a minute)..."
 if ! command -v podman >/dev/null; then
   export DEBIAN_FRONTEND=noninteractive
@@ -69,7 +81,9 @@ mkdir -p /etc/containers
 if [ ! -f /etc/containers/containers.conf ]; then
   printf '[engine]\ncgroup_manager = "cgroupfs"\nevents_logger = "file"\n' > /etc/containers/containers.conf
 fi
+step podman done
 
+step agent start
 echo "[3/4] Installing the Meshly agent..."
 STATE=/var/lib/meshly-agent
 bash "$HERE/stop-agent.sh" # and wait until it has gone, or it would still look running below
@@ -80,36 +94,14 @@ rm -f "$STATE/identity.json" "$STATE/state.json"
 mkdir -p /opt/meshly "$STATE"
 install -m 0755 "$HERE/meshly-agent" /opt/meshly/agent
 rm -f /opt/meshly/piko # tunnels now open inside the agent (Piko's Go library)
-# The lab tools (Firecracker and its jailer, the lab kernel, the guest agent),
-# when this package has them: with them the owner may share the laptop with
-# Edorax's labs from the app. The agent finds them in its state folder. Only
-# the bundle's six files are taken, and only if they match its SHA256SUMS.
-LABS="$HERE/labs-linux-$ARCH.tar.gz"
-if [ -f "$LABS" ]; then
-  T=$(mktemp -d "$STATE/labs-tools.new.XXXXXX")
-  if tar -xzmf "$LABS" -C "$T" --no-same-owner firecracker jailer vmlinux labguest SHA256SUMS VERSIONS 2>/dev/null &&
-    [ "$(ls -A "$T" | wc -l)" = 6 ] && (cd "$T" && sha256sum --quiet -c SHA256SUMS); then
-    chmod 0755 "$T" "$T/firecracker" "$T/jailer" "$T/labguest"
-    chmod 0644 "$T/vmlinux" "$T/SHA256SUMS" "$T/VERSIONS"
-    rm -rf "$STATE/labs-tools.old"
-    [ ! -d "$STATE/labs-tools" ] || mv "$STATE/labs-tools" "$STATE/labs-tools.old"
-    mv "$T" "$STATE/labs-tools"
-    rm -rf "$STATE/labs-tools.old"
-    if [ ! -e /dev/kvm ]; then
-      if [ "${HOST_OS:-}" = mac ]; then
-        echo "    Note: this Mac's VM has no /dev/kvm, so it can't run Edorax's labs (sharing apps is fine; labs need an Apple M3 chip or later, macOS 15 or later and Lima 1.0 or later)."
-      else
-        echo "    Note: this laptop's Linux has no /dev/kvm, so it can't run Edorax's labs (sharing apps is fine)."
-      fi
-    fi
-  else
-    rm -rf "$T"
-    echo "warning: the lab tools in this package don't check out: this laptop can't run Edorax's labs"
-  fi
-fi
+# The lab tools, when this package has them: with them the owner may share
+# the laptop with Edorax's labs from the app (install-labs.sh).
+STATE=$STATE ARCH=$ARCH bash "$HERE/install-labs.sh"
 install -m 0755 "$HERE/start-agent.sh" /opt/meshly/start-agent.sh
 install -m 0755 "$HERE/stop-agent.sh" /opt/meshly/stop-agent.sh
 install -m 0755 "$HERE/update-agent.sh" /opt/meshly/update-agent.sh
+install -m 0755 "$HERE/install-labs.sh" /opt/meshly/install-labs.sh
+install -m 0755 "$HERE/refresh-agent.sh" /opt/meshly/refresh-agent.sh
 umask 077
 cat > /opt/meshly/agent.env <<EOF
 CP=$CP
@@ -118,6 +110,13 @@ KEY=$KEY
 EOF
 [ -z "${NAME:-}" ] || printf 'NAME=%q\n' "$NAME" >> /opt/meshly/agent.env
 [ -z "${HOST_OS:-}" ] || printf 'HOST_OS=%q\n' "$HOST_OS" >> /opt/meshly/agent.env
+# What the owner chose to share: start-agent.sh passes it to the agent. The app
+# also gives it to the running agent, which keeps it (owner.json) over these.
+case ${CPU:-} in '' | *[!0-9]*) ;; *) echo "CPU=$CPU" >> /opt/meshly/agent.env ;; esac
+case ${MEM:-} in '' | *[!0-9]*) ;; *) echo "MEM=$MEM" >> /opt/meshly/agent.env ;; esac
+step agent done
 
+step start start
 echo "[4/4] Starting the agent..."
 bash /opt/meshly/start-agent.sh
+step start done

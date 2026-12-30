@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/devweekends/meshly-agent/internal/version"
 	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
@@ -49,6 +50,7 @@ func (a *Agent) syncOnce(ctx context.Context, leaving bool) (proto.SyncResponse,
 	host.Sandboxes = host.Labs && a.labs.canSandbox()                                           // decision 0046 (sandboxes.go)
 	host.SandboxInternet = host.Sandboxes && a.labs.canSandboxNet() && a.sandboxInternet.Load() // decision 0049 (sandboxnet.go)
 	host.LabsShare = a.labsShare.Load()
+	host.AgentVersion = version.String() // decision 0057: the dashboard asks owners of old agents to update
 	a.mu.Lock()
 	have := a.desired.Version
 	a.lastSent, a.lastSentHost = key, host

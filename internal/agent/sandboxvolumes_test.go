@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -180,5 +181,32 @@ func TestVolumesUsedMB(t *testing.T) {
 	}
 	if used := m.storeUsedMB(); used != 0 {
 		t.Fatalf("the templates' store counted a volume: %d MB", used)
+	}
+}
+
+// Decision 0067: cut off from the control plane past the fence, a machine
+// stops the sandboxes that start again elsewhere, and only those; a
+// volume's copies go on its own paths, sealed for it alone.
+func TestRestartFence(t *testing.T) {
+	want := []proto.LabSpec{{ID: "sbx_a", Restart: true}, {ID: "sbx_b"}, {ID: "lab_c"}}
+	now := time.Now()
+	if got := restartFenced(slices.Clone(want), now.Add(-time.Minute).UnixMilli(), now); len(got) != 3 {
+		t.Fatalf("a minute without an answer: %v", got)
+	}
+	if got := restartFenced(slices.Clone(want), 0, now); len(got) != 3 {
+		t.Fatalf("no answer yet since it started: %v", got)
+	}
+	got := restartFenced(slices.Clone(want), now.Add(-proto.SandboxRestartFence-time.Second).UnixMilli(), now)
+	if len(got) != 2 || got[0].ID != "sbx_b" || got[1].ID != "lab_c" {
+		t.Fatalf("past the fence: %v", got)
+	}
+	if p, c, m := copyPaths("sv_abc"); p != proto.VolumePackPath || c != proto.VolumeCopiesPath || m != proto.VolumeCopyPath {
+		t.Fatal("a volume's copies on the VPS paths")
+	}
+	if p, _, _ := copyPaths("v-1234abcd"); p != proto.VPSPackPath {
+		t.Fatal("a VPS's copies on the volumes' paths")
+	}
+	if packAAD("sv_abc") == packAAD("v-abc") || !strings.HasPrefix(packAAD("sv_abc"), "meshly-volume:") || packAAD("v-1") != "meshly-vps:v-1" {
+		t.Fatal("packs aren't bound to what they are of")
 	}
 }

@@ -24,8 +24,10 @@ package agent
 // volumes mounted in its saved memory, and gets the same files back when it
 // resumes; one booted from its disk mounts them again.
 //
-// A volume's file goes only when the control plane lists it as deleted
-// (proto.DesiredState.VolumesGone) and no session here has it.
+// A volume's file goes only when the control plane lists it as deleted, or
+// as moved to another machine (proto.DesiredState.VolumesGone), and no
+// session here has it. Its copies off this machine, and a volume made here
+// from its copies, are sandboxvolumecopies.go's (decision 0067).
 
 import (
 	"context"
@@ -119,7 +121,7 @@ func (m *labManager) sessionVolumes(ctx context.Context, s *labSession, machine 
 		return nil, err
 	}
 	for _, v := range vols {
-		if err := m.readyVolume(v); err != nil {
+		if err := m.readyVolume(ctx, s, v); err != nil {
 			return nil, err
 		}
 	}
@@ -171,14 +173,23 @@ func (m *labManager) releaseVolumes(s *labSession) {
 			}
 		}
 	}
+	if len(s.spec.Volumes) > 0 {
+		signal(m.copyKick) // what it wrote last goes in a copy now (decision 0067)
+	}
 	s.mounted = nil
 }
 
 // readyVolume makes sure a volume's file is here: a new volume is made (an
 // empty ext4 disk of its size, in place of what a start that failed before
-// the sandbox was ready left: nothing was written to it); any other must be.
-func (m *labManager) readyVolume(v proto.LabVolume) error {
+// the sandbox was ready left: nothing was written to it); one that moved
+// here is made from its newest copy (decision 0067); any other must be.
+func (m *labManager) readyVolume(ctx context.Context, s *labSession, v proto.LabVolume) error {
 	file := m.volumeFile(v.ID)
+	if v.Restore && !v.New {
+		return m.restoreVolume(ctx, v, func(p string) {
+			m.progress(s, "boot", 90, "making its volume from its newest copy: "+p)
+		})
+	}
 	if !v.New {
 		if st, err := os.Lstat(file); err != nil || !st.Mode().IsRegular() {
 			return fmt.Errorf("its volume's files are gone from this machine (%s)", v.ID)
@@ -370,14 +381,23 @@ func (m *labManager) removeVolumes(ids []string) {
 				inUse = inUse || v.ID == id
 			}
 		}
+		if inUse {
+			continue
+		}
+		// What it kept for the volume's copies (decision 0067) goes too.
+		if dir := m.volumeCopyDir(id); exists(dir) {
+			if err := os.RemoveAll(dir); err != nil {
+				log.Printf("labs: removing the copies' folder of the volume %s: %v", id, err)
+			}
+		}
 		file := m.volumeFile(id)
-		if _, err := os.Lstat(file); inUse || err != nil {
+		if _, err := os.Lstat(file); err != nil {
 			continue
 		}
 		if err := os.Remove(file); err != nil {
-			log.Printf("labs: removing the deleted volume %s: %v", id, err)
+			log.Printf("labs: removing the volume %s: %v", id, err)
 			continue
 		}
-		log.Printf("labs: removed the deleted volume %s", id)
+		log.Printf("labs: removed the volume %s (deleted, or kept on another machine now)", id)
 	}
 }

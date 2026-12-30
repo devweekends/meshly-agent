@@ -216,6 +216,14 @@ type labManager struct {
 	warmTried    map[string]time.Time
 	buildLogs    map[string]string // the end of each Dockerfile's last build here, by its image (sandboxdockerfile.go)
 	volBusy      map[string]string // each volume a session here has, and that session (sandboxvolumes.go)
+	// Volumes' copies (decision 0067, sandboxvolumecopies.go): they go
+	// through the VPS manager's copy endpoints (copier); copyKick has them
+	// sent at once, when a sandbox with volumes stops.
+	copier      *vpsManager
+	copyKick    chan struct{}
+	volCopies   volumeCopies
+	reflinkOnce sync.Once
+	reflinkOK   bool
 	// internetOK says whether the machine's owner lets sandboxes reach the
 	// internet from it (meshly labs internet on; the agent's owner choices).
 	internetOK func() bool
@@ -301,7 +309,8 @@ func newLabManager(fc, kernel, guest, jailer, podman, local string, vm LabsVM, s
 		vm.Packages = DefaultLabsVMPackages
 	}
 	m := &labManager{fc: fc, kernel: kernel, guest: guest, jailer: jailer, podman: podman, local: local, vm: vm, dir: filepath.Join(stateDir, "labs"),
-		notify: notify, sessions: map[string]*labSession{}, templates: map[string]*labTemplate{}, storeMB: DefaultLabsStoreGB << 10}
+		notify: notify, sessions: map[string]*labSession{}, templates: map[string]*labTemplate{}, storeMB: DefaultLabsStoreGB << 10,
+		copyKick: make(chan struct{}, 1)}
 	if why := m.check(); why != "" {
 		m.setProblem(why)
 		log.Printf("labs: this machine can't run labs: %s", why)
@@ -2302,6 +2311,7 @@ func (a *Agent) labsLoop(ctx context.Context) {
 		warm := a.desired.SandboxTemplates
 		gone := a.desired.VolumesGone
 		fresh := a.vpsFresh
+		want = restartFenced(want, a.lastSyncOK, time.Now()) // decision 0067 (sandboxvolumecopies.go)
 		a.mu.Unlock()
 		// The owner comes first: while sharing is paused, or they don't share
 		// this machine with labs, no lab machine runs here, whatever the

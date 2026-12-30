@@ -24,6 +24,9 @@ package agent
 //     owner's home network, the machine's services, or a cloud's metadata.
 //   - Limits per sandbox: connections open at once and made a second, name
 //     queries a second, bytes a second, bytes in all (sandboxNetLimits).
+//   - A website the sandbox has an API key for (decision 0063) is the one
+//     exception to "the filter never sees inside": there it answers the TLS
+//     itself and adds the key to each request (sandboxkeys.go).
 //
 // The list keeps a sandbox to the names it shows, not to what a website's
 // servers do with them: a CDN that serves one name's connection as another
@@ -43,6 +46,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/x509"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -138,6 +142,15 @@ type sandboxNet struct {
 	visited  map[string]bool
 	logged   int
 	notified time.Time
+
+	// A sandbox's API keys (sandboxkeys.go, decision 0063): the keys, the
+	// machine's authority that signs for their hosts, and, in tests, the
+	// authorities the websites' certificates are checked against (nil: the
+	// machine's).
+	secrets    []proto.LabSecret // replaced, never changed in place
+	keysLogged map[string]bool
+	ca         *sandboxCA
+	upRoots    *x509.CertPool
 }
 
 type dnsEntry struct {
@@ -185,13 +198,18 @@ func makeSandboxNetNS(ns string, uid int) error {
 }
 
 // startSandboxNet gives a sandbox the internet: the filter's address on its
-// TAP, and the filter listening there.
-func startSandboxNet(id, ns string, allow []string, notify func()) (*sandboxNet, error) {
+// TAP, and the filter listening there, with the sandbox's API keys and the
+// machine's authority that signs for their hosts (decision 0063; none: no
+// keys).
+func startSandboxNet(id, ns string, allow []string, secrets []proto.LabSecret, ca *sandboxCA, notify func()) (*sandboxNet, error) {
 	l80, l443, l53, u53, err := listenSandboxNet(ns)
 	if err != nil {
 		return nil, err
 	}
 	n := newSandboxNet(id, netip.MustParseAddr(sandboxHostIP), allow, notify)
+	if len(secrets) > 0 && ca != nil {
+		n.secrets, n.ca = secrets, ca
+	}
 	n.serve(l80, l443, l53, u53)
 	log.Printf("labs: sandbox %s has the internet: %s", id, strings.Join(allow, ", "))
 	return n, nil
@@ -625,6 +643,16 @@ func (n *sandboxNet) join(c net.Conn, port int) {
 			refuseHTTP(c, http.StatusTooManyRequests, "this sandbox has used all the internet it may")
 		}
 		return
+	}
+	if !plain && n.ca != nil {
+		// A website the sandbox has a key for: the filter reads its calls
+		// and adds the key (sandboxkeys.go).
+		if keys := n.keysFor(host); len(keys) > 0 {
+			n.used.Add(int64(len(first)))
+			n.visit(host)
+			n.addKeysOn(c, first, host)
+			return
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), sandboxNetDialWait)
 	up, err := n.dialHost(ctx, host, port)

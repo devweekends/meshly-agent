@@ -210,11 +210,17 @@ type labManager struct {
 	sandboxOK    bool // the guest agent answers the sandbox ops (canSandbox)
 	sandboxNetOK bool // and the net op (canSandboxNet)
 	sandboxDial  bool // and the dial op (canSandboxPreview)
+	sandboxEnvOK bool // and an init's CA and variables (canSandboxSecrets)
 	warming      bool // warm's goroutine is making templates
 	warmTried    map[string]time.Time
 	// internetOK says whether the machine's owner lets sandboxes reach the
 	// internet from it (meshly labs internet on; the agent's owner choices).
 	internetOK func() bool
+
+	// The certificate authority that signs for the websites sandboxes have
+	// API keys for (sandboxkeys.go), read or made once.
+	caOnce sync.Once
+	ca     *sandboxCA
 }
 
 type labSession struct {

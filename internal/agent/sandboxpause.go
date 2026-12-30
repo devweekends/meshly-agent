@@ -410,7 +410,8 @@ func (m *labManager) sandboxWake(ctx context.Context, s *labSession, vm *microvm
 	if err != nil {
 		return err
 	}
-	return guestInit(ctx, vm, labguest.Request{Wake: true, Net: netCfg})
+	env, ca := m.sandboxKeys(s)
+	return guestInit(ctx, vm, labguest.Request{Wake: true, Net: netCfg, Env: env, CA: ca})
 }
 
 // guestInit sends a sandbox's guest agent an init with the host's clock and

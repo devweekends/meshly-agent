@@ -54,6 +54,7 @@ func (m *labManager) canSandbox() bool {
 		b, err := os.ReadFile(m.guest)
 		m.sandboxOK = err == nil && labguest.HasSandboxOps(b)
 		m.sandboxNetOK = m.sandboxOK && labguest.HasSandboxNet(b)
+		m.sandboxDial = m.sandboxOK && labguest.HasSandboxDial(b)
 		if !m.sandboxOK {
 			log.Printf("labs: this machine's guest agent (%s) has no sandbox ops: no agent sandboxes here until the lab tools are updated", m.guest)
 		}
@@ -67,6 +68,14 @@ func (m *labManager) canSandbox() bool {
 // Whether its owner allows it is theirs to say (internetOK).
 func (m *labManager) canSandboxNet() bool {
 	return m.canSandbox() && m.sandboxNetOK && m.jailer != ""
+}
+
+// canSandboxPreview reports whether this machine can carry its sandboxes'
+// preview links (decision 0062): its guest agent answers the dial op. The
+// control plane carries the visits through the agent's tunnel to the guest
+// agent, as it does runs and files; nothing else is needed here.
+func (m *labManager) canSandboxPreview() bool {
+	return m.canSandbox() && m.sandboxDial
 }
 
 // sandboxNetProblem says why this machine can't give sandboxes the internet,

@@ -50,6 +50,7 @@ func (a *Agent) syncOnce(ctx context.Context, leaving bool) (proto.SyncResponse,
 	host.Sandboxes = host.Labs && a.labs.canSandbox()                                           // decision 0046 (sandboxes.go)
 	host.SandboxInternet = host.Sandboxes && a.labs.canSandboxNet() && a.sandboxInternet.Load() // decision 0049 (sandboxnet.go)
 	host.SandboxPause = host.Sandboxes                                                          // decision 0061 (sandboxpause.go)
+	host.SandboxPreview = host.Sandboxes && a.labs.canSandboxPreview()                          // decision 0062
 	host.LabsShare = a.labsShare.Load()
 	host.AgentVersion = version.String() // decision 0057: the dashboard asks owners of old agents to update
 	a.mu.Lock()

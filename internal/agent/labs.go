@@ -209,6 +209,7 @@ type labManager struct {
 	sandboxOnce  sync.Once
 	sandboxOK    bool // the guest agent answers the sandbox ops (canSandbox)
 	sandboxNetOK bool // and the net op (canSandboxNet)
+	sandboxDial  bool // and the dial op (canSandboxPreview)
 	warming      bool // warm's goroutine is making templates
 	warmTried    map[string]time.Time
 	// internetOK says whether the machine's owner lets sandboxes reach the

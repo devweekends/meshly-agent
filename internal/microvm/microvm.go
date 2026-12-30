@@ -55,6 +55,11 @@ type Config struct {
 	// Jail.NetNS and belong to Jail.UID.
 	TAP string
 	MAC string
+	// Drives are the machine's disks besides its own, by id: each is the
+	// file DriveFile(id) in its Root (a file or a link; jailed, a hard
+	// link), and the guest's vdb, vdc and so on, in this order. A snapshot
+	// keeps them: a machine restored from one needs the same files.
+	Drives []string
 	// Jail, when set, runs the machine jailed (jail.go): Dir is then named
 	// by the jail's id, and the machine's files go in its Root.
 	Jail *Jail
@@ -97,6 +102,12 @@ func Boot(ctx context.Context, cfg Config) (*Machine, error) {
 		{"/drives/rootfs", map[string]any{"drive_id": "rootfs", "path_on_host": DiskName, "is_root_device": true, "is_read_only": false}},
 		{"/vsock", map[string]any{"guest_cid": cfg.GuestCID, "uds_path": VsockSocket}},
 	}
+	for _, id := range cfg.Drives {
+		steps = append(steps, struct {
+			path string
+			body any
+		}{"/drives/" + id, map[string]any{"drive_id": id, "path_on_host": DriveFile(id), "is_root_device": false, "is_read_only": false}})
+	}
 	if cfg.TAP != "" {
 		steps = append(steps, struct {
 			path string
@@ -114,6 +125,16 @@ func Boot(ctx context.Context, cfg Config) (*Machine, error) {
 		}
 	}
 	return m, nil
+}
+
+// DriveFile is the file in a machine's Root that its drive id is (Config.Drives).
+func DriveFile(id string) string { return id + ".img" }
+
+// UpdateDrive has a running machine open its drive id's file again: after
+// another file took its place in the machine's Root (a restored snapshot's
+// spare disk, given a volume), the guest sees the new file and its size.
+func (m *Machine) UpdateDrive(ctx context.Context, id string) error {
+	return m.api.patch(ctx, "/drives/"+id, map[string]any{"drive_id": id, "path_on_host": DriveFile(id)})
 }
 
 // Restore starts Firecracker for cfg (its Firecracker, Dir and Jail) and

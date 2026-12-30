@@ -211,9 +211,11 @@ type labManager struct {
 	sandboxNetOK bool // and the net op (canSandboxNet)
 	sandboxDial  bool // and the dial op (canSandboxPreview)
 	sandboxEnvOK bool // and an init's CA and variables (canSandboxSecrets)
+	sandboxVolOK bool // and the mount op (canSandboxVolumes)
 	warming      bool // warm's goroutine is making templates
 	warmTried    map[string]time.Time
 	buildLogs    map[string]string // the end of each Dockerfile's last build here, by its image (sandboxdockerfile.go)
+	volBusy      map[string]string // each volume a session here has, and that session (sandboxvolumes.go)
 	// internetOK says whether the machine's owner lets sandboxes reach the
 	// internet from it (meshly labs internet on; the agent's owner choices).
 	internetOK func() bool
@@ -252,6 +254,10 @@ type labSession struct {
 	// A template's build (LabSpec.TemplateOnly, sandboxdockerfile.go): the
 	// end of its Dockerfile's build output, for its report.
 	buildLog string
+	// A sandbox's volumes (sandboxvolumes.go): how many spare disks its
+	// machine has, and the volumes mounted in it while it runs.
+	slots   int
+	mounted []proto.LabVolume
 }
 
 type labTemplate struct {
@@ -899,9 +905,24 @@ func (m *labManager) dropLocked(s *labSession) {
 	if s.cancel != nil {
 		s.cancel()
 	}
-	if !s.busy {
-		m.cleanup(s)
+	if s.busy {
+		return
 	}
+	// A sandbox's volumes are written out before its machine stops
+	// (sandboxvolumes.go): what it wrote last is kept.
+	if vm, vols := volumeMachine(s); vm != nil {
+		s.busy = true
+		go func() {
+			letGoVolumes(vm, vols, 0)
+			m.mu.Lock()
+			s.busy = false
+			m.cleanup(s)
+			m.mu.Unlock()
+			m.notify()
+		}()
+		return
+	}
+	m.cleanup(s)
 }
 
 // stopMachines stops a session's machines, all at once, and gives back what
@@ -936,6 +957,7 @@ func (m *labManager) stopMachines(s *labSession) {
 		removeNetNS(s.netns)
 		s.netns = ""
 	}
+	m.releaseVolumes(s)
 }
 
 func (m *labManager) cleanup(s *labSession) {
@@ -1060,6 +1082,12 @@ func (m *labManager) prepared(machine proto.LabMachineSpec) proto.LabMachineSpec
 		// sandboxnet.go): machines not jailed have none, nor the internet.
 		machine.NIC = false
 	}
+	// Spare disks for volumes (sandboxvolumes.go), only where its guest
+	// agent mounts them: elsewhere its template keeps its key.
+	machine.VolumeSlots = min(max(machine.VolumeSlots, 0), proto.LabVolumeSlotsMax)
+	if machine.VolumeSlots > 0 && (machine.VM || !m.canSandboxVolumes()) {
+		machine.VolumeSlots = 0
+	}
 	if !machine.VM {
 		return machine
 	}
@@ -1077,6 +1105,7 @@ func (m *labManager) startOne(ctx context.Context, s *labSession, fresh bool) er
 	machine := m.prepared(s.spec.Machines[0])
 	dir, uid := m.claim(s, 0, machine.Name)
 	var vm *microvm.Machine
+	var vols []proto.LabVolume
 	if fresh {
 		m.progress(s, "image", 5, "preparing the lab")
 		t, err := m.template(ctx, "snap", machine, func(step string, percent int, detail string) { m.progress(s, step, percent, detail) })
@@ -1084,6 +1113,9 @@ func (m *labManager) startOne(ctx context.Context, s *labSession, fresh bool) er
 			return err
 		}
 		m.progress(s, "boot", 90, "starting the machine")
+		if vols, err = m.sessionVolumes(ctx, s, machine); err != nil {
+			return err
+		}
 		disk, err := m.sessionDisk(s, machine.Name, filepath.Join(t.dir, microvm.DiskName))
 		if err != nil {
 			return err
@@ -1095,6 +1127,11 @@ func (m *labManager) startOne(ctx context.Context, s *labSession, fresh bool) er
 		}
 		labelJail(&cfg, s, machine.Name)
 		cfg.MemMiB = machine.MemMB
+		// Its snapshot opens its spare disks by name: its volumes', or
+		// empty ones of its own (sandboxvolumes.go).
+		if err := m.slotFiles(s, cfg, uid, machine.VolumeSlots, vols); err != nil {
+			return err
+		}
 		// Its snapshot opens its network card's TAP by name: in a namespace
 		// of its own, with nothing else (sandboxnet.go).
 		if err := m.sandboxNIC(s, machine, &cfg, uid); err != nil {
@@ -1129,7 +1166,10 @@ func (m *labManager) startOne(ctx context.Context, s *labSession, fresh bool) er
 		return err
 	}
 	if fresh && s.spec.Sandbox {
-		return m.sandboxStart(ctx, s, machine, vm)
+		if err := m.sandboxStart(ctx, s, machine, vm); err != nil {
+			return err
+		}
+		return m.mountVolumes(ctx, s, vm, vols, true)
 	}
 	if fresh {
 		return m.freshCopy(ctx, s.spec, machine, vm)
@@ -1401,6 +1441,9 @@ func (m *labManager) templateKey(kind string, machine proto.LabMachineSpec) stri
 		if machine.NIC { // only then: every other template keeps its key
 			parts["nic"] = sandboxTAP + " " + sandboxMAC // its snapshot has the card, and opens the TAP by name
 		}
+		if machine.VolumeSlots > 0 { // only then (decision 0066)
+			parts["slots"] = machine.VolumeSlots // its snapshot has the spare disks, and opens them by name
+		}
 		parts["setup"], parts["boot"], parts["name"] = machine.Setup, machine.Boot, machine.Name
 		parts["mem"], parts["vcpus"] = machine.MemMB, vcpus(machine.CPUs)
 		if machine.VM {
@@ -1580,7 +1623,9 @@ func (m *labManager) storeUsedMB() int {
 	if m.store.Image != "" {
 		var st syscall.Statfs_t
 		if syscall.Statfs(m.store.Dir, &st) == nil {
-			return int((st.Blocks - st.Bfree) * uint64(st.Bsize) >> 20)
+			// Volumes are people's own (sandboxvolumes.go): templates never
+			// go to make room for them.
+			return max(0, int((st.Blocks-st.Bfree)*uint64(st.Bsize)>>20)-m.volumesUsedMB())
 		}
 	}
 	used := 0
@@ -1653,6 +1698,18 @@ func (m *labManager) build(t *labTemplate, kind string, machine proto.LabMachine
 	defer m.releaseBuild(cfg, disk)
 	progress("boot", 50, "starting the lab's machine for the first time")
 	cfg.BootArgs, cfg.VCPUs, cfg.MemMiB, cfg.GuestCID = bootArgs(machine, machine.Name), vcpus(machine.CPUs), machine.MemMB, 3
+	// A sandbox's spare disks, for volumes (sandboxvolumes.go): empty, in
+	// the machine's folder only while it is made.
+	for _, id := range slotDrives(machine.VolumeSlots) {
+		uid := 0
+		if cfg.Jail != nil {
+			uid = cfg.Jail.UID
+		}
+		if err := spareDisk(filepath.Join(cfg.Root(), microvm.DriveFile(id)), uid, cfg.Jail != nil); err != nil {
+			return fmt.Errorf("the lab's spare disks: %w", err)
+		}
+		cfg.Drives = append(cfg.Drives, id)
+	}
 	vm, err := microvm.Boot(ctx, cfg)
 	if err != nil {
 		return err
@@ -2200,6 +2257,9 @@ func (m *labManager) evict(id, why string) bool {
 	if s == nil || s.busy || s.report.State != proto.LabReady {
 		return false
 	}
+	if vm, vols := volumeMachine(s); vm != nil {
+		letGoVolumes(vm, vols, volumeLetGo) // the owner needs the memory: a little while only
+	}
 	m.stopMachines(s)
 	s.report = proto.LabReport{ID: s.spec.ID, Generation: s.spec.Generation, State: proto.LabFailed, Error: why}
 	return true
@@ -2212,6 +2272,17 @@ func (m *labManager) stopAll() {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	var wg sync.WaitGroup
+	for _, s := range m.sessions {
+		if vm, vols := volumeMachine(s); vm != nil {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				letGoVolumes(vm, vols, volumeLetGo)
+			}()
+		}
+	}
+	wg.Wait()
 	for _, s := range m.sessions {
 		m.stopMachines(s)
 	}
@@ -2229,6 +2300,7 @@ func (a *Agent) labsLoop(ctx context.Context) {
 		a.mu.Lock()
 		want := append([]proto.LabSpec(nil), a.desired.Labs...)
 		warm := a.desired.SandboxTemplates
+		gone := a.desired.VolumesGone
 		fresh := a.vpsFresh
 		a.mu.Unlock()
 		// The owner comes first: while sharing is paused, or they don't share
@@ -2242,7 +2314,8 @@ func (a *Agent) labsLoop(ctx context.Context) {
 		if fresh { // only once the control plane has answered since this agent started
 			a.labs.reconcile(ctx, want, !a.paused.Load() && a.labsShare.Load())
 			if !a.paused.Load() && a.labsShare.Load() {
-				a.labs.warm(ctx, warm) // agent sandboxes' templates, made ahead (sandboxes.go)
+				a.labs.warm(ctx, warm)   // agent sandboxes' templates, made ahead (sandboxes.go)
+				a.labs.dropVolumes(gone) // deleted volumes' files (sandboxvolumes.go)
 			}
 		}
 		// Short of room on the owner's disk, idle templates go, once a minute

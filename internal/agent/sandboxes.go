@@ -62,6 +62,7 @@ func (m *labManager) canSandbox() bool {
 		m.sandboxNetOK = m.sandboxOK && labguest.HasSandboxNet(b)
 		m.sandboxDial = m.sandboxOK && labguest.HasSandboxDial(b)
 		m.sandboxEnvOK = m.sandboxOK && labguest.HasSandboxEnv(b)
+		m.sandboxVolOK = m.sandboxOK && labguest.HasSandboxVolumes(b)
 		if !m.sandboxOK {
 			log.Printf("labs: this machine's guest agent (%s) has no sandbox ops: no agent sandboxes here until the lab tools are updated", m.guest)
 		}

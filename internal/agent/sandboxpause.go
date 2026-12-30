@@ -61,6 +61,9 @@ type pausedMeta struct {
 	Snap string `json:"snap,omitempty"`
 	Mem  string `json:"mem,omitempty"`
 	At   int64  `json:"at"`
+	// Slots: the spare disks its machine had (decision 0066), which its
+	// snapshot opens by name: a restore needs as many.
+	Slots int `json:"slots,omitempty"`
 }
 
 func (m *labManager) pausedRoot() string { return filepath.Join(m.store.Dir, "paused") }
@@ -222,9 +225,13 @@ func (m *labManager) pauseOne(s *labSession, machine proto.LabMachineSpec, vm *m
 	}
 	old, _ := readPausedMeta(dir)
 	// What it wrote last may still be only in its memory: to its disk
-	// first, so that a resume that can't use the memory finds its files.
+	// first (and its volumes'), so that a resume that can't use the memory
+	// finds its files.
 	execGuest(ctx, vm, labguest.Request{Script: "sync", Timeout: 30})
-	meta := pausedMeta{Key: m.key, At: time.Now().Unix()}
+	m.mu.Lock()
+	slots := s.slots
+	m.mu.Unlock()
+	meta := pausedMeta{Key: m.key, At: time.Now().Unix(), Slots: slots}
 	if err := m.saveMemory(ctx, vm, dir, machine.MemMB, &meta); err != nil {
 		log.Printf("labs: sandbox %s: its memory was not saved (%v): it resumes from its disk", s.spec.ID, err)
 	}
@@ -334,12 +341,20 @@ func (m *labManager) resumeOne(ctx context.Context, s *labSession, machine proto
 	}
 	forgetMemory(pdir, meta) // never restored over a disk that changed after it
 	m.progress(s, "resume", 60, "starting the sandbox from its disk")
+	vols, err := m.sessionVolumes(ctx, s, machine)
+	if err != nil {
+		return err
+	}
 	cfg, err := m.machineConfig(dir, uid, disk)
 	if err != nil {
 		return err
 	}
 	labelJail(&cfg, s, machine.Name)
 	cfg.BootArgs, cfg.VCPUs, cfg.MemMiB, cfg.GuestCID = bootArgs(machine, ""), vcpus(machine.CPUs), machine.MemMB, 3
+	cfg.Drives = slotDrives(machine.VolumeSlots) // booted, its spare disks are new: any number
+	if err := m.slotFiles(s, cfg, uid, machine.VolumeSlots, vols); err != nil {
+		return err
+	}
 	if err := m.sandboxNIC(s, machine, &cfg, uid); err != nil {
 		return err
 	}
@@ -354,6 +369,9 @@ func (m *labManager) resumeOne(ctx context.Context, s *labSession, machine proto
 	if err := m.sandboxStart(ctx, s, machine, vm); err != nil {
 		return err
 	}
+	if err := m.mountVolumes(ctx, s, vm, vols, false); err != nil {
+		return err
+	}
 	m.mu.Lock()
 	s.woke = "disk"
 	m.mu.Unlock()
@@ -364,12 +382,21 @@ func (m *labManager) resumeOne(ctx context.Context, s *labSession, machine proto
 // and wakes its guest agent.
 func (m *labManager) restorePaused(ctx context.Context, s *labSession, machine proto.LabMachineSpec, dir string, uid int, disk, pdir string, meta pausedMeta) error {
 	snap, mem := filepath.Join(pdir, meta.Snap), filepath.Join(pdir, meta.Mem)
+	vols, err := m.sessionVolumes(ctx, s, machine)
+	if err != nil {
+		return err
+	}
 	cfg, err := m.machineConfig(dir, uid, disk, snap, mem)
 	if err != nil {
 		return err
 	}
 	labelJail(&cfg, s, machine.Name)
 	cfg.MemMiB = machine.MemMB
+	// Its snapshot opens the spare disks it had: its volumes, mounted in its
+	// saved memory, get the same files back (sandboxvolumes.go).
+	if err := m.slotFiles(s, cfg, uid, meta.Slots, vols); err != nil {
+		return err
+	}
 	if err := m.sandboxNIC(s, machine, &cfg, uid); err != nil {
 		return err
 	}
@@ -381,7 +408,10 @@ func (m *labManager) restorePaused(ctx context.Context, s *labSession, machine p
 	if err := waitGuest(ctx, vm, labRestoreWait); err != nil {
 		return err
 	}
-	return m.sandboxWake(ctx, s, vm)
+	if err := m.sandboxWake(ctx, s, vm); err != nil {
+		return err
+	}
+	return m.mountVolumes(ctx, s, vm, vols, false) // mounted still: it checks
 }
 
 // sandboxNIC gives a sandbox's machine its network card, when it has one: its

@@ -45,6 +45,16 @@ type Backend interface {
 	Flush() error
 }
 
+// Paced is a Backend that may hold writes back: a VPS's disk whose write log
+// falls behind (decision 0022). Pace is called before each write with its
+// size and how long it has waited since the kernel sent it, and returns when
+// the write may go on. The kernel gives up on a request after its timeout,
+// counted from when it sent it, and the requests in the ordered line behind
+// a held write wait too: Pace holds a write only while it is young.
+type Paced interface {
+	Pace(n int, waited time.Duration)
+}
+
 // Protocol constants (doc/proto.md, include/uapi/linux/nbd.h).
 const (
 	requestMagic = 0x25609513
@@ -101,7 +111,8 @@ type request struct {
 	cookie uint64
 	off    int64
 	length uint32
-	data   []byte // writes: the payload
+	data   []byte    // writes: the payload
+	at     time.Time // when it was read: a Paced backend holds young writes only
 }
 
 // Serve answers the kernel's requests on conn from b, for a device of size
@@ -217,6 +228,7 @@ func (s *server) reader() error {
 			cookie: binary.BigEndian.Uint64(hdr[8:]),
 			off:    int64(binary.BigEndian.Uint64(hdr[16:])),
 			length: binary.BigEndian.Uint32(hdr[24:]),
+			at:     time.Now(),
 		}
 		// Only reads and writes carry data; a trim or zeroing can cover the
 		// whole disk (mkfs discards it all at once).
@@ -325,6 +337,9 @@ func (s *server) apply(r *request) uint32 {
 	var err error
 	switch r.typ {
 	case CmdWrite:
+		if p, ok := s.b.(Paced); ok {
+			p.Pace(len(r.data), time.Since(r.at))
+		}
 		err = s.b.WriteAt(r.data, r.off)
 		if err == nil {
 			s.stats.Writes.Add(1)

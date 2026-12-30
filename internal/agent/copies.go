@@ -112,6 +112,10 @@ func (h *hubClient) getPack(ctx context.Context, id string, gen, pack int64) ([]
 	if err != nil {
 		return nil, err
 	}
+	if resp.StatusCode == http.StatusNotFound {
+		resp.Body.Close()
+		return nil, errPackGone // a newer copy's map has what it held
+	}
 	if resp.StatusCode != 200 {
 		_, err := answer(resp)
 		return nil, err
@@ -172,6 +176,7 @@ func (m *vpsManager) takeCopy(ctx context.Context, s proto.VPSSpec, d vpsDisk) e
 	if err != nil {
 		return err
 	}
+	started := time.Now()
 	base := s.CopySeq
 	var prev []vpsdisk.Extent
 	if st, ok := loadCopyState(d.state); ok && st.Generation == s.Generation {
@@ -223,6 +228,9 @@ func (m *vpsManager) takeCopy(ctx context.Context, s proto.VPSSpec, d vpsDisk) e
 		a, err := m.hub.commit(ctx, s.ID, proto.VPSCopy{Generation: s.Generation, Seq: base, Base: base, Unchanged: true, Now: s.CopyNow})
 		if errors.Is(err, errBase) {
 			resetBase(d, s.Generation, a.CopySeq)
+		}
+		if err == nil && s.Drain {
+			log.Printf("vps %s: last copy before its move: nothing changed since copy %d", s.Name, base)
 		}
 		return err
 	}
@@ -303,12 +311,16 @@ func (m *vpsManager) takeCopy(ctx context.Context, s proto.VPSSpec, d vpsDisk) e
 	if srv != nil {
 		srv.copied(logSeq)
 	}
-	if full || sent > 8<<20 {
+	if full || sent > 8<<20 || s.Drain {
 		kind := "copy"
 		if full {
 			kind = "full copy"
 		}
-		log.Printf("vps %s: %s %d sent: %d blocks, %d KB sealed", s.Name, kind, seq, len(blocks), sent>>10)
+		if s.Drain {
+			kind = "last " + kind + " before its move" // the drain's (vpsdrain.go): the move waits for it
+		}
+		log.Printf("vps %s: %s %d sent: %d blocks, %d KB sealed, in %s", s.Name, kind, seq, len(blocks), sent>>10,
+			time.Since(started).Round(100*time.Millisecond))
 	}
 	return nil
 }
@@ -343,66 +355,61 @@ func reallyChanged(basePath, nextPath string, blocks []int64) ([]int64, error) {
 	return out, nil
 }
 
-// restore makes a VPS's disk from its newest copy, and keeps that as the base
-// the next copies build on. It returns the copy it restored.
+// restore makes a VPS's disk from its newest copy (restoreInto, which goes
+// on from what an earlier try, or a planned move's fetch ahead, left), keeps
+// that as the base the next copies build on, then applies the write log's
+// batches after it. It returns the copy it restored. No limit on how long:
+// each request has one, and a try that stops loses nothing it wrote.
 func (m *vpsManager) restore(s proto.VPSSpec, d vpsDisk) (int64, error) {
 	key, err := copyKey(s)
 	if err != nil {
 		return 0, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Hour)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	mp, err := m.hub.copyMap(ctx, s.ID, s.Generation)
+	mp, err := m.copyMapOf(ctx, s.ID, s.Generation)
 	if err != nil {
 		return 0, err
 	}
-	f, err := os.OpenFile(d.img, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	if old, _ := loadRestore(d.dir); old.Log && !exists(d.base) {
+		dropRestore(d.dir) // its log began on an image with no base kept: from the start
+	}
+	defer m.setDoing(s.ID, "")
+	start := time.Now()
+	st, err := m.restoreInto(ctx, s, s.Generation, key, d.dir, mp, func(p string, written int64) {
+		m.setDoing(s.ID, proto.DoingRestore+": "+p)
+		if written > 0 {
+			m.gained(s.ID) // not stuck: its failing (O-5) starts again from its next failure
+		}
+	})
 	if err != nil {
 		return 0, err
 	}
-	defer f.Close()
-	if err := f.Truncate(int64(mp.DiskMB) << 20); err != nil {
-		return 0, err
-	}
-	start, bytes := time.Now(), 0
-	for _, p := range mp.Packs {
-		sealed, err := m.hub.getPack(ctx, s.ID, s.Generation, p.Pack)
-		if err != nil {
+	if !st.Log {
+		// base.img is the copy itself, before the log batches: the next
+		// copies are what changed since it, as the hub's chain of copies has
+		// it. From here the image holds more than the map, until its end.
+		if err := vpsdisk.Clone(d.img, d.base); err != nil {
 			return 0, err
 		}
-		bytes += len(sealed)
-		plain, err := vpsdisk.OpenPack(key, packAAD(s.ID), sealed)
-		if err != nil {
-			return 0, fmt.Errorf("pack %d: %w", p.Pack, err)
-		}
-		for i, b := range p.Blocks {
-			pos := i
-			if p.Pos != nil {
-				pos = int(p.Pos[i])
-			}
-			off := pos * vpsdisk.BlockSize
-			if off+vpsdisk.BlockSize > len(plain) {
-				return 0, fmt.Errorf("pack %d is shorter than its blocks", p.Pack)
-			}
-			if _, err := f.WriteAt(plain[off:off+vpsdisk.BlockSize], b*vpsdisk.BlockSize); err != nil {
-				return 0, err
-			}
-		}
-	}
-	if err := f.Sync(); err != nil {
-		return 0, err
-	}
-	// base.img is the copy itself, before the log batches: the next copies
-	// are what changed since it, as the hub's chain of copies has it.
-	if err := vpsdisk.Clone(d.img, d.base); err != nil {
-		return 0, err
+		st.Log = true
 	}
 	if err := saveCopyState(d.state, copyState{Generation: s.Generation, Seq: mp.Seq}); err != nil {
 		return 0, err
 	}
+	st.LogIDs = logIDs(mp)
+	if err := saveRestoreState(d.dir, st); err != nil {
+		return 0, err
+	}
+	f, err := os.OpenFile(d.img, os.O_RDWR, 0)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
 	// Then the write log's batches after the copy (decision 0022).
 	logSeq := uint64(max(mp.LogSeq, 0))
 	if len(mp.Log) > 0 {
+		m.setDoing(s.ID, fmt.Sprintf("%s: applying %d batches of its write log", proto.DoingRestore, len(mp.Log)))
 		if logSeq, err = m.replayLog(ctx, s, f, key, mp); err != nil {
 			return 0, err
 		}
@@ -420,8 +427,8 @@ func (m *vpsManager) restore(s proto.VPSSpec, d vpsDisk) (int64, error) {
 	if err := saveDiskState(d, diskState{Mode: mode, Clean: true, LogAfter: logSeq}); err != nil {
 		return 0, err
 	}
-	log.Printf("vps %s: copy %d restored: %d packs, %d KB, then %d log batches to record %d, in %s", s.Name, mp.Seq, len(mp.Packs),
-		bytes>>10, len(mp.Log), logSeq, time.Since(start).Round(time.Second))
+	log.Printf("vps %s: copy %d restored: %d packs (%d fetched by this try), then %d log batches to record %d, in %s", s.Name, mp.Seq,
+		len(mp.Packs), len(st.Todo), len(mp.Log), logSeq, time.Since(start).Round(time.Second))
 	return mp.Seq, nil
 }
 
@@ -507,18 +514,31 @@ func (m *vpsManager) copyIfDue(ctx context.Context, s proto.VPSSpec) {
 	// hub only now and then, to keep restores short; at once when the log
 	// can't go on, before its first copy, or after much went in batches.
 	every := time.Duration(s.CopyEvery) * time.Second
+	m.mu.Lock()
+	// A snapshot waits for a copy (decision 0039): one goes at once.
+	now := s.CopyNow > 0 && s.CopyNow > m.copyNowDone[s.ID]
+	since := time.Since(m.copied[s.ID])
+	m.mu.Unlock()
 	if srv := m.server(s.ID); srv != nil {
 		srv.mu.Lock()
-		urgent := srv.needCopy || !srv.hasCopy || srv.sinceCopy >= copyAfterBytes
+		must := srv.needCopy || !srv.hasCopy
+		many := srv.sinceCopy >= copyAfterBytes
 		srv.mu.Unlock()
 		every = copyEveryLog
-		if urgent {
+		switch {
+		case must || now:
+			every = 0
+		case srv.behind() && since < copyEveryLog+copyDeferMax:
+			// The hub is behind its log: a copy that is merely due would take
+			// the link from it, and the lag would grow past its budget while
+			// the copy goes (F-2 in the VPS move test of 2026-12-25). It waits,
+			// but no more than copyDeferMax.
+			return
+		case many:
 			every = 0
 		}
 	}
 	m.mu.Lock()
-	// A snapshot waits for a copy (decision 0039): one goes at once.
-	now := s.CopyNow > 0 && s.CopyNow > m.copyNowDone[s.ID]
 	due := (now || time.Since(m.copied[s.ID]) >= every) && m.busy[s.ID] == ""
 	if due {
 		m.copied[s.ID] = time.Now()

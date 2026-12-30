@@ -92,8 +92,11 @@ type Agent struct {
 	tun  *Tunnels
 	http *http.Client
 
+	status statusCache // the local API's status, shared by its callers (statuscache.go)
+
 	mu            sync.Mutex
 	offerChanged  bool // the owner set the offer (POST /local/limits): owner.json keeps it
+	labsDiskGB    int  // the owner's limit for the labs' disk (POST /local/labs/disk); 0: not set
 	desired       proto.SyncResponse
 	trafficCarry  map[string]proto.Traffic // by endpoint, until a copy's reading carries it (metrics.go)
 	starting      map[string]bool
@@ -284,13 +287,14 @@ func (a *Agent) Run(ctx context.Context) error {
 			a.mu.Lock()
 			a.lastErr = err.Error()
 			a.mu.Unlock()
+			backoff = min(backoff, a.retryMax())
 			wait := backoff + time.Duration(rand.Int64N(int64(backoff)))
 			log.Printf("sync failed: %v; keeping current work, retrying in %s", err, wait.Round(time.Second))
 			select {
 			case <-time.After(wait):
 			case <-ctx.Done():
 			}
-			backoff = min(backoff*2, 60*time.Second)
+			backoff = min(backoff*2, a.retryMax())
 			continue
 		}
 		backoff = time.Second

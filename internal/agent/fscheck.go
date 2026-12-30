@@ -10,8 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-
-	"github.com/devweekends/meshly-agent/internal/nbd"
 )
 
 // The filesystem check before a disk opens. Disks made while the agent
@@ -93,7 +91,7 @@ func (m *vpsManager) checkFS(id string, d vpsDisk) error {
 	if !m.checkDisks || m.server(id) != nil || m.mounted(d.mnt) || len(imageLoops(d.img)) > 0 {
 		return nil // open, or being opened
 	}
-	if idx, _ := nbd.FindDevice(nbdIdentifier(id)); idx >= 0 {
+	if idx, _ := findDiskDevice(id, d.dir); idx >= 0 {
 		return nil // its device waits for this agent to take it over (attach)
 	}
 	sb, err := readSuper(d.img)

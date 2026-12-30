@@ -82,6 +82,10 @@ func runningMeshly() string {
 	return ""
 }
 
+// bringToFront: on a Mac the app is a tab in the browser the person is
+// already in, next to the tab that says the sign-in is done.
+func bringToFront() {}
+
 // openWindow opens Meshly's page in the default browser and serves until the
 // process ends (when the person logs out, or quits it in Activity Monitor).
 func openWindow(url string) {

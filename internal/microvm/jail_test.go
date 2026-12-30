@@ -49,6 +49,14 @@ func TestJailRunArgs(t *testing.T) {
 		t.Errorf("a machine on its lab's network:\n%s", line)
 	}
 
+	// A template saves a snapshot of its memory: room for that file in the
+	// page cache too. 1536 MiB, the kubernetes labs' size, was killed at 3328.
+	s := *j
+	s.Snapshots = true
+	if args, _ := s.runArgs(dir, 1536, false); !strings.Contains(strings.Join(args, " "), "--memory 5120m ") {
+		t.Errorf("a template's limit:\n%s", strings.Join(args, " "))
+	}
+
 	for name, bad := range map[string]func() (*Jail, string, int){
 		"an id with a slash": func() (*Jail, string, int) { return j, "/x/cclab_a.b", 512 },
 		"a relative folder":  func() (*Jail, string, int) { return j, "jails/cclab-a", 512 },

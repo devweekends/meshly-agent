@@ -181,7 +181,7 @@ func TestSyncAfterSilence(t *testing.T) {
 	if cutAllowed(0, now) || !cutAllowed(ago(time.Second), now) || cutAllowed(ago(cutQuiet), now) {
 		t.Error("a held sync is ended early only within cutQuiet of the last answer")
 	}
-	if cutQuiet >= answerNowAfter || answerNowAfter >= vpsFence/2 {
+	if cutQuiet >= answerNowAfter || answerNowAfter+10*time.Second >= vpsFence { // 10 s: the control plane's hold
 		t.Errorf("cutQuiet %s, answerNowAfter %s: a sync must finish well inside vpsFence %s", cutQuiet, answerNowAfter, vpsFence)
 	}
 }

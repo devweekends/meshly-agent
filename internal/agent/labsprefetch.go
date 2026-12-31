@@ -19,9 +19,13 @@ package agent
 //     kwok: a URL with a version in it names one release's file, so curl
 //     (bakeCurl) fetches it once and copies it for the next build.
 //
+//   - kwokctl's own downloads (the cluster's etcd and Kubernetes binaries) go
+//     to a cache shared by the bakes whose build runs kwokctl (bakeKwok).
+//
 // Of Edorax's labs on 2026-12-14 (37 downloads for 183 machines), that is
-// about 0.5 GB instead of 3.5 GB on an x86-64 machine: ten Kubernetes builds
-// fetched the same 220 MB of tools, and 35 bakes the same 22 MB of lists.
+// about 0.8 GB instead of 6 GB on one machine: ten Kubernetes builds fetched
+// the same 220 MB of tools and made a kwok cluster from the same 260 MB of
+// binaries, and 35 bakes fetched the same 22 MB of lists.
 
 import (
 	"context"
@@ -121,6 +125,41 @@ fi
 set +e
 `
 }
+
+// bakeKwok goes between a bake's install script and its build when the build
+// runs kwokctl: kwokctl's cache (~/.kwok/cache, where a cluster's binaries
+// stay, linked from the cluster) starts with what other bakes fetched
+// (/cc-dl/kwok). When the build ends, what it fetched is shared, and what it
+// was given but no cluster links to is removed, so the image holds only what
+// its own clusters use. A build that sets its own EXIT trap keeps all it was
+// given and shares nothing.
+func (m *labManager) bakeKwok(build string) string {
+	if m.cacheDir() == "" || !strings.Contains(build, "kwokctl") {
+		return ""
+	}
+	return bakeKwok
+}
+
+const bakeKwok = `cc_kwok=$HOME/.kwok/cache
+mkdir -p /cc-dl/kwok "$cc_kwok"
+(cd /cc-dl/kwok && find . -type f ! -name '*.part.*') > /tmp/cc-kwok-given
+cp -a /cc-dl/kwok/. "$cc_kwok/" && find "$cc_kwok" -name '*.part.*' -delete
+cc_kwok_done() {
+  set +e
+  local c=$cc_kwok f used
+  (cd "$c" && find . -type f ! -name '*.tmp' ! -name '*.part.*') | while IFS= read -r f; do
+    case "$f" in *[0-9].[0-9]*) ;; *) continue ;; esac
+    [ -e "/cc-dl/kwok/$f" ] && continue
+    mkdir -p "/cc-dl/kwok/${f%/*}" && cp -a "$c/$f" "/cc-dl/kwok/$f.part.$$" && mv -f "/cc-dl/kwok/$f.part.$$" "/cc-dl/kwok/$f"
+  done
+  used=$(for f in "$HOME"/.kwok/clusters/*/bin/*; do [ -L "$f" ] && readlink "$f"; done)
+  while IFS= read -r f; do
+    printf '%s\n' "$used" | grep -qxF "$c/${f#./}" || rm -f "$c/$f"
+  done < /tmp/cc-kwok-given
+  rm -f /tmp/cc-kwok-given
+}
+trap cc_kwok_done EXIT
+`
 
 // bakeCurl is curl in a bake: a plain download of a release file (a URL with
 // a version number in its path and no query, fetched with the usual -f -s -S

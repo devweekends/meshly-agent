@@ -244,3 +244,59 @@ func TestLabPrefetchNothingListed(t *testing.T) {
 		t.Fatalf("report: %+v", r)
 	}
 }
+
+// kwokctl's cluster binaries come down once for every build that makes a
+// kwok cluster, and each image keeps only those its own clusters use.
+func TestBakeKwok(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("no bash here")
+	}
+	m := &labManager{dir: t.TempDir()}
+	if m.bakeKwok("apt-get install -y curl") != "" || (&labManager{}).bakeKwok("kwokctl create cluster") != "" {
+		t.Fatal("only a build that runs kwokctl, with caches, gets the kwok cache")
+	}
+	dir := t.TempDir()
+	dl := filepath.Join(dir, "dl")
+	os.MkdirAll(dl, 0o755)
+	script := strings.NewReplacer("/cc-dl/", dl+"/", "/tmp/cc-kwok-given", filepath.Join(dir, "given")).Replace(m.bakeKwok("kwokctl create cluster --name warm"))
+	// A fake kwokctl: fetches a binary into its cache unless it is there, and
+	// links the cluster to it, as kwokctl does.
+	const build = `kwokctl() {
+  c=$HOME/.kwok/cache/https/dl.k8s.io/release/v1.33.0/bin/linux/arm64
+  mkdir -p "$c" "$HOME/.kwok/clusters/warm/bin"
+  [ -f "$c/kube-apiserver" ] || { echo apiserver > "$c/kube-apiserver"; echo fetched >> "$CALLS"; }
+  ln -sf "$c/kube-apiserver" "$HOME/.kwok/clusters/warm/bin/kube-apiserver"
+}
+kwokctl create cluster --name warm
+`
+	run := func(home string) {
+		t.Helper()
+		cmd := exec.Command("bash", "-c", script+build)
+		cmd.Env = append(os.Environ(), "HOME="+home, "CALLS="+filepath.Join(dir, "calls"))
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v %s", err, out)
+		}
+	}
+	const bin = ".kwok/cache/https/dl.k8s.io/release/v1.33.0/bin/linux/arm64/kube-apiserver"
+	run(filepath.Join(dir, "a"))
+	if b, _ := os.ReadFile(filepath.Join(dl, "kwok", "https/dl.k8s.io/release/v1.33.0/bin/linux/arm64/kube-apiserver")); string(b) != "apiserver\n" {
+		t.Fatalf("not shared: %q", b)
+	}
+	// Another version another build fetched: given to the next, removed after.
+	other := filepath.Join(dl, "kwok", "https/dl.k8s.io/release/v1.30.0/bin/linux/arm64/kube-apiserver")
+	os.MkdirAll(filepath.Dir(other), 0o755)
+	os.WriteFile(other, []byte("old\n"), 0o755)
+	run(filepath.Join(dir, "b"))
+	if b, _ := os.ReadFile(filepath.Join(dir, "calls")); strings.Count(string(b), "fetched") != 1 {
+		t.Fatalf("fetched again: %q", b)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "b", bin)); err != nil {
+		t.Fatal("the image has its cluster's binary")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "b", ".kwok/cache/https/dl.k8s.io/release/v1.30.0/bin/linux/arm64/kube-apiserver")); err == nil {
+		t.Fatal("the image keeps a binary no cluster of its uses")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "given")); err == nil {
+		t.Fatal("the list of given files is left behind")
+	}
+}

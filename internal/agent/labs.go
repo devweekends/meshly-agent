@@ -1922,7 +1922,7 @@ func (m *labManager) bakeSource(machine proto.LabMachineSpec, name string) (src 
 	// fetches: with this machine's caches, each package list, package and
 	// release file comes down once for every lab (labsprefetch.go).
 	run := append([]string{"run", "--name", name, "--network", "host"}, m.bakeMounts(machine.Image)...)
-	run = append(run, "--entrypoint", "bash", machine.Image, "-c", bakeTrap+m.bakeScript(machine.Packages)+machine.Build)
+	run = append(run, "--entrypoint", "bash", machine.Image, "-c", bakeTrap+m.bakeScript(machine.Packages)+m.bakeKwok(machine.Build)+machine.Build)
 	if out, err := podman(run...); err != nil {
 		return "", false, fmt.Errorf("packages and build: %s", lastLines(out, 3))
 	}

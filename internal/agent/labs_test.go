@@ -601,7 +601,7 @@ func TestLabOwnFileRefusesLinks(t *testing.T) {
 // its own: not a link, and not a second name for its disk or its kernel.
 func TestLabAdoptTakesOnlyItsOwnFiles(t *testing.T) {
 	dir := t.TempDir()
-	m := &labManager{jailer: "jailer"}
+	m := &labManager{jail: true, jailer: "jailer"}
 	disk := filepath.Join(dir, "disk.ext4")
 	os.WriteFile(disk, []byte("disk"), 0o600)
 	os.Link(disk, filepath.Join(dir, "vm.mem"))              // a second name for the disk
@@ -633,7 +633,7 @@ func TestLabMachineConfigJailed(t *testing.T) {
 		t.Skip("giving files to the jails' users needs root, on Linux")
 	}
 	store := t.TempDir()
-	m := &labManager{jailer: "jailer", podman: "podman", vmmRoot: "/vmm", fc: "/fc", store: &vpsdisk.Store{Dir: store}}
+	m := &labManager{jail: true, jailer: "jailer", podman: "podman", vmmRoot: "/vmm", fc: "/fc", store: &vpsdisk.Store{Dir: store}}
 	m.jailKernel = filepath.Join(store, "vmlinux")
 	disk, snap := filepath.Join(store, "s.ext4"), filepath.Join(store, "vm.snap")
 	for _, f := range []string{m.jailKernel, disk, snap} {

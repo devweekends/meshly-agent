@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/devweekends/meshly-agent/internal/labsvm"
 	"github.com/devweekends/meshly-agent/internal/microvm"
 	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
@@ -85,14 +86,14 @@ func TestLocalLabsWhyOnAMac(t *testing.T) {
 	if ok, why := a.labsPossible(); ok || !strings.HasPrefix(why, "the lab tools") || !strings.Contains(why, "in Meshly's VM: update the Meshly app and press Set up this Mac again") {
 		t.Fatalf("a Mac without the lab tools: %v %q", ok, why)
 	}
-	if why := kvmProblem(); !strings.HasPrefix(why, "/dev/kvm doesn't open here (on a Mac") || !strings.Contains(why, "Lima 1.0 or later") || !strings.Contains(why, "Set up this Mac again") {
+	if why := labsvm.Assess(labsvm.Facts{Mac: true}).Problem; !strings.HasPrefix(why, "/dev/kvm doesn't open here (on a Mac") || !strings.Contains(why, "Lima 1.0 or later") || !strings.Contains(why, "Set up this Mac again") {
 		t.Fatalf("a Mac without /dev/kvm: %q", why)
 	}
 	if runtime.GOOS == "darwin" {
 		return // the agent on a Mac itself always says mac
 	}
 	t.Setenv("MESHLY_HOST_OS", "")
-	if _, why := a.labsPossible(); !strings.HasSuffix(why, "aren't installed: the newest Meshly app installs them the next time it starts sharing (on a server, meshly join)") && why != kvmProblem() {
+	if _, why := a.labsPossible(); !strings.HasSuffix(why, "aren't installed: the newest Meshly app installs them the next time it starts sharing (on a server, meshly join)") && why != labsVM().Problem {
 		t.Fatalf("another machine without the lab tools: %q", why)
 	}
 }
@@ -137,15 +138,15 @@ func TestInstalledLabTools(t *testing.T) {
 	for _, n := range []string{"firecracker", "vmlinux"} {
 		os.WriteFile(filepath.Join(tools, n), []byte("x"), 0o755)
 	}
-	if fc, _, _ := installedLabTools(dir); fc != "" {
+	if fc, _, _ := installedLabTools(dir, microvm.Firecracker); fc != "" {
 		t.Fatal("found without the guest agent")
 	}
 	os.WriteFile(filepath.Join(tools, "labguest"), []byte("x"), 0o755)
-	fc, kernel, guest := installedLabTools(dir)
+	fc, kernel, guest := installedLabTools(dir, microvm.Firecracker)
 	if fc != filepath.Join(tools, "firecracker") || kernel != filepath.Join(tools, "vmlinux") || guest != filepath.Join(tools, "labguest") {
 		t.Fatalf("tools: %q %q %q", fc, kernel, guest)
 	}
-	m := newLabManager(fc, kernel, guest, filepath.Join(tools, "jailer"), "podman", "", LabsVM{}, dir, func() {})
+	m := newLabManager(labTools{Bin: fc, Kernel: kernel, Guest: guest, Jail: true, Jailer: filepath.Join(tools, "jailer")}, "podman", "", LabsVM{}, dir, func() {})
 	if m == nil {
 		t.Fatal("no lab manager with the tools there")
 	}

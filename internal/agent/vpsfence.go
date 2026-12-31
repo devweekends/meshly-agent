@@ -159,6 +159,10 @@ func (k *fenceKeeper) once(ctx context.Context, now time.Time) bool {
 			return false // the control plane answered meanwhile: the agent is back
 		}
 		if out, err := k.run(ctx, fencePauseWait, "pause", name); err != nil {
+			if pausedAlready(out, true) {
+				delete(k.failed, name) // the agent was first
+				continue
+			}
 			if time.Since(k.failed[name]) >= time.Minute {
 				log.Printf("vps-fence: pausing %s: %v %s", name, err, lastLines(out, 1))
 				k.failed[name] = time.Now()

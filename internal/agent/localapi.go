@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/devweekends/meshly-agent/internal/labsvm"
 	"github.com/devweekends/meshly-agent/internal/version"
 	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
@@ -188,8 +189,11 @@ func (a *Agent) labsPossible() (bool, string) {
 			return false, missing + " in Meshly's VM: update the Meshly app and press Set up this Mac again in its Edorax labs card (labs need an Apple M3 chip or later, macOS 15 or later and Lima 1.0 or later)"
 		}
 		// Without KVM the tools wouldn't help: that is the reason to give.
-		if !kvmWorks() {
-			return false, kvmProblem()
+		switch c := labsVM(); c.Kind {
+		case labsvm.None:
+			return false, c.Problem
+		case labsvm.PVM:
+			return false, "/dev/kvm is PVM's here, and the lab tools for it (Cloud Hypervisor and the PVM lab kernel) aren't installed: sudo meshly labs pvm installs them"
 		}
 		return false, missing + ": the newest Meshly app installs them the next time it starts sharing (on a server, meshly join)"
 	}
@@ -272,6 +276,10 @@ func (a *Agent) localStatus() localStatus {
 	}
 	labsOK, labsWhy := a.labsPossible()
 	labsDisk := a.labs.disk()
+	var labsDownloads *labsDownloads
+	if a.labsShare.Load() {
+		labsDownloads = a.labs.downloads()
+	}
 	host := a.host.Last()
 	cores := float64(runtime.NumCPU())
 	maxCPU, maxMem := a.host.MaxOffer()
@@ -306,7 +314,7 @@ func (a *Agent) localStatus() localStatus {
 	}
 	// Lab sessions kept here (labs.go): the size of their machines, not
 	// whose they are. While paused or not shared, none run (labsLoop).
-	st.Labs = localLabs{Disk: labsDisk, LocalLabs: proto.LocalLabs{Share: a.labsShare.Load(), Possible: labsOK, Problem: labsWhy, NoTools: a.labs == nil, Waiting: a.labs.diskWait(),
+	st.Labs = localLabs{Disk: labsDisk, Downloads: labsDownloads, LocalLabs: proto.LocalLabs{Share: a.labsShare.Load(), Possible: labsOK, Problem: labsWhy, NoTools: a.labs == nil, Waiting: a.labs.diskWait(),
 		Internet: a.sandboxInternet.Load(), InternetProblem: a.labs.sandboxNetProblem()}}
 	if !st.Paused && st.Labs.Share {
 		for _, l := range a.desired.Labs {

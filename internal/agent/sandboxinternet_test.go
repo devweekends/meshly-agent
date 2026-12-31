@@ -24,7 +24,7 @@ func netLabs(t *testing.T, jailed bool, marks ...string) *labManager {
 	}
 	m := &labManager{guest: guest, sessions: map[string]*labSession{}}
 	if jailed {
-		m.jailer = "/usr/local/bin/jailer"
+		m.jail, m.jailer = true, "/usr/local/bin/jailer"
 	}
 	return m
 }

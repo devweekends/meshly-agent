@@ -13,8 +13,21 @@ import (
 
 // api talks to one Firecracker process over its API socket. Firecracker's Go
 // SDK was archived on 2026-11-10, and the few calls needed are plain JSON.
+// Cloud Hypervisor's API is the same kind, under /api/v1 (newAPIFor).
 type api struct {
-	http *http.Client
+	http   *http.Client
+	prefix string // what every path starts with
+	name   string // the program, for messages
+	ping   string // a path that answers once the API is up
+}
+
+// newAPIFor is the API of a machine that vmm runs.
+func newAPIFor(socket string, vmm VMM) *api {
+	a := newAPI(socket)
+	if vmm == CloudHypervisor {
+		a.prefix, a.name, a.ping = "/api/v1", "cloud-hypervisor", "/vmm.ping"
+	}
+	return a
 }
 
 func newAPI(socket string) *api {
@@ -25,7 +38,7 @@ func newAPI(socket string) *api {
 		},
 		DisableKeepAlives: true,
 	}
-	return &api{http: &http.Client{Transport: tr, Timeout: 60 * time.Second}}
+	return &api{http: &http.Client{Transport: tr, Timeout: 60 * time.Second}, name: "firecracker", ping: "/"}
 }
 
 // call sends one request; a 2xx answer is success, anything else carries
@@ -39,7 +52,7 @@ func (a *api) call(ctx context.Context, method, path string, body any) error {
 		}
 		rd = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, "http://firecracker"+path, rd)
+	req, err := http.NewRequestWithContext(ctx, method, "http://localhost"+a.prefix+path, rd)
 	if err != nil {
 		return err
 	}
@@ -63,7 +76,7 @@ func (a *api) call(ctx context.Context, method, path string, body any) error {
 	if json.Unmarshal(b, &fault) != nil || fault.FaultMessage == "" {
 		fault.FaultMessage = string(bytes.TrimSpace(b))
 	}
-	return fmt.Errorf("firecracker %s %s: %d %s", method, path, res.StatusCode, fault.FaultMessage)
+	return fmt.Errorf("%s %s %s: %d %s", a.name, method, path, res.StatusCode, fault.FaultMessage)
 }
 
 func (a *api) put(ctx context.Context, path string, body any) error {
@@ -76,5 +89,5 @@ func (a *api) patch(ctx context.Context, path string, body any) error {
 
 // ready says whether the API answers at all.
 func (a *api) ready(ctx context.Context) error {
-	return a.call(ctx, http.MethodGet, "/", nil)
+	return a.call(ctx, http.MethodGet, a.ping, nil)
 }

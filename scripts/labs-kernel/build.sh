@@ -1,9 +1,11 @@
 #!/bin/bash
 # Builds the guest kernel lab machines boot: Firecracker's own guest kernel
 # config plus labs.config, everything built in. On arm64 the result is the
-# uncompressed Image Firecracker boots there; on x86-64, vmlinux.
+# uncompressed Image Firecracker boots there; on x86-64, vmlinux. With PVM=1,
+# the kernel lab machines boot on servers without hardware virtualization,
+# under PVM (vmlinux-pvm, meshly-control-plane docs/labs-pvm.md).
 #
-# Usage: [ARCH=x86_64|arm64] scripts/labs-kernel/build.sh CONFIG OUT [VERSION]
+# Usage: [ARCH=x86_64|arm64] [SOURCE=TREE] [PVM=1] scripts/labs-kernel/build.sh CONFIG OUT [VERSION]
 #   CONFIG   Firecracker's guest kernel config for that CPU: the config file
 #            (resources/guest_configs/microvm-kernel-ci-ARCH-6.1.config in
 #            Firecracker's repository, at the release the tools ship), or
@@ -15,6 +17,11 @@
 #   ARCH     the CPU to build for (default: this machine's); another CPU is
 #            built with its cross compiler (gcc-x86-64-linux-gnu, or
 #            gcc-aarch64-linux-gnu)
+#   SOURCE   a kernel source tree to build instead of kernel.org's VERSION,
+#            out of tree (in WORK/build-NAME-ARCH), so the tree stays clean
+#   PVM      1: a PVM guest kernel: pvm.config on top of labs.config. Only
+#            PVM's kernel tree has it (SOURCE, from pvm-source.sh), and only
+#            for x86-64
 # Needs: curl, xz, gcc, make, flex, bison, bc, libelf and libssl headers.
 # Downloads the source from cdn.kernel.org once (kept in WORK, default
 # ~/labs-kernel) and checks it against kernel.org's sha256sums.asc. Each CPU
@@ -38,6 +45,14 @@ aarch64 | arm64) target=aarch64 karch=arm64 cross=aarch64-linux-gnu- image=arch/
 	;;
 esac
 make=(make ARCH="$karch")
+fragments=("$here/labs.config")
+if [ "${PVM:-}" = 1 ]; then
+	[ "$target" = x86_64 ] && [ -n "${SOURCE:-}" ] || {
+		echo "build.sh: a PVM kernel is for x86_64, from PVM's tree (SOURCE, pvm-source.sh)" >&2
+		exit 1
+	}
+	fragments+=("$here/pvm.config")
+fi
 if [ "$target" != "$host" ]; then
 	command -v "${cross}gcc" >/dev/null || {
 		echo "build.sh: building for $target on $host needs ${cross}gcc" >&2
@@ -48,20 +63,35 @@ fi
 
 mkdir -p "$work"
 cd "$work"
-tar="linux-$version.tar.xz"
-if [ ! -f "$tar" ]; then
-	curl -fsSLO "https://cdn.kernel.org/pub/linux/kernel/v${version%%.*}.x/$tar"
-	curl -fsSL -o sha256sums.asc "https://cdn.kernel.org/pub/linux/kernel/v${version%%.*}.x/sha256sums.asc"
-	grep " $tar\$" sha256sums.asc | sha256sum -c -
+if [ -n "${SOURCE:-}" ]; then
+	# Out of tree: the configuration and the build go in a folder of their
+	# own, and make runs on the tree from there.
+	src=$(realpath "$SOURCE")
+	[ -f "$src/Makefile" ] || {
+		echo "build.sh: $src is not a kernel source tree" >&2
+		exit 1
+	}
+	obj="$work/build-$(basename "$src")-$target"
+	mkdir -p "$obj"
+	make+=(-C "$src" O="$obj")
+	cd "$obj"
+else
+	tar="linux-$version.tar.xz"
+	if [ ! -f "$tar" ]; then
+		curl -fsSLO "https://cdn.kernel.org/pub/linux/kernel/v${version%%.*}.x/$tar"
+		curl -fsSL -o sha256sums.asc "https://cdn.kernel.org/pub/linux/kernel/v${version%%.*}.x/sha256sums.asc"
+		grep " $tar\$" sha256sums.asc | sha256sum -c -
+	fi
+	tree="linux-$version-$target"
+	if [ ! -d "$tree" ]; then
+		rm -rf "$tree.tmp"
+		mkdir "$tree.tmp"
+		tar -xf "$tar" -C "$tree.tmp" --strip-components=1
+		mv "$tree.tmp" "$tree"
+	fi
+	cd "$tree"
+	src=$PWD
 fi
-tree="linux-$version-$target"
-if [ ! -d "$tree" ]; then
-	rm -rf "$tree.tmp"
-	mkdir "$tree.tmp"
-	tar -xf "$tar" -C "$tree.tmp" --strip-components=1
-	mv "$tree.tmp" "$tree"
-fi
-cd "$tree"
 
 # A CI kernel's config is gzipped between the markers IKCFG_ST and IKCFG_ED;
 # a config file is used as it is.
@@ -76,14 +106,21 @@ elif b"\nCONFIG_" not in b:
     sys.exit("neither a kernel config nor a kernel with one: " + sys.argv[1])
 open(sys.argv[2], "wb").write(b)
 PY
-grep -E '^CONFIG_[A-Z0-9_]+=' "$here/labs.config" | while IFS='=' read -r key value; do
-	scripts/config --set-val "${key#CONFIG_}" "$value"
+grep -hE '^CONFIG_[A-Z0-9_]+=' "${fragments[@]}" | while IFS='=' read -r key value; do
+	"$src/scripts/config" --file .config --set-val "${key#CONFIG_}" "$value"
 done
 "${make[@]}" olddefconfig >/dev/null
-missing=$(grep -E '^CONFIG_[A-Z0-9_]+=' "$here/labs.config" | cut -d= -f1 | while read -r key; do
+# What a fragment switches on must still be on: olddefconfig turns off what
+# lacks a dependency, without a word. What it switches off (=n) may stay off.
+missing=$(grep -hE '^CONFIG_[A-Z0-9_]+=y' "${fragments[@]}" | cut -d= -f1 | while read -r key; do
 	grep -q "^$key=y" .config || echo "${key#CONFIG_}"
 done)
 [ -z "$missing" ] || echo "build.sh: not set after olddefconfig (a dependency is off): $missing" >&2
+# A PVM kernel without its PVM support would only fail at a lab's boot.
+if [ "${PVM:-}" = 1 ] && ! grep -q '^CONFIG_PVM_GUEST=y' .config; then
+	echo "build.sh: CONFIG_PVM_GUEST is off after olddefconfig: not a PVM kernel" >&2
+	exit 1
+fi
 
 "${make[@]}" -j"$(nproc)" "${image##*/}" >/dev/null
 cp "$image" "$out"

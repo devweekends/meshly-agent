@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/devweekends/meshly-agent/internal/labsvm"
 	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
@@ -27,17 +28,12 @@ type HostReporter struct {
 	device    proto.DeviceReport
 }
 
-// kvmWorks says whether /dev/kvm opens here, read once per agent start: a
-// microVM tier of VPS needs it, and some Windows builds have stopped offering
-// nested virtualization to WSL, so it is asked again each time the agent starts.
-var kvmWorks = sync.OnceValue(func() bool {
-	f, err := os.OpenFile("/dev/kvm", os.O_RDWR, 0)
-	if err != nil {
-		return false
-	}
-	f.Close()
-	return true
-})
+// kvmWorks says whether /dev/kvm opens here and is the CPU's own
+// virtualization (internal/labsvm), read once per agent start: a microVM tier
+// of VPS needs it, and some Windows builds have stopped offering nested
+// virtualization to WSL, so it is asked again each time the agent starts.
+// PVM's /dev/kvm runs lab machines only, with a kernel of their own.
+func kvmWorks() bool { return labsVM().Kind == labsvm.KVM }
 
 // deviceFresh is how long the desktop app's last device report counts.
 const deviceFresh = 15 * time.Second

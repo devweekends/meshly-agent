@@ -803,6 +803,7 @@ async function refreshLaptop() {
 // up again from here: the same setup as Share this laptop.
 function refreshLabs() {
   const L = local.labs || {}, labs = local.instances.filter(i => i.kind === "lab");
+  const D = L.downloads; // the labs' downloads, made before learners' labs come here
   const btn = $("labs-btn"), mac = !!setupInfo && setupInfo.platform === "darwin";
   // Setting a Mac up again helps when its VM lacks nested virtualization or
   // the lab tools; for any other reason the card says why instead.
@@ -813,13 +814,15 @@ function refreshLabs() {
   btn.disabled = settingUp || (!labsAgain && !L.share && !L.possible);
   const said = mac && (setupInfo.labs_notes || []).length
     ? " The last setup said: " + setupInfo.labs_notes.map(n => n.replace(/^(Note|warning): /, "")).join(" ") : "";
-  let note = "", kind = "", orb = "";
+  let note = "", kind = "", orb = "", info = false;
   if (L.share && !L.possible) { kind = "bad"; orb = "bad"; note = "This laptop can't run labs right now: " + L.problem; }
   else if (settingUp) { note = "Meshly is setting this Mac up again. Apps running here move to other laptops while its VM restarts; this card comes back when the agent does."; }
   else if (labsAgain && !setupInfo.nested) { kind = "warn"; note = "This Mac can run Edorax's labs once Meshly's VM is set up again: that turns on nested virtualization and installs the lab tools. Apps running here move to other laptops while the VM restarts." + said; }
   else if (labsAgain) { kind = "warn"; note = "The lab tools aren't installed in Meshly's VM: setting this Mac up again installs them. Apps running here move to other laptops while it runs." + said; }
   else if (L.share && local.paused) { orb = "warn"; note = "Sharing is paused: labs start here again when you resume."; }
   else if (L.waiting) { kind = "warn"; orb = L.share ? "warn" : ""; note = L.share ? "Labs running here go on, but " + L.waiting + "." : "No lab can come here now: " + L.waiting + "."; }
+  else if (L.share && D && D.waiting) { kind = "warn"; orb = "warn"; note = "Downloading the labs has stopped: " + D.waiting + ". Learners' labs still come here, and those not downloaded yet download when they start."; }
+  else if (L.share && D && !D.ready) { orb = "warn"; info = true; note = "Downloading Edorax's labs first, so learners don't wait for them: " + D.have + " of " + D.total + " ready" + (D.doing ? ", now " + D.doing : "") + ". Learners' labs come here once this is done."; }
   else if (L.share) orb = "ok";
   // Labs are an option most providers won't use: the card is one row, with
   // how they work and, when this laptop can't run them, why, a click away
@@ -841,7 +844,7 @@ function refreshLabs() {
   if ($("labs-detail").innerHTML !== detail) $("labs-detail").html = detail;
   $("labs-note-box").hidden = !note;
   $("labs-note").className = "notice " + kind;
-  $("labs-note").html = note ? icon(kind ? "i-alert" : labsOpen === "why" ? "i-info" : "i-pause") + `<span>${esc(note)}</span>` : "";
+  $("labs-note").html = note ? icon(kind ? "i-alert" : info || labsOpen === "why" ? "i-info" : "i-pause") + `<span>${esc(note)}</span>` : "";
   $("labs-about").hidden = !!L.share || labsOpen !== "how";
   // Billing starts when a lab is ready: 1 credit a minute per 256 MB it holds.
   const perMin = labs.filter(i => i.state === "ready").reduce((a, i) => a + Math.max(1, Math.ceil(i.mem_mb/256)), 0);

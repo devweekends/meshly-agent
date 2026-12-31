@@ -78,7 +78,7 @@ func (a *Agent) syncOnce(ctx context.Context, leaving bool) (proto.SyncResponse,
 
 	body, _ := json.Marshal(proto.SyncRequest{HaveVersion: have, Leaving: leaving, Instances: insts, Host: host,
 		OfferCPUMilli: offerCPU, OfferMemMB: offerMem, RuntimeError: runtimeErr, Samples: samples, Builds: builds,
-		VPS: a.vpsReports(), VPSPrefetch: a.prefetchReports(), Labs: a.labs.reports()})
+		VPS: a.vpsReports(), VPSPrefetch: a.prefetchReports(), Labs: a.labs.reports(), LabsPrefetch: a.labs.prefetchReport()})
 	reqCtx, cancel := context.WithTimeout(ctx, 35*time.Second) // the server holds at most -hold (10 s by default)
 	defer cancel()
 	var kicked atomic.Bool

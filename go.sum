@@ -4,6 +4,8 @@ github.com/andydunstall/yamux v0.1.6 h1:yNobhHiFaiXp8HVnGXNiICxoJAA+3m/BHaVvqPZ2
 github.com/andydunstall/yamux v0.1.6/go.mod h1:mSecAVTYsf15tbuJhLjJpasCxZvnJVXQdzj95KqhwyA=
 github.com/devweekends/meshly-control-plane v0.0.0-20261228113053-b21f9f6d9508 h1:Z+fgrKjetwVhxsTfqEXkdMZAUU4IujHUNHL4AAIHM8g=
 github.com/devweekends/meshly-control-plane v0.0.0-20261228113053-b21f9f6d9508/go.mod h1:QOM/zxdnH7ziQyZg10luywfdvzC9foKphEwOgSppbBI=
+github.com/devweekends/meshly-control-plane v0.0.0-20261231105153-a76e56c9036d h1:jxYBCGI8h9DuX1ssmeD/9NTlW1jMKSnC65DsXYJCkFA=
+github.com/devweekends/meshly-control-plane v0.0.0-20261231105153-a76e56c9036d/go.mod h1:QOM/zxdnH7ziQyZg10luywfdvzC9foKphEwOgSppbBI=
 github.com/gorilla/websocket v1.5.3 h1:saDtZ6Pbx/0u+bgYQ3q96pZgCzfhKXGPqt7kZ72aNNg=
 github.com/gorilla/websocket v1.5.3/go.mod h1:YR8l580nyteQvAITg2hZ9XVh4b55+EU/adAjf1fMHhE=
 github.com/jchv/go-webview2 v0.0.0-20260205173254-56598839c808 h1:ftnsTqIUH57XQEF+PnXX9++nlHCzdkuB5zbWyMMruZo=

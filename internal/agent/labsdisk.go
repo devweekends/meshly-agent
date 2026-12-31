@@ -43,6 +43,9 @@ type localStatus struct {
 type localLabs struct {
 	proto.LocalLabs
 	Disk *labsDisk `json:"disk,omitempty"` // nil without the lab tools
+	// Downloads: how far the labs' downloads are (labsprefetch.go), while
+	// the owner shares the machine with labs; nil when it can't run them.
+	Downloads *labsDownloads `json:"downloads,omitempty"`
 }
 
 // budgetMB is the most the lab store keeps (0: no limit).

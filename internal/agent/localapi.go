@@ -272,6 +272,10 @@ func (a *Agent) localStatus() localStatus {
 	}
 	labsOK, labsWhy := a.labsPossible()
 	labsDisk := a.labs.disk()
+	var labsDownloads *labsDownloads
+	if a.labsShare.Load() {
+		labsDownloads = a.labs.downloads()
+	}
 	host := a.host.Last()
 	cores := float64(runtime.NumCPU())
 	maxCPU, maxMem := a.host.MaxOffer()
@@ -306,7 +310,7 @@ func (a *Agent) localStatus() localStatus {
 	}
 	// Lab sessions kept here (labs.go): the size of their machines, not
 	// whose they are. While paused or not shared, none run (labsLoop).
-	st.Labs = localLabs{Disk: labsDisk, LocalLabs: proto.LocalLabs{Share: a.labsShare.Load(), Possible: labsOK, Problem: labsWhy, NoTools: a.labs == nil, Waiting: a.labs.diskWait(),
+	st.Labs = localLabs{Disk: labsDisk, Downloads: labsDownloads, LocalLabs: proto.LocalLabs{Share: a.labsShare.Load(), Possible: labsOK, Problem: labsWhy, NoTools: a.labs == nil, Waiting: a.labs.diskWait(),
 		Internet: a.sandboxInternet.Load(), InternetProblem: a.labs.sandboxNetProblem()}}
 	if !st.Paused && st.Labs.Share {
 		for _, l := range a.desired.Labs {

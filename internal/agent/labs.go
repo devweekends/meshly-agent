@@ -206,6 +206,11 @@ type labManager struct {
 	jailKernel string // jailed: the kernel, in the store, hard-linked into each jail
 	ids        labIDs // jailed: the users the machines run as
 
+	// bakeMu: one bake at a time, since bakes share the download caches;
+	// pre: the labs' downloads, made ahead (labsprefetch.go).
+	bakeMu sync.Mutex
+	pre    labPrefetchState
+
 	sandboxOnce  sync.Once
 	sandboxOK    bool // the guest agent answers the sandbox ops (canSandbox)
 	sandboxNetOK bool // and the net op (canSandboxNet)
@@ -1840,40 +1845,24 @@ const bakeTrap = `trap 's=$?; echo "the build stopped at: $BASH_COMMAND (exit $s
 // bake fills mnt with the image's files after its packages and build script.
 // The first bake of an image and script keeps its result (bakedImage); later
 // ones start from that, with no network. Whichever it starts from must be
-// built for this machine's CPU (imageForThisCPU).
+// built for this machine's CPU (imageForThisCPU). One bake runs at a time:
+// they share the download caches (labsprefetch.go).
 func (m *labManager) bake(machine proto.LabMachineSpec, mnt, name string) error {
-	machine.Image = qualified(machine.Image)
-	podman := func(args ...string) (string, error) {
-		out, err := exec.Command(m.podman, args...).CombinedOutput()
-		return strings.TrimSpace(string(out)), err
-	}
+	m.bakeMu.Lock()
+	defer m.bakeMu.Unlock()
+	podman := m.podmanOut
 	podman("rm", "-f", name)
 	defer podman("rm", "-f", name)
-	if script := installScript(machine.Packages) + machine.Build; strings.TrimSpace(script) != "" {
-		baked := bakedImage(machine.Image, script)
-		if _, err := podman("image", "exists", baked); err == nil {
-			if err := imageForThisCPU(podman, baked, machine.Image); err != nil {
-				return err
-			}
-			if out, err := podman("create", "--name", name, baked, "/bin/true"); err != nil { // never run: only exported
-				return fmt.Errorf("%s", lastLines(out, 3))
-			}
-		} else {
-			if err := imageForThisCPU(podman, machine.Image, machine.Image); err != nil {
-				return err
-			}
-			if out, err := podman("run", "--name", name, "--network", "host", "--entrypoint", "bash", machine.Image, "-c", bakeTrap+script); err != nil {
-				return fmt.Errorf("packages and build: %s", lastLines(out, 3))
-			}
-			if out, err := podman("commit", "-q", name, baked); err != nil {
-				log.Printf("labs: keeping the bake of %s: %s", machine.Image, lastLines(out, 2)) // the next bake downloads again
-			}
+	src, ran, err := m.bakeSource(machine, name)
+	if err != nil {
+		return err
+	}
+	if !ran { // the container name holds the result of a bake that ran
+		args := []string{"create", "--name", name, src}
+		if src != qualified(machine.Image) {
+			args = append(args, "/bin/true") // never run: only exported
 		}
-	} else {
-		if err := imageForThisCPU(podman, machine.Image, machine.Image); err != nil {
-			return err
-		}
-		if out, err := podman("create", "--name", name, machine.Image); err != nil {
+		if out, err := podman(args...); err != nil {
 			return fmt.Errorf("%s", lastLines(out, 3))
 		}
 	}
@@ -1896,7 +1885,52 @@ func (m *labManager) bake(machine proto.LabMachineSpec, mnt, name string) error 
 	if err := untar.Wait(); err != nil {
 		return fmt.Errorf("tar: %v %s", err, lastLines(untarErr.String(), 2))
 	}
+	// The download caches were mounted on empty folders: not the lab's files.
+	for _, d := range bakeMountPoints {
+		os.Remove(filepath.Join(mnt, d))
+	}
 	return nil
+}
+
+// podmanOut runs podman and returns its output, trimmed.
+func (m *labManager) podmanOut(args ...string) (string, error) {
+	out, err := exec.Command(m.podman, args...).CombinedOutput()
+	return strings.TrimSpace(string(out)), err
+}
+
+// bakeSource makes sure the image a lab machine's disk comes from is on this
+// machine, built for its CPU, and names it: the lab's image itself, pulled
+// when missing, or with packages or a build script its bake (bakedImage),
+// made when missing in a container called name. ran says it was made now:
+// the container then holds the result; with src "", its image could not be
+// kept, so the next bake downloads again.
+func (m *labManager) bakeSource(machine proto.LabMachineSpec, name string) (src string, ran bool, err error) {
+	machine.Image = qualified(machine.Image)
+	podman := m.podmanOut
+	script := installScript(machine.Packages) + machine.Build
+	if strings.TrimSpace(script) == "" {
+		return machine.Image, false, imageForThisCPU(podman, machine.Image, machine.Image)
+	}
+	baked := bakedImage(machine.Image, script)
+	if _, err := podman("image", "exists", baked); err == nil {
+		return baked, false, imageForThisCPU(podman, baked, machine.Image)
+	}
+	if err := imageForThisCPU(podman, machine.Image, machine.Image); err != nil {
+		return "", false, err
+	}
+	// The script run is the one named in the bake's key, but for how it
+	// fetches: with this machine's caches, each package list, package and
+	// release file comes down once for every lab (labsprefetch.go).
+	run := append([]string{"run", "--name", name, "--network", "host"}, m.bakeMounts(machine.Image)...)
+	run = append(run, "--entrypoint", "bash", machine.Image, "-c", bakeTrap+m.bakeScript(machine.Packages)+machine.Build)
+	if out, err := podman(run...); err != nil {
+		return "", false, fmt.Errorf("packages and build: %s", lastLines(out, 3))
+	}
+	if out, err := podman("commit", "-q", name, baked); err != nil {
+		log.Printf("labs: keeping the bake of %s: %s", machine.Image, lastLines(out, 2)) // the next bake downloads again
+		return "", true, nil
+	}
+	return baked, true, nil
 }
 
 // imageForThisCPU makes sure image (pulled first when this machine lacks it)
@@ -2168,6 +2202,7 @@ func (a *Agent) labsLoop(ctx context.Context) {
 		a.mu.Lock()
 		want := append([]proto.LabSpec(nil), a.desired.Labs...)
 		warm := a.desired.SandboxTemplates
+		prefetch := a.desired.LabPrefetch
 		fresh := a.vpsFresh
 		a.mu.Unlock()
 		// The owner comes first: while sharing is paused, or they don't share
@@ -2182,6 +2217,8 @@ func (a *Agent) labsLoop(ctx context.Context) {
 			a.labs.reconcile(ctx, want)
 			if !a.paused.Load() && a.labsShare.Load() {
 				a.labs.warm(ctx, warm) // agent sandboxes' templates, made ahead (sandboxes.go)
+				// The labs' downloads, made before this machine takes lab sessions (labsprefetch.go).
+				a.labs.prefetch(ctx, prefetch, func() bool { return !a.paused.Load() && a.labsShare.Load() })
 			}
 		}
 		// Short of room on the owner's disk, idle templates go, once a minute

@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/devweekends/meshly-agent/internal/labsvm"
 	"github.com/devweekends/meshly-agent/internal/version"
 	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
@@ -47,6 +48,9 @@ func (a *Agent) syncOnce(ctx context.Context, leaving bool) (proto.SyncResponse,
 		}
 	}
 	host.Labs, host.LabsError, host.Arch = a.labs.hostInfo()
+	if host.Labs && labsVM().Kind == labsvm.PVM {
+		host.LabsVM = proto.LabsVMPVM // the control plane places sessions on machines with KVM first
+	}
 	host.Sandboxes = host.Labs && a.labs.canSandbox()                                           // decision 0046 (sandboxes.go)
 	host.SandboxInternet = host.Sandboxes && a.labs.canSandboxNet() && a.sandboxInternet.Load() // decision 0049 (sandboxnet.go)
 	host.SandboxPause = host.Sandboxes                                                          // decision 0061 (sandboxpause.go)

@@ -34,7 +34,8 @@ import (
 )
 
 var (
-	fcBin    = flag.String("firecracker", "", "the firecracker binary")
+	fcBin    = flag.String("firecracker", "", "the firecracker binary (or cloud-hypervisor's, with -vmm cloud-hypervisor)")
+	vmmName  = flag.String("vmm", "firecracker", "what runs the machines: firecracker or cloud-hypervisor")
 	kernel   = flag.String("kernel", "", "an uncompressed guest kernel (vmlinux)")
 	rootfs   = flag.String("rootfs", "", "an ext4 root filesystem with systemd and bash")
 	guestBin = flag.String("guest", "", "the labguest binary, built for this CPU")
@@ -101,7 +102,7 @@ func main() {
 	note("disk copy (reflink)", "%s", ms(time.Since(t)))
 	t = time.Now()
 	m, err := microvm.Boot(ctx, microvm.Config{
-		Firecracker: *fcBin, Dir: base, Kernel: *kernel, BootArgs: *bootArgs,
+		VMM: vmm(), Firecracker: *fcBin, Dir: base, Kernel: *kernel, BootArgs: *bootArgs,
 		VCPUs: *vcpus, MemMiB: *memMiB, GuestCID: 3,
 	})
 	must(err)
@@ -167,7 +168,7 @@ func main() {
 		must(cloneDisk(baseDisk, filepath.Join(store.Dir, fmt.Sprintf("copy-%d.ext4", i)), dir))
 		cloned := time.Since(t)
 		t = time.Now()
-		c, err := microvm.Restore(ctx, microvm.Config{Firecracker: *fcBin, Dir: dir}, snap, mem)
+		c, err := microvm.Restore(ctx, microvm.Config{VMM: vmm(), Firecracker: *fcBin, Dir: dir}, snap, mem)
 		must(err)
 		loaded := time.Since(t)
 		p, err := waitReady(ctx, c, 30*time.Second)
@@ -394,4 +395,12 @@ func must(err error) {
 	if err != nil {
 		log.Fatalf("labspike: %v", err)
 	}
+}
+
+// vmm is what -vmm names.
+func vmm() microvm.VMM {
+	if *vmmName == string(microvm.CloudHypervisor) {
+		return microvm.CloudHypervisor
+	}
+	return microvm.Firecracker
 }

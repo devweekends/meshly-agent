@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // Jail runs a machine the way Firecracker's production setup does, inside a
@@ -183,5 +184,77 @@ func (m *Machine) inside(path string) (string, error) {
 	if err != nil || rel == ".." || strings.HasPrefix(rel, "../") || filepath.IsAbs(rel) {
 		return "", fmt.Errorf("microvm: %s is not in the machine's jail", path)
 	}
+	if m.vmm == CloudHypervisor {
+		return chDir + "/" + rel, nil // the root is mounted there (runArgsCH)
+	}
 	return "/" + rel, nil
+}
+
+// runArgsCH is podman's command line for a jailed machine that Cloud
+// Hypervisor runs: the same container as runArgs', without the jailer, which
+// starts nothing but Firecracker. Podman does its part: Cloud Hypervisor
+// runs as the machine's own user (UID), with its supplementary groups
+// cleared but /dev/kvm's, in a container whose root holds nothing but
+// Cloud Hypervisor (MakeCHRoot), the machine's root mounted at /vm, no
+// capabilities (with a TAP, NET_ADMIN alone: Cloud Hypervisor brings its TAP
+// up itself, in the lab's own network namespace), and Cloud Hypervisor's own
+// seccomp filters on.
+func (j *Jail) runArgsCH(dir string, memMiB int, tap bool) ([]string, error) {
+	args, err := j.runArgs(dir, memMiB, tap) // its checks, and the options both share
+	if err != nil {
+		return nil, err
+	}
+	var kept []string
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--cap-add", "--tmpfs", "-v":
+			i++ // the jailer's
+			continue
+		case "--rootfs":
+			kept = append(kept, args[i])
+			continue
+		}
+		if args[i] == j.VMMRoot { // the end of the options
+			break
+		}
+		kept = append(kept, args[i])
+	}
+	kvm := "kvm"
+	if st, err := os.Stat("/dev/kvm"); err == nil {
+		if sys, ok := st.Sys().(*syscall.Stat_t); ok {
+			kvm = strconv.Itoa(int(sys.Gid))
+		}
+	}
+	kept = append(kept, "--user", strconv.Itoa(j.UID)+":"+strconv.Itoa(j.GID), "--group-add", kvm,
+		"-v", filepath.Join(dir, JailRootName)+":"+chDir, "--workdir", chDir)
+	if tap {
+		kept = append(kept, "--cap-add", "NET_ADMIN")
+	}
+	return append(kept, j.VMMRoot, "/cloud-hypervisor", "--api-socket", "path="+chDir+"/"+APISocket), nil
+}
+
+// MakeCHRoot makes dir the root of the containers jailed machines run in
+// when Cloud Hypervisor runs them (runArgsCH): Cloud Hypervisor, and what
+// Podman mounts on.
+func MakeCHRoot(dir, ch string) error {
+	if err := os.RemoveAll(dir); err != nil {
+		return err
+	}
+	for _, d := range []string{"dev", "proc", "sys", "run", "tmp", "etc", "var/tmp", strings.TrimPrefix(chDir, "/")} {
+		if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
+			return err
+		}
+	}
+	for _, f := range []string{"etc/hosts", "etc/hostname", "etc/resolv.conf", "etc/passwd", "etc/group"} {
+		if err := os.WriteFile(filepath.Join(dir, f), nil, 0o644); err != nil {
+			return err
+		}
+	}
+	if err := os.Symlink("/proc/mounts", filepath.Join(dir, "etc/mtab")); err != nil {
+		return err
+	}
+	if err := copyFile(ch, filepath.Join(dir, "cloud-hypervisor"), 0o755); err != nil {
+		return err
+	}
+	return os.Chmod(dir, 0o755)
 }

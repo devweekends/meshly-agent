@@ -227,6 +227,7 @@ from any computer (Linux, macOS, Windows: login and ssh).
   meshly labs on | off                                  run Edorax learners' labs here (and no apps), or stop
   meshly labs disk GB                                   the most disk prepared labs may take here
   meshly labs internet on | off                         let agent sandboxes here reach the websites they list, or not
+  meshly labs pvm                                       labs on an x86-64 server without hardware virtualization (PVM's kernel; a reboot)
   meshly ssh NAME [COMMAND] | ssh config NAME          your VPSs (after meshly login)
   meshly version                                        which release this is
 `
@@ -246,8 +247,12 @@ func labsCmd(args []string) {
 		labsDiskCmd(args[1:])
 		return
 	}
+	if len(args) > 0 && args[0] == "pvm" {
+		labsPVM(args[1:]) // labspvm.go
+		return
+	}
 	if len(args) != 1 || (args[0] != "on" && args[0] != "off") {
-		die("usage: meshly labs on | off | disk GB | internet on | internet off")
+		die("usage: meshly labs on | off | disk GB | internet on | internet off | pvm")
 	}
 	st, err := local("POST", "/local/labs", map[string]bool{"share": args[0] == "on"})
 	if err != nil {

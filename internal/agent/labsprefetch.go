@@ -348,9 +348,11 @@ func (m *labManager) prefetchOne(spec proto.LabMachineSpec) error {
 	machine := m.prepared(spec) // a VM's image and packages, as its disk is made
 	m.bakeMu.Lock()
 	defer m.bakeMu.Unlock()
-	m.podmanOut("rm", "-f", labPrefetchName)
-	defer m.podmanOut("rm", "-f", labPrefetchName)
-	src, _, err := m.bakeSource(machine, labPrefetchName)
+	p := &bakePodman{m: m, name: labPrefetchName} // on the bake's network, as a session's bake (buildnet.go)
+	defer p.close()
+	p.run("rm", "-f", labPrefetchName)
+	defer p.run("rm", "-f", labPrefetchName)
+	src, _, err := m.bakeSource(p, machine)
 	if err != nil {
 		return err
 	}

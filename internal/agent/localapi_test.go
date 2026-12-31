@@ -119,7 +119,7 @@ func TestLabEvict(t *testing.T) {
 	if m.evict("lab_a", "x") {
 		t.Fatal("stopped twice")
 	}
-	m.reconcile(context.Background(), []proto.LabSpec{spec})
+	m.reconcile(context.Background(), []proto.LabSpec{spec}, true)
 	if ready.report.State != proto.LabFailed || m.sessions["lab_a"] != ready {
 		t.Fatalf("a stopped session started again: %+v", ready.report)
 	}

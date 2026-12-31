@@ -216,6 +216,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		a.labs.storeMB = max(0, a.cfg.LabsStoreGB) << 10
 	}
 	if a.labs != nil {
+		a.labs.copier = a.vps                      // volumes' copies go through its copy endpoints (decision 0067)
 		a.labs.internetOK = a.sandboxInternet.Load // the owner's choice (meshly labs internet on)
 		// The app reports every few seconds; a figure some minutes old still
 		// says more about the owner's disk than none, an older one doesn't
@@ -257,6 +258,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	go a.vpsLoop(ctx)
 	go a.labsLoop(ctx)
 	go a.copyLoop(ctx)
+	go a.volumeCopyLoop(ctx) // sandbox volumes' copies (decision 0067)
 	go a.logLoop(ctx)
 	go a.tunnelLoop(ctx)
 	if a.cfg.LocalAddr != "" {

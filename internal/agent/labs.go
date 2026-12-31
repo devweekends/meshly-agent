@@ -195,6 +195,9 @@ type labManager struct {
 	// the desktop app last measured it (a Mac's VM grows on the Mac's disk),
 	// or -1 when nothing measures it there.
 	hostFreeMB func() int
+	// openBuildNet makes a bake's network (buildnet.go, decision 0068);
+	// nil: startBuildNet. Tests give one without a namespace.
+	openBuildNet func(name string) (*buildNet, error)
 
 	mu        sync.Mutex
 	store     *vpsdisk.Store
@@ -217,11 +220,29 @@ type labManager struct {
 	sandboxOnce  sync.Once
 	sandboxOK    bool // the guest agent answers the sandbox ops (canSandbox)
 	sandboxNetOK bool // and the net op (canSandboxNet)
+	sandboxDial  bool // and the dial op (canSandboxPreview)
+	sandboxEnvOK bool // and an init's CA and variables (canSandboxSecrets)
+	sandboxVolOK bool // and the mount op (canSandboxVolumes)
 	warming      bool // warm's goroutine is making templates
 	warmTried    map[string]time.Time
+	buildLogs    map[string]string // the end of each Dockerfile's last build here, by its image (sandboxdockerfile.go)
+	volBusy      map[string]string // each volume a session here has, and that session (sandboxvolumes.go)
+	// Volumes' copies (decision 0067, sandboxvolumecopies.go): they go
+	// through the VPS manager's copy endpoints (copier); copyKick has them
+	// sent at once, when a sandbox with volumes stops.
+	copier      *vpsManager
+	copyKick    chan struct{}
+	volCopies   volumeCopies
+	reflinkOnce sync.Once
+	reflinkOK   bool
 	// internetOK says whether the machine's owner lets sandboxes reach the
 	// internet from it (meshly labs internet on; the agent's owner choices).
 	internetOK func() bool
+
+	// The certificate authority that signs for the websites sandboxes have
+	// API keys for (sandboxkeys.go), read or made once.
+	caOnce sync.Once
+	ca     *sandboxCA
 }
 
 type labSession struct {
@@ -242,6 +263,20 @@ type labSession struct {
 	inet     *sandboxNet
 	inetKey  string
 	inetBusy atomic.Bool // a setInternet is under way (kickInternet)
+	// A paused sandbox (sandboxpause.go): its folder in store/paused, where
+	// its disk is once it has paused; whether that folder stays when the
+	// session goes (the owner stopped sharing for a while); and how it last
+	// woke, for its ready report.
+	paused     string
+	keepPaused bool
+	woke       string
+	// A template's build (LabSpec.TemplateOnly, sandboxdockerfile.go): the
+	// end of its Dockerfile's build output, for its report.
+	buildLog string
+	// A sandbox's volumes (sandboxvolumes.go): how many spare disks its
+	// machine has, and the volumes mounted in it while it runs.
+	slots   int
+	mounted []proto.LabVolume
 }
 
 type labTemplate struct {
@@ -302,7 +337,8 @@ func newLabManager(t labTools, podman, local string, vm LabsVM, stateDir string,
 		vm.Packages = DefaultLabsVMPackages
 	}
 	m := &labManager{fc: fc, kernel: kernel, guest: guest, vmm: t.VMM, jail: t.Jail, jailer: jailer, podman: podman, local: local, vm: vm, dir: filepath.Join(stateDir, "labs"),
-		notify: notify, sessions: map[string]*labSession{}, templates: map[string]*labTemplate{}, storeMB: DefaultLabsStoreGB << 10}
+		notify: notify, sessions: map[string]*labSession{}, templates: map[string]*labTemplate{}, storeMB: DefaultLabsStoreGB << 10,
+		copyKick: make(chan struct{}, 1)}
 	if why := m.check(); why != "" {
 		m.setProblem(why)
 		log.Printf("labs: this machine can't run labs: %s", why)
@@ -376,7 +412,8 @@ func (m *labManager) ensureOpen() {
 
 // open reads the tools for the templates' key and opens the disk store. It
 // also stops machines and networks a previous run of the agent left behind:
-// sessions don't survive a restart.
+// sessions don't survive a restart. Paused sandboxes do (sandboxpause.go):
+// their folders stay, unless they are older than any paused sandbox is kept.
 func (m *labManager) open() string {
 	h := sha256.New()
 	for _, f := range []string{m.fc, m.kernel, m.guest} {
@@ -408,11 +445,12 @@ func (m *labManager) open() string {
 	for _, d := range []string{run, sessions, jails, tools} {
 		os.RemoveAll(d)
 	}
-	for _, d := range []string{run, sessions, filepath.Join(st.Dir, "templates"), jails, tools} {
+	for _, d := range []string{run, sessions, filepath.Join(st.Dir, "templates"), jails, tools, m.pausedRoot()} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return err.Error()
 		}
 	}
+	m.removeOldPaused()
 	if m.jail {
 		vmm := filepath.Join(m.dir, "vmm")
 		makeRoot := func() error { return microvm.MakeVMMRoot(vmm, m.jailer, m.fc) }
@@ -827,7 +865,10 @@ func (m *labManager) reports() []proto.LabReport {
 }
 
 // reconcile makes this machine's sessions what the control plane lists.
-func (m *labManager) reconcile(ctx context.Context, want []proto.LabSpec) {
+// sharing says the owner shares the machine with labs now: when not (want
+// is then nil), paused sandboxes' folders stay for when they share again;
+// when they do, folders no listed sandbox claims go (sweepPaused).
+func (m *labManager) reconcile(ctx context.Context, want []proto.LabSpec, sharing bool) {
 	if m == nil {
 		return
 	}
@@ -853,8 +894,15 @@ func (m *labManager) reconcile(ctx context.Context, want []proto.LabSpec) {
 				s.report.State, s.report.Error = proto.LabFailed, "this machine can't run labs: "+why
 				continue
 			}
+			if spec.Sandbox {
+				m.findPaused(s) // a paused sandbox, after the agent's restart (sandboxpause.go)
+				if spec.Paused && s.paused == "" {
+					s.report.State, s.report.Error = proto.LabFailed, "its saved memory and disk are gone from this machine"
+					continue
+				}
+			}
 			if spec.Power == proto.VPSOn {
-				m.startLocked(ctx, s, true)
+				m.startLocked(ctx, s, len(s.disks) == 0)
 			} else {
 				s.report.State = proto.LabStopped
 			}
@@ -866,6 +914,8 @@ func (m *labManager) reconcile(ctx context.Context, want []proto.LabSpec) {
 		}
 		m.kickInternet(s)
 		switch {
+		case spec.Power != proto.VPSOn && s.report.State == proto.LabReady && spec.Sandbox && len(spec.Machines) == 1:
+			m.pauseLocked(s) // a sandbox switched off pauses (sandboxpause.go)
 		case spec.Power != proto.VPSOn && s.report.State == proto.LabReady:
 			m.stopLocked(s)
 		case spec.Power == proto.VPSOn && s.report.State == proto.LabStopped:
@@ -874,9 +924,13 @@ func (m *labManager) reconcile(ctx context.Context, want []proto.LabSpec) {
 	}
 	for id, s := range m.sessions {
 		if !wanted[id] {
+			s.keepPaused = !sharing
 			m.dropLocked(s)
 			delete(m.sessions, id)
 		}
+	}
+	if sharing && m.opened && m.problem() == "" {
+		m.sweepPaused()
 	}
 }
 
@@ -887,9 +941,24 @@ func (m *labManager) dropLocked(s *labSession) {
 	if s.cancel != nil {
 		s.cancel()
 	}
-	if !s.busy {
-		m.cleanup(s)
+	if s.busy {
+		return
 	}
+	// A sandbox's volumes are written out before its machine stops
+	// (sandboxvolumes.go): what it wrote last is kept.
+	if vm, vols := volumeMachine(s); vm != nil {
+		s.busy = true
+		go func() {
+			letGoVolumes(vm, vols, 0)
+			m.mu.Lock()
+			s.busy = false
+			m.cleanup(s)
+			m.mu.Unlock()
+			m.notify()
+		}()
+		return
+	}
+	m.cleanup(s)
 }
 
 // stopMachines stops a session's machines, all at once, and gives back what
@@ -924,15 +993,23 @@ func (m *labManager) stopMachines(s *labSession) {
 		removeNetNS(s.netns)
 		s.netns = ""
 	}
+	m.releaseVolumes(s)
 }
 
 func (m *labManager) cleanup(s *labSession) {
 	m.stopMachines(s)
 	os.RemoveAll(s.dir)
 	for _, d := range s.disks {
+		if s.keepPaused && s.paused != "" && filepath.Dir(d) == s.paused {
+			continue
+		}
 		os.Remove(d)
 	}
 	s.disks = map[string]string{}
+	if s.paused != "" && !s.keepPaused {
+		os.RemoveAll(s.paused)
+	}
+	s.paused = ""
 }
 
 func (m *labManager) progress(s *labSession, step string, percent int, detail string) {
@@ -949,9 +1026,12 @@ func (m *labManager) startLocked(ctx context.Context, s *labSession, fresh bool)
 	s.report.State, s.report.Error = proto.LabPreparing, ""
 	go func() {
 		var err error
-		if len(s.spec.Machines) == 1 {
+		switch {
+		case s.spec.TemplateOnly:
+			err = m.buildOnly(sctx, s) // decision 0065 (sandboxdockerfile.go)
+		case len(s.spec.Machines) == 1:
 			err = m.startOne(sctx, s, fresh)
-		} else {
+		default:
 			err = m.startMany(sctx, s, fresh)
 		}
 		m.mu.Lock()
@@ -962,9 +1042,10 @@ func (m *labManager) startLocked(ctx context.Context, s *labSession, fresh bool)
 		case err != nil:
 			log.Printf("labs: %s: %v", s.spec.ID, err)
 			m.stopMachines(s)
-			s.report = proto.LabReport{ID: s.spec.ID, Generation: s.spec.Generation, State: proto.LabFailed, Error: err.Error()}
+			s.report = proto.LabReport{ID: s.spec.ID, Generation: s.spec.Generation, State: proto.LabFailed, Error: err.Error(), Log: s.buildLog}
 		default:
-			s.report = proto.LabReport{ID: s.spec.ID, Generation: s.spec.Generation, State: proto.LabReady}
+			s.report = proto.LabReport{ID: s.spec.ID, Generation: s.spec.Generation, State: proto.LabReady, Woke: s.woke, Log: s.buildLog}
+			s.woke = ""
 			m.kickInternet(s) // its list may have changed while it started
 		}
 		m.mu.Unlock()
@@ -1037,6 +1118,12 @@ func (m *labManager) prepared(machine proto.LabMachineSpec) proto.LabMachineSpec
 		// sandboxnet.go): machines not jailed have none, nor the internet.
 		machine.NIC = false
 	}
+	// Spare disks for volumes (sandboxvolumes.go), only where its guest
+	// agent mounts them: elsewhere its template keeps its key.
+	machine.VolumeSlots = min(max(machine.VolumeSlots, 0), proto.LabVolumeSlotsMax)
+	if machine.VolumeSlots > 0 && (machine.VM || !m.canSandboxVolumes()) {
+		machine.VolumeSlots = 0
+	}
 	if !machine.VM {
 		return machine
 	}
@@ -1054,6 +1141,7 @@ func (m *labManager) startOne(ctx context.Context, s *labSession, fresh bool) er
 	machine := m.prepared(s.spec.Machines[0])
 	dir, uid := m.claim(s, 0, machine.Name)
 	var vm *microvm.Machine
+	var vols []proto.LabVolume
 	if fresh {
 		m.progress(s, "image", 5, "preparing the lab")
 		t, err := m.template(ctx, "snap", machine, func(step string, percent int, detail string) { m.progress(s, step, percent, detail) })
@@ -1061,6 +1149,9 @@ func (m *labManager) startOne(ctx context.Context, s *labSession, fresh bool) er
 			return err
 		}
 		m.progress(s, "boot", 90, "starting the machine")
+		if vols, err = m.sessionVolumes(ctx, s, machine); err != nil {
+			return err
+		}
 		disk, err := m.sessionDisk(s, machine.Name, filepath.Join(t.dir, microvm.DiskName))
 		if err != nil {
 			return err
@@ -1072,21 +1163,21 @@ func (m *labManager) startOne(ctx context.Context, s *labSession, fresh bool) er
 		}
 		labelJail(&cfg, s, machine.Name)
 		cfg.MemMiB = machine.MemMB
-		if machine.NIC && cfg.Jail != nil {
-			// Its snapshot opens its network card's TAP by name: in a
-			// namespace of its own, with nothing else (sandboxnet.go).
-			ns := labNetNS(s.spec.ID)
-			m.mu.Lock()
-			s.netns = ns
-			m.mu.Unlock()
-			if err := makeSandboxNetNS(ns, uid); err != nil {
-				return err
-			}
-			cfg.TAP, cfg.MAC, cfg.Jail.NetNS = sandboxTAP, sandboxMAC, "/run/netns/"+ns
+		// Its snapshot opens its spare disks by name: its volumes', or
+		// empty ones of its own (sandboxvolumes.go).
+		if err := m.slotFiles(s, cfg, uid, machine.VolumeSlots, vols); err != nil {
+			return err
+		}
+		// Its snapshot opens its network card's TAP by name: in a namespace
+		// of its own, with nothing else (sandboxnet.go).
+		if err := m.sandboxNIC(s, machine, &cfg, uid); err != nil {
+			return err
 		}
 		if vm, err = microvm.Restore(ctx, cfg, inRoot(cfg, snap), inRoot(cfg, mem)); err != nil {
 			return err
 		}
+	} else if s.spec.Sandbox {
+		return m.resumeOne(ctx, s, machine, dir, uid) // a paused sandbox (sandboxpause.go)
 	} else {
 		m.progress(s, "boot", 50, "starting the machine again")
 		m.mu.Lock()
@@ -1111,7 +1202,10 @@ func (m *labManager) startOne(ctx context.Context, s *labSession, fresh bool) er
 		return err
 	}
 	if fresh && s.spec.Sandbox {
-		return m.sandboxStart(ctx, s, machine, vm)
+		if err := m.sandboxStart(ctx, s, machine, vm); err != nil {
+			return err
+		}
+		return m.mountVolumes(ctx, s, vm, vols, true)
 	}
 	if fresh {
 		return m.freshCopy(ctx, s.spec, machine, vm)
@@ -1368,6 +1462,9 @@ func (m *labManager) bootScripts(ctx context.Context, machines []proto.LabMachin
 func (m *labManager) templateKey(kind string, machine proto.LabMachineSpec) string {
 	parts := map[string]any{"v": 2, "kind": kind, "tools": m.key, "arch": runtime.GOARCH, "image": machine.Image,
 		"packages": machine.Packages, "build": machine.Build, "vm": machine.VM}
+	if machine.Dockerfile != "" { // only then: every other template keeps its key (decision 0065)
+		parts["dockerfile"], parts["files"] = machine.Dockerfile, machine.Files
+	}
 	if machine.VM {
 		parts["init"] = "systemd" // its disk has the guest agent's service, and it boots systemd
 	}
@@ -1382,6 +1479,9 @@ func (m *labManager) templateKey(kind string, machine proto.LabMachineSpec) stri
 	if kind == "snap" {
 		if machine.NIC { // only then: every other template keeps its key
 			parts["nic"] = sandboxTAP + " " + sandboxMAC // its snapshot has the card, and opens the TAP by name
+		}
+		if machine.VolumeSlots > 0 { // only then (decision 0066)
+			parts["slots"] = machine.VolumeSlots // its snapshot has the spare disks, and opens them by name
 		}
 		parts["setup"], parts["boot"], parts["name"] = machine.Setup, machine.Boot, machine.Name
 		parts["mem"], parts["vcpus"] = machine.MemMB, vcpus(machine.CPUs)
@@ -1562,11 +1662,13 @@ func (m *labManager) storeUsedMB() int {
 	if m.store.Image != "" {
 		var st syscall.Statfs_t
 		if syscall.Statfs(m.store.Dir, &st) == nil {
-			return int((st.Blocks - st.Bfree) * uint64(st.Bsize) >> 20)
+			// Volumes are people's own (sandboxvolumes.go): templates never
+			// go to make room for them.
+			return max(0, int((st.Blocks-st.Bfree)*uint64(st.Bsize)>>20)-m.volumesUsedMB())
 		}
 	}
 	used := 0
-	for _, d := range []string{"templates", "sessions"} {
+	for _, d := range []string{"templates", "sessions", "paused"} {
 		filepath.WalkDir(filepath.Join(m.store.Dir, d), func(path string, e os.DirEntry, err error) error {
 			if err == nil && e.Type().IsRegular() {
 				used += vpsdisk.UsedMB(path)
@@ -1635,6 +1737,18 @@ func (m *labManager) build(t *labTemplate, kind string, machine proto.LabMachine
 	defer m.releaseBuild(cfg, disk)
 	progress("boot", 50, "starting the lab's machine for the first time")
 	cfg.BootArgs, cfg.VCPUs, cfg.MemMiB, cfg.GuestCID = bootArgs(machine, machine.Name), vcpus(machine.CPUs), machine.MemMB, 3
+	// A sandbox's spare disks, for volumes (sandboxvolumes.go): empty, in
+	// the machine's folder only while it is made.
+	for _, id := range slotDrives(machine.VolumeSlots) {
+		uid := 0
+		if cfg.Jail != nil {
+			uid = cfg.Jail.UID
+		}
+		if err := spareDisk(filepath.Join(cfg.Root(), microvm.DriveFile(id)), uid, cfg.Jail != nil); err != nil {
+			return fmt.Errorf("the lab's spare disks: %w", err)
+		}
+		cfg.Drives = append(cfg.Drives, id)
+	}
 	vm, err := microvm.Boot(ctx, cfg)
 	if err != nil {
 		return err
@@ -1864,18 +1978,28 @@ func bakedImage(image, script string) string {
 const bakeTrap = `trap 's=$?; echo "the build stopped at: $BASH_COMMAND (exit $s)" >&2' ERR
 `
 
-// bake fills mnt with the image's files after its packages and build script.
-// The first bake of an image and script keeps its result (bakedImage); later
-// ones start from that, with no network. Whichever it starts from must be
-// built for this machine's CPU (imageForThisCPU). One bake runs at a time:
-// they share the download caches (labsprefetch.go).
+// bake fills mnt with the image's files after its packages and build script,
+// or, for a template from a Dockerfile (decision 0065), with the image that
+// Dockerfile builds (bakeDockerfile). The first bake of an image and script
+// keeps its result (bakedImage); later ones start from that, with no network.
+// Whichever it starts from must be built for this machine's CPU
+// (imageForThisCPU). Either way the image's ENV goes in the disk for the
+// guest agent's commands (writeImageEnv). One bake of a lab's image runs at a
+// time: they share the download caches (labsprefetch.go).
 func (m *labManager) bake(machine proto.LabMachineSpec, mnt, name string) error {
+	if machine.Dockerfile != "" {
+		return m.bakeDockerfile(machine, mnt, name) // decision 0065 (sandboxdockerfile.go)
+	}
 	m.bakeMu.Lock()
 	defer m.bakeMu.Unlock()
-	podman := m.podmanOut
+	// Its pulls and its script have the internet through the filter, on a
+	// network of their own (buildnet.go, decision 0068).
+	p := &bakePodman{m: m, name: name}
+	defer p.close()
+	podman := p.run
 	podman("rm", "-f", name)
 	defer podman("rm", "-f", name)
-	src, ran, err := m.bakeSource(machine, name)
+	src, ran, err := m.bakeSource(p, machine)
 	if err != nil {
 		return err
 	}
@@ -1888,6 +2012,21 @@ func (m *labManager) bake(machine proto.LabMachineSpec, mnt, name string) error 
 			return fmt.Errorf("%s", lastLines(out, 3))
 		}
 	}
+	if err := m.export(name, mnt); err != nil {
+		return err
+	}
+	// The download caches were mounted on empty folders: not the lab's files.
+	for _, d := range bakeMountPoints {
+		os.Remove(filepath.Join(mnt, d))
+	}
+	if src == "" { // its bake ran but could not be kept: its variables are its image's
+		src = qualified(machine.Image)
+	}
+	return writeImageEnv(podman, src, mnt)
+}
+
+// export fills mnt with the files of the container name.
+func (m *labManager) export(name, mnt string) error {
 	export := exec.Command(m.podman, "export", name)
 	untar := exec.Command("tar", "-x", "-p", "--numeric-owner", "-f", "-", "-C", mnt)
 	pipe, err := export.StdoutPipe()
@@ -1923,35 +2062,39 @@ func (m *labManager) podmanOut(args ...string) (string, error) {
 // bakeSource makes sure the image a lab machine's disk comes from is on this
 // machine, built for its CPU, and names it: the lab's image itself, pulled
 // when missing, or with packages or a build script its bake (bakedImage),
-// made when missing in a container called name. ran says it was made now:
+// made when missing in the bake's container (p.name), on the bake's network
+// (buildnet.go, decision 0068). ran says it was made now:
 // the container then holds the result; with src "", its image could not be
 // kept, so the next bake downloads again.
-func (m *labManager) bakeSource(machine proto.LabMachineSpec, name string) (src string, ran bool, err error) {
+func (m *labManager) bakeSource(p *bakePodman, machine proto.LabMachineSpec) (src string, ran bool, err error) {
 	machine.Image = qualified(machine.Image)
-	podman := m.podmanOut
+	podman := p.run
 	script := installScript(machine.Packages) + machine.Build
 	if kwokBuild(machine.Build) {
 		script += bakeKwokKey
 	}
 	if strings.TrimSpace(script) == "" {
-		return machine.Image, false, imageForThisCPU(podman, machine.Image, machine.Image)
+		if err := imageForThisCPU(podman, machine.Image, machine.Image); err != nil {
+			return "", false, p.failed(err)
+		}
+		return machine.Image, false, nil
 	}
 	baked := bakedImage(machine.Image, script)
 	if _, err := podman("image", "exists", baked); err == nil {
 		return baked, false, imageForThisCPU(podman, baked, machine.Image)
 	}
 	if err := imageForThisCPU(podman, machine.Image, machine.Image); err != nil {
-		return "", false, err
+		return "", false, p.failed(err)
 	}
 	// The script run is the one named in the bake's key, but for how it
 	// fetches: with this machine's caches, each package list, package and
 	// release file comes down once for every lab (labsprefetch.go).
-	run := append([]string{"run", "--name", name, "--network", "host"}, m.bakeMounts(machine.Image)...)
+	run := append([]string{"run", "--name", p.name}, m.bakeMounts(machine.Image)...)
 	run = append(run, "--entrypoint", "bash", machine.Image, "-c", bakeTrap+m.bakeScript(machine.Packages)+m.bakeKwok(machine.Build)+machine.Build)
 	if out, err := podman(run...); err != nil {
-		return "", false, fmt.Errorf("packages and build: %s", lastLines(out, 3))
+		return "", false, p.failed(fmt.Errorf("packages and build: %s", lastLines(out, 3)))
 	}
-	if out, err := podman("commit", "-q", name, baked); err != nil {
+	if out, err := podman("commit", "-q", p.name, baked); err != nil {
 		log.Printf("labs: keeping the bake of %s: %s", machine.Image, lastLines(out, 2)) // the next bake downloads again
 		return "", true, nil
 	}
@@ -2199,6 +2342,9 @@ func (m *labManager) evict(id, why string) bool {
 	if s == nil || s.busy || s.report.State != proto.LabReady {
 		return false
 	}
+	if vm, vols := volumeMachine(s); vm != nil {
+		letGoVolumes(vm, vols, volumeLetGo) // the owner needs the memory: a little while only
+	}
 	m.stopMachines(s)
 	s.report = proto.LabReport{ID: s.spec.ID, Generation: s.spec.Generation, State: proto.LabFailed, Error: why}
 	return true
@@ -2211,6 +2357,17 @@ func (m *labManager) stopAll() {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	var wg sync.WaitGroup
+	for _, s := range m.sessions {
+		if vm, vols := volumeMachine(s); vm != nil {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				letGoVolumes(vm, vols, volumeLetGo)
+			}()
+		}
+	}
+	wg.Wait()
 	for _, s := range m.sessions {
 		m.stopMachines(s)
 	}
@@ -2229,7 +2386,9 @@ func (a *Agent) labsLoop(ctx context.Context) {
 		want := append([]proto.LabSpec(nil), a.desired.Labs...)
 		warm := a.desired.SandboxTemplates
 		prefetch := a.desired.LabPrefetch
+		gone := a.desired.VolumesGone
 		fresh := a.vpsFresh
+		want = restartFenced(want, a.lastSyncOK, time.Now()) // decision 0067 (sandboxvolumecopies.go)
 		a.mu.Unlock()
 		// The owner comes first: while sharing is paused, or they don't share
 		// this machine with labs, no lab machine runs here, whatever the
@@ -2240,9 +2399,10 @@ func (a *Agent) labsLoop(ctx context.Context) {
 			a.labs.ensureOpen() // the first time the owner shares: the disk store
 		}
 		if fresh { // only once the control plane has answered since this agent started
-			a.labs.reconcile(ctx, want)
+			a.labs.reconcile(ctx, want, !a.paused.Load() && a.labsShare.Load())
 			if !a.paused.Load() && a.labsShare.Load() {
-				a.labs.warm(ctx, warm) // agent sandboxes' templates, made ahead (sandboxes.go)
+				a.labs.warm(ctx, warm)   // agent sandboxes' templates, made ahead (sandboxes.go)
+				a.labs.dropVolumes(gone) // deleted volumes' files (sandboxvolumes.go)
 				// The labs' downloads, made before this machine takes lab sessions (labsprefetch.go).
 				a.labs.prefetch(ctx, prefetch, func() bool { return !a.paused.Load() && a.labsShare.Load() })
 			}

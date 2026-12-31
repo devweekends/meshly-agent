@@ -124,10 +124,14 @@ func TestVPSManagerOlderDisks(t *testing.T) {
 	t.Run("older: set aside", func(t *testing.T) {
 		f := newFakeRT(t)
 		m := newTestVPSManager(t, f)
+		// Its copies open here (one whose copies don't is never set aside:
+		// TestVPSWithSealedCopiesIsNotMadeBlank), and the hub then says
+		// another machine has it: nothing is restored over anything.
+		m.hub = fencedHub(t)
 		d := ownedDisk(t, m, "v-1", 1, 4)
 		os.WriteFile(filepath.Join(d.dir, "marker"), []byte("laptop-1 wrote this"), 0o600)
 		spec := proto.VPSSpec{ID: "v-1", Name: "box", Image: "docker.io/library/ubuntu:24.04", CPUMilli: 500, MemMB: 512, DiskMB: 64,
-			Power: proto.VPSOn, Generation: 3, CopySeq: 6, AdoptGen: 2}
+			Power: proto.VPSOn, Generation: 3, CopySeq: 6, AdoptGen: 2, CopyKey: testCopyKey}
 		// Nothing goes to the hub from it, while it is still in the way.
 		if err := m.takeCopy(context.Background(), spec, d); !errors.Is(err, errNotOwnDisk) {
 			t.Fatalf("a copy from an older disk: %v", err)

@@ -121,3 +121,27 @@ func TestAPISendsJSONAndReportsFaults(t *testing.T) {
 		t.Fatalf("requests:\n%s\nwant:\n%s", strings.Join(seen, "\n"), strings.Join(want, "\n"))
 	}
 }
+
+func TestUpdateDriveOpensItsFileAgain(t *testing.T) {
+	dir := shortDir(t)
+	sock := filepath.Join(dir, APISocket)
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := make(chan string, 1)
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		seen <- r.Method + " " + r.URL.Path + " " + string(b)
+		w.WriteHeader(204)
+	})}
+	go srv.Serve(l)
+	defer srv.Close()
+	m := &Machine{api: newAPI(sock)}
+	if err := m.UpdateDrive(context.Background(), "vol1"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := <-seen, `PATCH /drives/vol1 {"drive_id":"vol1","path_on_host":"vol1.img"}`; got != want {
+		t.Fatalf("got %s, want %s", got, want)
+	}
+}

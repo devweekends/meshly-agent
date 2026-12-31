@@ -130,7 +130,7 @@ func TestLabPrefetch(t *testing.T) {
 		`if grep -qxF "$3" "$D/pullFail" 2>/dev/null; then echo "Error: initializing source docker://$3: no network"; exit 125; fi`, 1)
 	os.WriteFile(filepath.Join(dir, "podman"), []byte(fake), 0o755)
 	os.WriteFile(filepath.Join(dir, "platform"), []byte("/\n"), 0o644)
-	m := &labManager{podman: filepath.Join(dir, "podman"), dir: filepath.Join(dir, "labs"), opened: true,
+	m := &labManager{podman: filepath.Join(dir, "podman"), dir: filepath.Join(dir, "labs"), opened: true, openBuildNet: testBuildNet,
 		vm: LabsVM{Image: "docker.io/library/ubuntu:24.04", Packages: []string{"systemd"}, Images: []string{"alpine:3.20"}}}
 	if r := m.prefetchReport(); r.Ready {
 		t.Fatal("ready before any list came")
@@ -168,12 +168,12 @@ func TestLabPrefetch(t *testing.T) {
 	}
 	b, _ := os.ReadFile(filepath.Join(dir, "calls"))
 	calls := string(b)
-	for _, want := range []string{"run --name cc-labs-prefetch --network host -v ", "commit -q cc-labs-prefetch localhost/cc-labs-bake:", "pull -q docker.io/library/alpine:3.20"} {
+	for _, want := range []string{"run --network ns:/run/netns/cclab-btest --dns 10.66.0.1 --http-proxy=false --name cc-labs-prefetch -v ", "commit -q cc-labs-prefetch localhost/cc-labs-bake:", "pull -q docker.io/library/alpine:3.20"} {
 		if !strings.Contains(calls, want) {
 			t.Fatalf("no %q in the calls:\n%s", want, calls)
 		}
 	}
-	if n := strings.Count(calls, "run --name"); n != 2 {
+	if n := strings.Count(calls, "--http-proxy=false --name"); n != 2 {
 		t.Fatalf("two bakes (the two web machines are one download, and the VM one): %d\n%s", n, calls)
 	}
 	// Listed again: nothing is made again, and the failed one waits.
@@ -187,7 +187,7 @@ func TestLabPrefetch(t *testing.T) {
 		t.Fatalf("downloads: %+v", d)
 	}
 	// Stopped (the owner paused): nothing new starts.
-	m2 := &labManager{podman: m.podman, dir: m.dir, opened: true}
+	m2 := &labManager{podman: m.podman, dir: m.dir, opened: true, openBuildNet: testBuildNet}
 	m2.prefetch(context.Background(), []proto.LabMachineSpec{{Name: "prefetch", Image: "debian:12"}}, func() bool { return false })
 	m2.mu.Lock()
 	for m2.pre.running {
@@ -209,7 +209,7 @@ func TestLabPrefetchShortOfRoom(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "podman"), []byte(fake), 0o755)
 	defer func(mb int) { labPrefetchReserveMB = mb }(labPrefetchReserveMB)
 	labPrefetchReserveMB = 1 << 40
-	m := &labManager{podman: filepath.Join(dir, "podman"), dir: filepath.Join(dir, "labs"), opened: true}
+	m := &labManager{podman: filepath.Join(dir, "podman"), dir: filepath.Join(dir, "labs"), opened: true, openBuildNet: testBuildNet}
 	m.prefetch(context.Background(), []proto.LabMachineSpec{{Name: "prefetch", Image: "debian:12", Packages: []string{"curl"}}}, nil)
 	for i := 0; ; i++ {
 		m.mu.Lock()
@@ -302,4 +302,10 @@ rm -rf "$HOME/.kwok/clusters/warm" # kwokctl delete cluster --name warm
 	if !kwokBuild("kwokctl create cluster --name warm") || kwokBuild("curl -fsSLO https://example.com/v1.0/tool") {
 		t.Fatal("only a build that runs kwokctl gets the new key")
 	}
+}
+
+// testBuildNet is a bake's network for the tests: the bake's runs get its
+// arguments, and it has nothing of its own to close (buildNet.close).
+func testBuildNet(string) (*buildNet, error) {
+	return &buildNet{ns: "cclab-btest", proxy: "http://127.0.0.1:9"}, nil
 }

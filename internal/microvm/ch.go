@@ -125,6 +125,10 @@ func restoreCH(ctx context.Context, cfg Config, snapshot, memory string) (*Machi
 	}
 	from, err := m.inside(dir)
 	if err == nil {
+		// Copy, Cloud Hypervisor's default: the machine's memory is read in
+		// whole. OnDemand starts sooner but fills the rest in the background,
+		// so a copy ends with all of it all the same (tried 2026-12-31 under
+		// PVM), and it needs userfaultfd in the jail.
 		err = m.api.put(ctx, "/vm.restore", map[string]any{"source_url": "file://" + from})
 	}
 	if err == nil {
@@ -203,7 +207,15 @@ func packCHSnapshot(dir, snapshot, memory string) error {
 	if err := os.WriteFile(snapshot, b, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(ranges, memory)
+	err = os.Rename(ranges, memory)
+	if errors.Is(err, syscall.EXDEV) {
+		// Another file system: the agent keeps machines and their
+		// snapshots in one store, but a development run may not.
+		if err = copyFile(ranges, memory, 0o600); err == nil {
+			os.Remove(ranges)
+		}
+	}
+	return err
 }
 
 // unpackCHSnapshot makes dir the folder Cloud Hypervisor restores from:
@@ -228,7 +240,11 @@ func unpackCHSnapshot(snapshot, memory, dir string, gid int) error {
 			return err
 		}
 	}
-	if err := os.Link(memory, filepath.Join(dir, "memory-ranges")); err != nil {
+	if err := os.Link(memory, filepath.Join(dir, "memory-ranges")); errors.Is(err, syscall.EXDEV) {
+		if err := copyFile(memory, filepath.Join(dir, "memory-ranges"), 0o640); err != nil { // as above
+			return err
+		}
+	} else if err != nil {
 		return err
 	}
 	if gid >= 0 {

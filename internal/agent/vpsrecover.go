@@ -63,10 +63,46 @@ func (m *vpsManager) takeOverOrphans(specs []proto.VPSSpec) {
 			s = proto.VPSSpec{ID: id, Generation: gen}
 		}
 		m.mu.Lock()
-		if m.busy[id] == "" {
-			m.do(id, "attaching", func() error { return m.takeOver(s, d) })
+		if ok {
+			delete(m.orphanFails, id)
+		}
+		// A disk not listed here whose takeover failed is tried again only
+		// after vpsRetry, and orphanTries times at most: once a takeover
+		// failed, its device is dead, and nothing can be lost by leaving it.
+		// It was tried every pass, with no end (O-16 in the VPS move test of
+		// 2026-12-28).
+		n := m.orphanFails[id]
+		wait := !ok && (n >= orphanTries || (n > 0 && time.Since(m.failedAt[id]) < vpsRetry))
+		if m.busy[id] == "" && !wait {
+			m.do(id, "attaching", func() error {
+				err := m.takeOver(s, d)
+				if !ok {
+					m.noteOrphanTry(id, err)
+				}
+				return err
+			})
 		}
 		m.mu.Unlock()
+	}
+}
+
+// orphanTries is how often the disk of a VPS not listed here is taken over
+// before the agent leaves it (takeOverOrphans).
+const orphanTries = 3
+
+// noteOrphanTry counts a failed takeover of the disk of a VPS not listed
+// here, and says once when the agent leaves it.
+func (m *vpsManager) noteOrphanTry(id string, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err == nil {
+		delete(m.orphanFails, id)
+		return
+	}
+	m.orphanFails[id]++
+	if m.orphanFails[id] == orphanTries {
+		log.Printf("vps: %s isn't listed here, and its old disk's device can't be let go after %d tries (%v): "+
+			"it is left as it is until this computer restarts, and its disk's files stay", id, orphanTries, err)
 	}
 }
 

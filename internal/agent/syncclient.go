@@ -49,10 +49,17 @@ func (a *Agent) syncOnce(ctx context.Context, leaving bool) (proto.SyncResponse,
 	host.Labs, host.LabsError, host.Arch = a.labs.hostInfo()
 	host.Sandboxes = host.Labs && a.labs.canSandbox()                                           // decision 0046 (sandboxes.go)
 	host.SandboxInternet = host.Sandboxes && a.labs.canSandboxNet() && a.sandboxInternet.Load() // decision 0049 (sandboxnet.go)
+	host.SandboxPause = host.Sandboxes                                                          // decision 0061 (sandboxpause.go)
+	host.SandboxPreview = host.Sandboxes && a.labs.canSandboxPreview()                          // decision 0062
+	host.SandboxSecrets = host.SandboxInternet && a.labs.canSandboxSecrets()                    // decision 0063
+	host.SandboxEgress = host.SandboxInternet                                                   // decision 0064 (sandboxegress.go)
+	host.SandboxDockerfile = host.Sandboxes                                                     // decision 0065 (sandboxdockerfile.go)
+	host.SandboxVolumes = host.Sandboxes && a.labs.canSandboxVolumes()                          // decision 0066 (sandboxvolumes.go)
+	host.SandboxCopies = host.SandboxVolumes && a.labs.canSandboxCopies()                       // decision 0067 (sandboxvolumecopies.go)
 	host.LabsShare = a.labsShare.Load()
 	host.AgentVersion = version.String() // decision 0057: the dashboard asks owners of old agents to update
 	a.mu.Lock()
-	have := a.desired.Version
+	have := haveVersion(a.desired.Version, a.lastSyncOK, time.Now())
 	a.lastSent, a.lastSentHost = key, host
 	offerCPU, offerMem := a.cfg.CPUMilli, a.cfg.MemMB
 	runtimeErr := a.runtimeErr
@@ -84,11 +91,23 @@ func (a *Agent) syncOnce(ctx context.Context, leaving bool) (proto.SyncResponse,
 	var kicked atomic.Bool
 	if !leaving {
 		go func() {
-			select {
-			case <-a.kick:
-				kicked.Store(true)
-				cancel()
-			case <-reqCtx.Done():
+			for {
+				select {
+				case <-a.kick:
+					// A sync ended early isn't an answer. Ended every round (a disk
+					// tried again every 10 s), none finished, and after vpsFence the
+					// machine's VPSs paused (O-19 in the VPS move test of
+					// 2026-12-28). So once the last answer is cutQuiet old, the held
+					// sync finishes first; the next one carries what changed.
+					if !a.mayCut() {
+						continue
+					}
+					kicked.Store(true)
+					cancel()
+					return
+				case <-reqCtx.Done():
+					return
+				}
 			}
 		}()
 	}
@@ -116,4 +135,37 @@ func (a *Agent) syncOnce(ctx context.Context, leaving bool) (proto.SyncResponse,
 	a.buildLinesDelivered(buildLines)
 	err = json.NewDecoder(resp.Body).Decode(&out)
 	return out, kicked.Load() && err != nil, err
+}
+
+// cutQuiet: once the last answer is this old, a held sync isn't ended early
+// (O-19). answerNowAfter: once it is this old, the control plane is asked to
+// answer at once (O-18). Both well inside vpsFence, after which VPSs pause.
+const (
+	cutQuiet       = 20 * time.Second
+	answerNowAfter = 30 * time.Second
+)
+
+// mayCut says whether a held sync may be ended early for a new report.
+func (a *Agent) mayCut() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return cutAllowed(a.lastSyncOK, time.Now())
+}
+
+// cutAllowed says whether a held sync may be ended early, the last answer
+// having come at lastOK (Unix ms; 0: none yet).
+func cutAllowed(lastOK int64, now time.Time) bool {
+	return lastOK > 0 && now.Sub(time.UnixMilli(lastOK)) < cutQuiet
+}
+
+// haveVersion is the version a sync says it has. After a while with no
+// answer (a cut, the start) it is -1, which no version is: the control
+// plane answers at once rather than hold the sync because nothing changed,
+// so paused VPSs resume as soon as it answers, not 10 s later (O-18 in the
+// VPS move test of 2026-12-28).
+func haveVersion(version, lastOK int64, now time.Time) int64 {
+	if lastOK == 0 || now.Sub(time.UnixMilli(lastOK)) >= answerNowAfter {
+		return -1
+	}
+	return version
 }

@@ -10,7 +10,7 @@ package agent
 //   - A sandbox restored from its template's snapshot wakes with the
 //     template's clock, randomness and identity; before it is ready, its
 //     guest agent sets the clock to this machine's and gets fresh random
-//     bytes, a name and a machine id (sandboxInit).
+//     bytes, a name and a machine id (sandboxStart).
 //   - The sandboxes' built-in templates come in the sync answer, and a
 //     trusted machine makes them ahead of time, one at a time (warm), so a
 //     sandbox's first start restores in a second instead of waiting minutes
@@ -20,13 +20,18 @@ package agent
 //     internet (decision 0049) gets the filter there (sandboxnet.go), when
 //     its machine can (canSandboxNet) and its owner allows it (internetOK);
 //     its list may change while it runs (setInternet).
+//   - One with API keys (decision 0063, sandboxkeys.go) gets their
+//     placeholders and this machine's certificate authority in its init
+//     (sandboxKeys), and its filter adds the keys to its calls to their
+//     websites, when this machine can (canSandboxSecrets).
 //
 // Runs, files and lists go from the control plane through the agent's tunnel
 // straight to the guest agent, as lab checks do (serveLab).
 
 import (
 	"context"
-	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"log"
 	"os"
@@ -55,6 +60,9 @@ func (m *labManager) canSandbox() bool {
 		b, err := os.ReadFile(m.guest)
 		m.sandboxOK = err == nil && labguest.HasSandboxOps(b)
 		m.sandboxNetOK = m.sandboxOK && labguest.HasSandboxNet(b)
+		m.sandboxDial = m.sandboxOK && labguest.HasSandboxDial(b)
+		m.sandboxEnvOK = m.sandboxOK && labguest.HasSandboxEnv(b)
+		m.sandboxVolOK = m.sandboxOK && labguest.HasSandboxVolumes(b)
 		if !m.sandboxOK {
 			log.Printf("labs: this machine's guest agent (%s) has no sandbox ops: no agent sandboxes here until the lab tools are updated", m.guest)
 		}
@@ -68,6 +76,14 @@ func (m *labManager) canSandbox() bool {
 // Whether its owner allows it is theirs to say (internetOK).
 func (m *labManager) canSandboxNet() bool {
 	return m.canSandbox() && m.sandboxNetOK && m.jailer != ""
+}
+
+// canSandboxPreview reports whether this machine can carry its sandboxes'
+// preview links (decision 0062): its guest agent answers the dial op. The
+// control plane carries the visits through the agent's tunnel to the guest
+// agent, as it does runs and files; nothing else is needed here.
+func (m *labManager) canSandboxPreview() bool {
+	return m.canSandbox() && m.sandboxDial
 }
 
 // sandboxNetProblem says why this machine can't give sandboxes the internet,
@@ -95,16 +111,36 @@ func (m *labManager) internetFor(spec proto.LabSpec) []string {
 	return spec.Internet.Allow
 }
 
-// internetKey says what a sandbox's internet is: compared, it tells
-// reconcile when setInternet has something to change.
-func internetKey(allow []string) string { return strings.Join(allow, ",") }
+// internetKey says what a sandbox's internet is, its keys (decision 0063)
+// and its gateway (decision 0064) too: compared, it tells reconcile when
+// setInternet has something to change. A key's value counts, so a new one
+// reaches the filter.
+func internetKey(allow []string, secrets []proto.LabSecret, egress *proto.LabEgress) string {
+	if allow == nil {
+		return ""
+	}
+	key := strings.Join(allow, ",") + egressKey(egress)
+	if len(secrets) > 0 {
+		h := sha256.New()
+		for _, k := range secrets {
+			fmt.Fprintf(h, "%q %q %q %q\n", k.Name, k.Placeholder, k.Value, k.Hosts)
+		}
+		key += "|" + hex.EncodeToString(h.Sum(nil))
+	}
+	return key
+}
+
+// inetKeyOf is internetKey for what a sandbox's spec and its machine's owner say now.
+func (m *labManager) inetKeyOf(spec proto.LabSpec) string {
+	return internetKey(m.internetFor(spec), m.secretsFor(spec), spec.Egress)
+}
 
 // kickInternet starts setInternet for a running sandbox whose internet is
 // not what its spec and its owner say (m.mu held): its list changed, or the
 // owner's choice. One at a time per sandbox: reconcile, every two seconds,
 // starts another if something is still to change.
 func (m *labManager) kickInternet(s *labSession) {
-	if !s.spec.Sandbox || s.busy || s.gone || s.report.State != proto.LabReady || internetKey(m.internetFor(s.spec)) == s.inetKey {
+	if !s.spec.Sandbox || s.busy || s.gone || s.report.State != proto.LabReady || m.inetKeyOf(s.spec) == s.inetKey {
 		return
 	}
 	if s.inetBusy.CompareAndSwap(false, true) {
@@ -124,12 +160,13 @@ func (m *labManager) setInternet(s *labSession) {
 		m.mu.Unlock()
 		return
 	}
-	want, n, ns, id := m.internetFor(s.spec), s.inet, s.netns, s.spec.ID
+	want, secrets, key, n, ns, id := m.internetFor(s.spec), m.secretsFor(s.spec), m.inetKeyOf(s.spec), s.inet, s.netns, s.spec.ID
+	egress := s.spec.Egress
 	if ns == "" { // no network card (made before it had one): nothing to connect
-		if want != nil && s.inetKey != internetKey(want) {
+		if want != nil && s.inetKey != key {
 			log.Printf("labs: sandbox %s: no network card, so no internet", id)
 		}
-		s.inetKey = internetKey(want)
+		s.inetKey = key
 		m.mu.Unlock()
 		return
 	}
@@ -149,11 +186,15 @@ func (m *labManager) setInternet(s *labSession) {
 		m.mu.Unlock()
 	case want != nil && n != nil:
 		n.setAllow(want)
+		if n.ca != nil {
+			n.setSecrets(secrets)
+		}
+		n.setEgress(egress)
 		m.mu.Lock()
-		s.inetKey = internetKey(want)
+		s.inetKey = key
 		m.mu.Unlock()
 	case want != nil && vm != nil:
-		n, err := startSandboxNet(id, ns, want, m.notify)
+		n, err := startSandboxNet(id, ns, want, secrets, m.sandboxCA(), egress, m.notify)
 		if err == nil {
 			err = guestSetNet(vm)
 			if err != nil {
@@ -164,14 +205,14 @@ func (m *labManager) setInternet(s *labSession) {
 		defer m.mu.Unlock()
 		if err != nil {
 			log.Printf("labs: sandbox %s: the internet: %v", id, err)
-			s.inetKey = internetKey(want) // not tried again until it changes
+			s.inetKey = key // not tried again until it changes
 			return
 		}
 		if s.gone || s.netns != ns { // stopped meanwhile
 			n.close()
 			return
 		}
-		s.inet, s.inetKey = n, internetKey(want)
+		s.inet, s.inetKey = n, key
 	}
 }
 
@@ -187,51 +228,42 @@ func guestSetNet(vm *microvm.Machine) error {
 	return labguest.SetNet(conn, sandboxGuestNet)
 }
 
-// sandboxStart readies a sandbox just restored from its template's snapshot:
-// with the internet, its filter first (so names answer once it is ready),
-// then its guest agent's init (sandboxInit).
+// sandboxStart readies a sandbox just restored from its template's snapshot
+// (or, resumed, booted from its disk: sandboxpause.go): with the internet,
+// its filter first (so names answer once it is ready), then its guest
+// agent's init, with its API keys' placeholders when it has keys.
 func (m *labManager) sandboxStart(ctx context.Context, s *labSession, machine proto.LabMachineSpec, vm *microvm.Machine) error {
-	m.mu.Lock()
-	want, ns, id := m.internetFor(s.spec), s.netns, s.spec.ID
-	m.mu.Unlock()
-	var netCfg *labguest.NetConfig
-	if want != nil && ns != "" {
-		n, err := startSandboxNet(id, ns, want, m.notify)
-		if err != nil {
-			return fmt.Errorf("the sandbox's internet: %w", err)
-		}
-		m.mu.Lock()
-		s.inet, s.inetKey = n, internetKey(want)
-		m.mu.Unlock()
-		cfg := sandboxGuestNet
-		netCfg = &cfg
+	netCfg, err := m.sandboxFilter(s)
+	if err != nil {
+		return err
 	}
-	return sandboxInit(ctx, machine, vm, netCfg)
+	env, ca := m.sandboxKeys(s)
+	return guestInit(ctx, vm, labguest.Request{Hostname: sandboxHostname, TmpMB: sandboxTmpMB(machine.MemMB), Net: netCfg, Env: env, CA: ca})
+}
+
+// sandboxFilter starts a starting sandbox's filter, when it may reach the
+// internet, and returns its network card's settings for its guest agent;
+// nil: no internet.
+func (m *labManager) sandboxFilter(s *labSession) (*labguest.NetConfig, error) {
+	m.mu.Lock()
+	want, secrets, key, ns, id, egress := m.internetFor(s.spec), m.secretsFor(s.spec), m.inetKeyOf(s.spec), s.netns, s.spec.ID, s.spec.Egress
+	m.mu.Unlock()
+	if want == nil || ns == "" {
+		return nil, nil
+	}
+	n, err := startSandboxNet(id, ns, want, secrets, m.sandboxCA(), egress, m.notify)
+	if err != nil {
+		return nil, fmt.Errorf("the sandbox's internet: %w", err)
+	}
+	m.mu.Lock()
+	s.inet, s.inetKey = n, key
+	m.mu.Unlock()
+	cfg := sandboxGuestNet
+	return &cfg, nil
 }
 
 // sandboxTmpMB is the size /tmp gets in a sandbox: half its memory, at least 64 MB.
 func sandboxTmpMB(memMB int) int { return max(64, memMB/2) }
-
-// sandboxInit readies a sandbox just restored from its template's snapshot;
-// netCfg, when given, is its network card's settings.
-func sandboxInit(ctx context.Context, machine proto.LabMachineSpec, vm *microvm.Machine, netCfg *labguest.NetConfig) error {
-	seed := make([]byte, 64)
-	if _, err := rand.Read(seed); err != nil {
-		return err
-	}
-	dial, cancel := context.WithTimeout(ctx, 5*time.Second)
-	conn, err := vm.DialVsock(dial, labguest.Port)
-	cancel()
-	if err != nil {
-		return fmt.Errorf("the sandbox's guest agent: %w", err)
-	}
-	defer conn.Close()
-	if err := labguest.Init(conn, labguest.Request{UnixMS: time.Now().UnixMilli(), Hostname: sandboxHostname, Seed: seed,
-		TmpMB: sandboxTmpMB(machine.MemMB), Net: netCfg}); err != nil {
-		return fmt.Errorf("readying the sandbox: %w", err)
-	}
-	return nil
-}
 
 // warm makes the sandboxes' built-in templates ahead of time, one at a time,
 // in the background: each is made at most once an hour, so a store too small

@@ -11,17 +11,22 @@
    Geist Mono for code. */
 @font-face{font-family:"Rethink Sans";font-style:normal;font-weight:400 800;font-display:swap;src:url(fonts/rethink-sans-latin.woff2) format("woff2-variations");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
 @font-face{font-family:"Rethink Sans";font-style:normal;font-weight:400 800;font-display:swap;src:url(fonts/rethink-sans-latin-ext.woff2) format("woff2-variations");unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF}
+/* Numbers are drawn in dots: the digits come first in the text stack, a little
+   larger and with wider dots, and key figures use the finer cut. */
+@font-face{font-family:"Meshly Digits";font-weight:100 900;font-display:swap;src:url(fonts/doto-text.woff2) format("woff2");size-adjust:120%;unicode-range:U+30-39}
+@font-face{font-family:"Meshly Figures";font-weight:100 900;font-display:swap;src:url(fonts/doto-dots.woff2) format("woff2");unicode-range:U+2C,U+2E,U+30-39,U+7E}
 @font-face{font-family:"Geist Mono";font-style:normal;font-weight:100 900;font-display:swap;src:url(fonts/geist-mono-latin.woff2) format("woff2-variations")}
 
 /* Tokens: the same as the Meshly dashboard. A white canvas with a light grey
    sidebar, hairline-bordered cards, Meshly blue for the main action, focus
-   and data. Status hues are validated for colour blindness. */
+   and data. Dots are the motif: one dot is a unit of this laptop, lit when used,
+   and a shade is a dither: more dots or fewer, never a blur or a glow. Status hues are validated for colour blindness. */
 :root{
   color-scheme:light;
   --bg:#fff; --sidebar:#f7f7f8; --surface:#fff; --surface-2:#f5f5f6; --surface-3:#ebebed;
   --border:#e5e5e7; --border-strong:#d1d1d5;
   --fg:#16161a; --fg-2:#3d3d44; --fg-3:#63636b; --fg-4:#9a9aa3;
-  --brand:#2563eb; --primary:#0b0b0d; --primary-hover:#2a2a2f; --primary-fg:#fff;
+  --brand:#2563eb; --primary:#2563eb; --primary-hover:#1d4fd0; --primary-fg:#fff; --pip:#d5d6dc;
   --accent:#2563eb; --accent-fg:#1d4fd0; --link:#2563eb; --accent-soft:#eef3fe; --ring:rgb(29 95 224 / .3);
   --ok:#16a36d; --ok-fg:#0b7a4e; --ok-soft:#e8f7f0;
   --warn:#eda100; --warn-fg:#8a5a00; --warn-soft:#fdf5e2;
@@ -30,7 +35,8 @@
   --chart-grid:#efeff1; --chart-axis:#e2e2e5; --chart-muted:#9a9aa3;
   --shadow-xs:0 1px 1px rgb(0 0 0 / .03); --shadow-md:0 4px 12px -2px rgb(0 0 0 / .1),0 2px 4px -2px rgb(0 0 0 / .05);
   --ease:cubic-bezier(.23,1,.32,1);
-  --sans:"Rethink Sans","Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+  --sans:"Meshly Digits","Rethink Sans","Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+  --figure:"Meshly Figures",var(--sans);
   --display:var(--sans);
   --mono:"Geist Mono","Cascadia Mono",Consolas,ui-monospace,monospace;
 }
@@ -39,7 +45,7 @@
   --bg:#111113; --sidebar:#0c0c0e; --surface:#18181b; --surface-2:#1f1f23; --surface-3:#2a2a2f;
   --border:#2a2a2f; --border-strong:#3a3a40;
   --fg:#ececef; --fg-2:#c3c3c9; --fg-3:#9b9ba4; --fg-4:#6b6b74;
-  --brand:#3b82f6; --primary:#f4f4f5; --primary-hover:#dcdce0; --primary-fg:#0b0b0d;
+  --brand:#3b82f6; --primary:#2563eb; --primary-hover:#3b74f0; --primary-fg:#fff; --pip:#34343b;
   --accent:#4a86f5; --accent-fg:#8fb5ff; --link:#74a3ff; --accent-soft:#14213d; --ring:rgb(74 134 245 / .45);
   --ok:#1fb57b; --ok-fg:#3cc18f; --ok-soft:#0c231a;
   --warn:#d18e00; --warn-fg:#e0a52b; --warn-soft:#271e0c;
@@ -49,6 +55,9 @@
   --shadow-xs:0 1px 1px rgb(0 0 0 / .4); --shadow-md:0 6px 16px -4px rgb(0 0 0 / .6);
 }}
 
+/* dither tiles: the same ones as the dashboard's (src/assets/dither) */
+:root{--dither-ring:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='216' height='84'%3E%3Cmask id='m' maskUnits='userSpaceOnUse' x='0' y='0' width='216' height='84'%3E%3Cpath d='M0 0h216v84H0z' fill='%23fff'/%3E%3Cpath d='M102 6h0M150 6h0M150 30h0M174 30h0M114 42h0M126 42h0M138 42h0M30 54h0M54 54h0M126 54h0M90 66h0M114 66h0M78 78h0M126 78h0' stroke='%23000' stroke-width='4.6' stroke-linecap='round'/%3E%3C/mask%3E%3Cpath d='M66 18h0M114 18h0M30 30h0M54 30h0M78 30h0M90 30h0M102 30h0M114 30h0M138 30h0M42 42h0M162 42h0M78 54h0M102 54h0M114 54h0M150 54h0M174 54h0M198 54h0' stroke='%23000' stroke-width='6.8' stroke-linecap='round' opacity='.2'/%3E%3Cpath d='M102 6h0M150 6h0M150 30h0M174 30h0M114 42h0M126 42h0M138 42h0M30 54h0M54 54h0M126 54h0M90 66h0M114 66h0M78 78h0M126 78h0' stroke='%23000' stroke-width='6.8' stroke-linecap='round' mask='url(%23m)' opacity='.7'/%3E%3Cpath d='M126 30h0M66 42h0M90 42h0M90 54h0M66 66h0' stroke='%23000' stroke-width='6.8' stroke-linecap='round'/%3E%3C/svg%3E");}
+/* end of dither tiles */
 *{box-sizing:border-box}
 html,body{height:100%}
 body{margin:0;background:var(--bg);color:var(--fg);font:400 14px/20px var(--sans);-webkit-font-smoothing:antialiased}
@@ -64,14 +73,15 @@ svg.i{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-widt
 
 /* layout: a light sidebar (brand, views, connection, you), a header with
    where you are and whether this laptop shares, then the page. */
+#dots{position:fixed;inset:0;width:100%;height:100%;z-index:-1;pointer-events:none}
 .shell{display:grid;grid-template-columns:240px minmax(0,1fr);height:100%}
 aside{border-right:1px solid var(--border);background:var(--sidebar);display:flex;flex-direction:column;min-height:0}
 .brand{display:flex;align-items:center;gap:10px;height:56px;padding:0 16px;border-bottom:1px solid var(--border);flex:none}
 .wordmark{height:21px;aspect-ratio:431/95.5;flex:none;display:block}
-.brand small{font-weight:500;font-size:11px;color:var(--fg-3);margin-left:auto;border:1px solid var(--border);background:var(--surface);border-radius:5px;padding:0 6px;line-height:18px}
-.navlabel{padding:18px 20px 6px;font-size:12px;font-weight:500;color:var(--fg-3)}
+.brand small{font-size:12px;color:var(--fg-3);margin-left:auto}
+.navlabel{padding:20px 20px 8px;font-size:12px;font-weight:500;color:var(--fg-3)}
 nav{display:flex;flex-direction:column;gap:2px;padding:0 12px}
-nav button{display:flex;align-items:center;gap:10px;height:36px;padding:0 10px;border:0;border-radius:6px;background:none;color:var(--fg-2);font-weight:400;font-size:14px;cursor:pointer;text-align:left;transition:background-color .1s,color .1s}
+nav button{display:flex;align-items:center;gap:10px;height:32px;padding:0 8px;border:0;border-radius:8px;background:none;color:var(--fg-2);font-weight:400;font-size:14px;cursor:pointer;text-align:left;transition:background-color .1s,color .1s}
 nav button svg{color:var(--fg-3)}
 nav .navcount{margin-left:auto;min-width:20px;height:20px;padding:0 6px;border-radius:999px;background:var(--surface-3);color:var(--fg-2);font-size:12px;font-weight:500;display:inline-flex;align-items:center;justify-content:center;font-variant-numeric:tabular-nums}
 .stat a.goto{color:inherit;text-decoration:none;border-bottom:1px dashed var(--border-strong)} .stat a.goto:hover{color:var(--link);border-color:var(--link)}
@@ -82,39 +92,40 @@ nav button[aria-current="true"] svg{color:var(--fg);stroke-width:2.1}
 .conn div{display:flex;align-items:center;gap:8px}
 .conn b{font-weight:500;color:var(--fg-2);margin-left:auto}
 .me{margin:12px 0 0;border-top:1px solid var(--border);padding:12px;display:flex}
-.me button{display:flex;align-items:center;gap:10px;width:100%;padding:6px 8px;border:0;border-radius:6px;background:none;cursor:pointer;text-align:left;min-width:0}
-.me .avatar{width:30px;height:30px;font-size:11px;color:#fff}
+.me button{display:flex;align-items:center;gap:10px;width:100%;padding:8px;border:0;border-radius:8px;background:none;cursor:pointer;text-align:left;min-width:0}
+.me .avatar{width:32px;height:32px;font-size:11px}
 .me span{display:flex;flex-direction:column;min-width:0;line-height:17px}
 .me b{font-weight:500;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .me small{font-size:12px;color:var(--fg-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dot{width:7px;height:7px;border-radius:50%;background:var(--neutral);flex:none}
 .dot.ok{background:var(--ok)} .dot.bad{background:var(--bad)} .dot.warn{background:var(--warn)}
 .main{display:flex;flex-direction:column;min-width:0;min-height:0}
-.top{height:56px;flex:none;display:flex;align-items:center;gap:10px;padding:0 28px;border-bottom:1px solid var(--border);font-size:14px}
+.top{background:var(--bg);height:56px;flex:none;display:flex;align-items:center;gap:8px;padding:0 32px;border-bottom:1px solid var(--border);font-size:14px}
 .top .crumb{color:var(--fg-3)} .top .sep{color:var(--border-strong)} .top .here{font-weight:500}
 #top-state{margin-left:auto}
 .btn.sm{height:28px;padding:0 12px;font-size:13px;gap:6px} #update-pill{margin-left:12px}
 main{overflow:auto;min-width:0;flex:1}
-.page{max-width:1040px;margin:0 auto;padding:28px 28px 48px;display:flex;flex-direction:column;gap:20px}
-.head{display:flex;flex-direction:column;gap:6px}
-h1{font-family:var(--display);font-size:24px;line-height:32px;font-weight:600;letter-spacing:-.02em}
+.page{max-width:1040px;margin:0 auto;padding:32px 32px 48px;display:flex;flex-direction:column;gap:24px}
+.head{display:flex;flex-direction:column;gap:6px;position:relative}
+.head>*{position:relative} .head>p{max-width:64ch} @media (min-width:900px){.page .head>p{max-width:min(64ch,48vw)}}
+h1{font-family:var(--display);font-size:24px;line-height:32px;font-weight:500;letter-spacing:-.02em}
 .sub{color:var(--fg-3);max-width:78ch}
-h2{font-size:15px;line-height:22px;font-weight:600;letter-spacing:-.01em}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:20px}
+h2{font-size:15px;line-height:22px;font-weight:500}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:24px}
 
 /* building blocks */
-.card{background:var(--surface);border:1px solid var(--border);border-radius:8px;min-width:0}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:12px;min-width:0}
 .card-h{padding:16px 20px 0;display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
 .card-h p{font-size:13px;color:var(--fg-3);margin-top:4px}
 .card-b{padding:20px}
-.card-f{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 20px;border-top:1px solid var(--border);background:color-mix(in oklab,var(--surface-2) 50%,transparent);border-radius:0 0 7px 7px}
+.card-f{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 20px;border-top:1px solid var(--border);background:color-mix(in oklab,var(--surface-2) 50%,transparent);border-radius:0 0 11px 11px}
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:36px;padding:0 16px;border-radius:999px;border:1px solid transparent;font-weight:500;font-size:14px;cursor:pointer;white-space:nowrap;user-select:none;transition:background-color .14s var(--ease),border-color .14s var(--ease),transform .14s var(--ease)}
 .btn:active:not(:disabled){transform:scale(.97)}
 .btn:disabled{opacity:.5;cursor:default}
 .btn.primary{background:var(--primary);color:var(--primary-fg);box-shadow:var(--shadow-xs)}
 .btn.secondary{background:var(--surface);border-color:var(--border);color:var(--fg);box-shadow:var(--shadow-xs)}
 .btn.danger{background:var(--surface);border-color:var(--border);color:var(--bad-fg)}
-.btn.lg{height:40px;padding:0 16px}
+.btn.lg{height:40px;padding:0 20px}
 .btn.block{width:100%}
 .linkbtn{background:none;border:0;padding:0;color:var(--link);cursor:pointer;font-size:inherit}
 @media (hover:hover) and (pointer:fine){
@@ -130,17 +141,17 @@ h2{font-size:15px;line-height:22px;font-weight:600;letter-spacing:-.01em}
 .badge i{width:6px;height:6px;border-radius:50%;background:var(--neutral);position:relative}
 .badge.ok i{background:var(--ok)} .badge.info i{background:var(--info)} .badge.warn i{background:var(--warn)}
 .badge.bad{background:var(--bad-soft);border-color:color-mix(in oklab,var(--bad) 25%,transparent);color:var(--bad-fg)} .badge.bad i{background:var(--bad)}
-.badge.moving i::after{content:"";position:absolute;inset:0;border-radius:50%;background:inherit;animation:ping 1.4s var(--ease) infinite}
+.badge.moving i{animation:pip 1.4s ease-in-out infinite}
 .tag{display:inline-flex;align-items:center;height:20px;padding:0 6px;border-radius:6px;border:1px solid var(--border);background:var(--surface-2);color:var(--fg-2);font-size:12px}
-@keyframes ping{75%,100%{transform:scale(2.4);opacity:0}}
-.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:1px;background:var(--border);border:1px solid var(--border);border-radius:8px;overflow:hidden}
+@keyframes pip{0%,100%{opacity:.25}40%{opacity:1}}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:1px;background:var(--border);border:1px solid var(--border);border-radius:12px;overflow:hidden}
 .stats.flat{border-radius:0;border:0;border-top:1px solid var(--border);box-shadow:none}
-.stats.flat:last-child{border-radius:0 0 7px 7px}
+.stats.flat:last-child{border-radius:0 0 11px 11px}
 .stat{background:var(--surface);padding:16px 20px;display:flex;flex-direction:column;gap:4px;min-width:0}
 .stat span{font-size:13px;color:var(--fg-3)}
-.stat b{font-family:var(--display);font-size:22px;line-height:28px;font-weight:600;letter-spacing:-.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.stat b{font-family:var(--figure);font-size:28px;line-height:32px;font-weight:500;letter-spacing:-.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .stat small{font-size:12px;color:var(--fg-3)}
-.notice{display:flex;gap:10px;align-items:flex-start;padding:10px 14px;border-radius:6px;border:1px solid var(--border);font-size:13px;background:var(--surface-2);color:var(--fg-2)}
+.notice{display:flex;gap:10px;align-items:flex-start;padding:12px 16px;border-radius:8px;border:1px solid var(--border);font-size:13px;background:var(--surface-2);color:var(--fg-2)}
 .notice svg{margin-top:2px}
 .notice.warn{background:var(--warn-soft);border-color:color-mix(in oklab,var(--warn) 30%,transparent);color:var(--fg)} .notice.warn svg{color:var(--warn-fg)}
 .notice.bad{background:var(--bad-soft);border-color:color-mix(in oklab,var(--bad) 30%,transparent);color:var(--fg)} .notice.bad svg{color:var(--bad-fg)}
@@ -153,33 +164,38 @@ h2{font-size:15px;line-height:22px;font-weight:600;letter-spacing:-.01em}
 /* forms */
 form{display:flex;flex-direction:column;gap:16px}
 label{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:500;color:var(--fg)}
-input:not([type=range]){height:36px;padding:0 12px;border:1px solid var(--border-strong);border-radius:6px;background:var(--surface);box-shadow:var(--shadow-xs);font-size:14px;outline:none;transition:border-color .15s,box-shadow .15s;min-width:0}
+input:not([type=range]){height:36px;padding:0 12px;border:1px solid var(--border-strong);border-radius:8px;background:var(--surface);box-shadow:var(--shadow-xs);font-size:14px;outline:none;transition:border-color .15s,box-shadow .15s;min-width:0}
 input:not([type=range]):focus-visible{border-color:var(--accent);box-shadow:0 0 0 3px var(--ring)}
-.seg{display:flex;gap:2px;padding:2px;border-radius:8px;background:var(--surface-2);border:1px solid var(--border)}
-.seg button{flex:1;height:30px;border:0;border-radius:6px;background:none;color:var(--fg-3);font-weight:500;font-size:13px;cursor:pointer}
+.seg{display:flex;gap:2px;padding:2px;border-radius:999px;background:var(--surface-2);border:1px solid var(--border)}
+.seg button{flex:1;height:32px;border:0;border-radius:999px;background:none;color:var(--fg-3);font-weight:500;font-size:13px;cursor:pointer}
 .seg button[aria-selected="true"]{background:var(--surface);color:var(--fg);box-shadow:var(--shadow-xs)}
-.slider{display:flex;flex-direction:column;gap:10px}
+.slider{display:flex;flex-direction:column;gap:8px}
 .slider .row{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
-.slider output{font-weight:600;font-size:15px;letter-spacing:-.01em}
+.slider output{font-weight:500;font-size:15px}
 .slider output small{font-weight:400;font-size:12px;color:var(--fg-3);margin-left:4px}
 input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:20px;margin:0;background:transparent;cursor:pointer;--p:50%}
-input[type=range]::-webkit-slider-runnable-track{height:4px;border-radius:99px;background:linear-gradient(to right,var(--accent) var(--p),var(--surface-3) var(--p))}
-input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:18px;margin-top:-7px;border-radius:50%;background:#fff;border:1px solid var(--border-strong);box-shadow:0 1px 3px rgb(0 0 0 / .2);transition:transform .12s var(--ease)}
+input[type=range]::-webkit-slider-runnable-track{height:8px;background:radial-gradient(circle,transparent 2.2px,var(--surface) 2.8px) 0 50%/8px 8px repeat-x,linear-gradient(to right,var(--accent) var(--p),var(--border-strong) var(--p))}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:22px;height:22px;margin-top:-7px;border-radius:50%;background:var(--accent);border:4px solid var(--surface);box-shadow:0 0 0 1px var(--border-strong),0 1px 3px rgb(0 0 0 / .2);transition:transform .12s var(--ease)}
 input[type=range]:active::-webkit-slider-thumb{transform:scale(1.1)}
+input[type=range]::-moz-range-track{height:8px;background:radial-gradient(circle,transparent 2.2px,var(--surface) 2.8px) 0 50%/8px 8px repeat-x,linear-gradient(to right,var(--accent) var(--p),var(--border-strong) var(--p))}
+input[type=range]::-moz-range-thumb{width:14px;height:14px;border-radius:50%;background:var(--accent);border:4px solid var(--surface);box-shadow:0 0 0 1px var(--border-strong)}
+input[type=range]:focus-visible::-moz-range-thumb{box-shadow:0 0 0 3px var(--ring)}
+@media (pointer:coarse){input[type=range]{height:44px}}
 input[type=range]:focus-visible{outline:none}
 input[type=range]:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 3px var(--ring)}
 
 /* status hero */
-.hero{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;padding:20px 20px}
-.state{display:flex;align-items:center;gap:14px;min-width:0}
-.orb{width:44px;height:44px;border-radius:8px;border:1px solid var(--border);display:flex;align-items:center;justify-content:center;background:var(--surface-2);flex:none}
-.orb span{width:10px;height:10px;border-radius:50%;background:var(--neutral);position:relative}
-.orb.ok{background:var(--ok-soft);border-color:color-mix(in oklab,var(--ok) 25%,transparent)} .orb.ok span{background:var(--ok)}
-.orb.ok span::after{content:"";position:absolute;inset:0;border-radius:50%;background:var(--ok);animation:ping 2s var(--ease) infinite}
-.orb.warn{background:var(--warn-soft);border-color:color-mix(in oklab,var(--warn) 25%,transparent)} .orb.warn span{background:var(--warn)}
-.orb.bad{background:var(--bad-soft);border-color:color-mix(in oklab,var(--bad) 25%,transparent)} .orb.bad span{background:var(--bad)}
-.state h2{font-family:var(--display);font-size:20px;line-height:28px;font-weight:600;letter-spacing:-.02em}
-.state p{color:var(--fg-3);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hero{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:20px}
+.hero .btn{flex:none}
+@media (max-width:760px){.hero{flex-wrap:wrap}}
+.state{display:flex;align-items:center;gap:16px;min-width:0}
+.orb{--o:var(--neutral);width:48px;height:48px;border-radius:12px;border:1px solid var(--border);display:flex;align-items:center;justify-content:center;background:radial-gradient(circle,color-mix(in oklab,var(--o) 45%,transparent) 1.3px,transparent 1.8px) 50%/8px 8px var(--surface-2);flex:none}
+.orb span{width:14px;height:14px;border-radius:50%;background:var(--o);box-shadow:0 0 0 4px var(--surface-2)}
+.orb.ok{--o:var(--accent);background-color:var(--accent-soft);border-color:color-mix(in oklab,var(--accent) 25%,transparent)} .orb.ok span{box-shadow:0 0 0 4px var(--accent-soft)}
+.orb.warn{--o:var(--warn);background-color:var(--warn-soft);border-color:color-mix(in oklab,var(--warn) 25%,transparent)} .orb.warn span{box-shadow:0 0 0 4px var(--warn-soft)}
+.orb.bad{--o:var(--bad);background-color:var(--bad-soft);border-color:color-mix(in oklab,var(--bad) 25%,transparent)} .orb.bad span{box-shadow:0 0 0 4px var(--bad-soft)}
+.state h2{font-family:var(--display);font-size:20px;line-height:28px;font-weight:500;letter-spacing:-.02em}
+.state p{color:var(--fg-3);font-size:13px}
 .hero-note{padding:0 20px 16px}
 
 /* meters */
@@ -188,9 +204,10 @@ input[type=range]:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 3px var(-
 .meter .row{display:flex;justify-content:space-between;gap:12px;font-size:13px}
 .meter .row span:first-child{color:var(--fg-2)}
 .meter .row span:last-child{font-weight:500}
-.bar{height:6px;border-radius:99px;background:var(--surface-3);position:relative}
-.bar i{position:absolute;inset:0 auto 0 0;background:var(--accent);border-radius:99px;transition:width .4s var(--ease)}
-.bar i.warn{background:var(--warn)}
+/* Progress bars are the slider's row of dots without its handle, lit up to --v; widths are whole dots, so none is cut in half. */
+.bar{height:8px;width:100%;width:round(down,100%,8px);background:radial-gradient(circle,var(--border-strong) 2.2px,transparent 2.8px) 0 50%/8px 8px repeat-x;position:relative}
+.bar i{position:absolute;inset:0 auto 0 0;width:var(--v,0%);width:round(up,var(--v,0%),8px);max-width:100%;background:radial-gradient(circle,var(--lit,var(--accent)) 2.2px,transparent 2.8px) 0 50%/8px 8px repeat-x}
+.bar i.warn{--lit:var(--warn)}
 .bar b{position:absolute;top:-4px;bottom:-4px;width:2px;margin-left:-1px;border-radius:2px;background:var(--fg)}
 .key{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--fg-3)}
 .key i{width:2px;height:10px;border-radius:2px;background:var(--fg)}
@@ -204,7 +221,8 @@ th:first-child,td:first-child{padding-left:20px} th:last-child,td:last-child{pad
 tr:last-child td{border-bottom:0}
 .num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .empty{padding:40px 20px;text-align:center;color:var(--fg-3)}
-.empty b{display:block;color:var(--fg);font-weight:600;margin-bottom:4px}
+.empty::before{content:"";display:block;width:216px;max-width:100%;height:84px;margin:0 auto 12px;background:color-mix(in oklab,var(--accent) 40%,var(--pip));-webkit-mask:var(--dither-ring) center no-repeat;mask:var(--dither-ring) center no-repeat}
+.empty b{display:block;color:var(--fg);font-weight:500;margin-bottom:4px}
 .privacy{display:flex;gap:10px;align-items:flex-start;font-size:12px;color:var(--fg-3);padding:12px 20px;border-top:1px solid var(--border)}
 
 /* charts */
@@ -223,11 +241,12 @@ tr:last-child td{border-bottom:0}
 
 /* setup */
 .setup{display:flex;gap:16px;align-items:flex-start;padding:24px}
-.setup .ico{width:44px;height:44px;border-radius:8px;border:1px solid var(--border);background:var(--surface-2);display:flex;align-items:center;justify-content:center;color:var(--fg-2);flex:none}
+.setup .ico{width:48px;height:48px;border-radius:12px;border:1px solid var(--border);background:var(--accent-soft);display:flex;align-items:center;justify-content:center;color:var(--accent-fg);flex:none}
 .setup .ico svg{width:20px;height:20px}
 .setup-body{display:flex;flex-direction:column;gap:12px;min-width:0;flex:1}
 .setup-body p{color:var(--fg-2)}
-.setup-body pre{margin:0;padding:10px 14px;border:1px solid var(--border);border-radius:6px;background:var(--surface-2);font-size:12.5px;white-space:pre-wrap;overflow-wrap:anywhere}
+#setup-body{display:flex;flex-direction:column;gap:16px}
+.setup-body pre{margin:0;padding:12px 16px;border:1px solid var(--border);border-radius:8px;background:var(--surface-2);font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}
 .setup-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 details{border-top:1px solid var(--border)}
 details summary{cursor:pointer;padding:12px 24px;font-size:13px;color:var(--fg-3);list-style:none}
@@ -236,18 +255,18 @@ details summary::before{content:"›";display:inline-block;margin-right:8px;tran
 details[open] summary::before{transform:rotate(90deg)}
 details pre{margin:0 24px 20px;padding:12px;max-height:260px;overflow:auto;border:1px solid var(--border);border-radius:8px;background:var(--surface-2);font-size:12px;line-height:18px;white-space:pre-wrap}
 /* What to share (decision 0059): presets, then the steps of setting up */
-.presets{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.presets{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
 /* What you share sits in a half-width card: two by two there, so no tile is alone or squeezed */
 #lim-presets{grid-template-columns:repeat(2,minmax(0,1fr))}
 @media (max-width:760px){.presets{grid-template-columns:repeat(2,minmax(0,1fr))}}
-.preset{all:unset;box-sizing:border-box;cursor:pointer;display:flex;flex-direction:column;gap:3px;padding:12px 14px;border:1px solid var(--border);border-radius:8px;background:var(--surface);min-width:0}
+.preset{all:unset;box-sizing:border-box;cursor:pointer;display:flex;flex-direction:column;gap:4px;padding:12px 16px;border:1px solid var(--border);border-radius:12px;background:var(--surface);min-width:0}
 .preset:hover{border-color:var(--border-strong)}
 .preset:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.preset b{font-size:14px;font-weight:600}
+.preset b{font-size:14px;font-weight:500}
 .preset .amt{font-size:13px;color:var(--fg-2);font-variant-numeric:tabular-nums}
 .preset small{font-size:12px;color:var(--fg-3)}
 .preset[aria-pressed=true]{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent);background:var(--accent-soft)}
-.custom{display:flex;flex-direction:column;gap:18px;padding:4px 0}
+.custom{display:flex;flex-direction:column;gap:20px;padding:4px 0}
 .share-sum{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--fg-3)}
 .share-sum b{color:var(--fg);font-weight:500}
 .share-sum .warn-text{display:flex;gap:6px;align-items:flex-start;color:var(--fg-2)} .share-sum .warn-text .i{flex:none;margin-top:2px;width:14px;height:14px}
@@ -256,39 +275,41 @@ details pre{margin:0 24px 20px;padding:12px;max-height:260px;overflow:auto;borde
 .prog .row{display:flex;justify-content:space-between;gap:12px;font-size:13px;color:var(--fg-3)}
 .prog .row b{color:var(--fg);font-weight:500}
 .steps{list-style:none;margin:4px 0 0;padding:0;display:flex;flex-direction:column;gap:12px}
-.steps li{display:grid;grid-template-columns:20px 1fr auto;gap:10px;align-items:start;font-size:13.5px;color:var(--fg)}
+.steps li{display:grid;grid-template-columns:20px 1fr auto;gap:10px;align-items:start;font-size:13px;color:var(--fg)}
 .steps .mk{width:18px;height:18px;border-radius:50%;border:1.5px solid var(--border-strong);display:flex;align-items:center;justify-content:center;margin-top:1px;box-sizing:border-box}
 .steps .mk svg{width:12px;height:12px;stroke-width:3}
 .steps li.done .mk,.steps li.skipped .mk{background:var(--ok);border-color:var(--ok);color:#fff}
-.steps li.failed .mk{background:var(--bad);border-color:var(--bad);color:#fff;font-size:12px;font-weight:700}
-.steps li.active .mk{border-color:var(--surface-3);border-top-color:var(--accent);animation:spin .8s linear infinite}
+.steps li.failed .mk{background:var(--bad);border-color:var(--bad);color:#fff;font-size:12px;font-weight:600}
+.steps li.active .mk{border:0;background:var(--accent)}
 .steps li.waiting{color:var(--fg-3)}
 .steps li small{display:block;font-size:12px;color:var(--fg-3);margin-top:2px}
 .steps li.failed small{color:var(--bad-fg)}
 .steps .t{font-size:12px;color:var(--fg-3);font-variant-numeric:tabular-nums;white-space:nowrap}
-.spin{width:16px;height:16px;border-radius:50%;border:2px solid var(--surface-3);border-top-color:var(--fg-2);animation:spin .8s linear infinite;flex:none}
+/* Work under way: eight dots, lit in turn. */
+.spin{width:16px;height:16px;background:currentColor;flex:none}
+.spin,.steps li.active .mk{--ring8:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='2' r='1.7'/%3E%3Ccircle cx='3.8' cy='3.8' r='1.7' opacity='.86'/%3E%3Ccircle cx='2' cy='8' r='1.7' opacity='.72'/%3E%3Ccircle cx='3.8' cy='12.2' r='1.7' opacity='.58'/%3E%3Ccircle cx='8' cy='14' r='1.7' opacity='.45'/%3E%3Ccircle cx='12.2' cy='12.2' r='1.7' opacity='.34'/%3E%3Ccircle cx='14' cy='8' r='1.7' opacity='.24'/%3E%3Ccircle cx='12.2' cy='3.8' r='1.7' opacity='.16'/%3E%3C/svg%3E");-webkit-mask:var(--ring8) center/contain no-repeat;mask:var(--ring8) center/contain no-repeat;animation:spin .96s steps(8) infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
 
-/* auth: the form in a card over a faint grid, as on the website. */
-.auth{min-height:100%;display:flex;flex-direction:column;position:relative;isolation:isolate}
-.auth::before{content:"";position:absolute;inset:0;z-index:-1;background-image:linear-gradient(to right,var(--border) 1px,transparent 1px),linear-gradient(to bottom,var(--border) 1px,transparent 1px);background-size:56px 56px;-webkit-mask-image:radial-gradient(ellipse 70% 55% at 50% 0%,#000 30%,transparent 75%);mask-image:radial-gradient(ellipse 70% 55% at 50% 0%,#000 30%,transparent 75%)}
+/* auth: the form in a card on the sidebar's grey, as on the website. */
+.auth{min-height:100%;display:flex;flex-direction:column}
 .auth-top{height:64px;display:flex;align-items:center;padding:0 24px}
 .auth-main{flex:1;display:flex;justify-content:center;align-items:flex-start;padding:min(8vh,64px) 16px 48px}
 .auth-box{width:100%;max-width:420px;display:flex;flex-direction:column;gap:20px}
-.auth-card{background:var(--surface);border:1px solid var(--border);border-radius:12px;box-shadow:var(--shadow-md);padding:28px;display:flex;flex-direction:column;gap:20px}
-.auth-box h1{font-size:24px;line-height:32px;font-weight:600;letter-spacing:-.02em}
+.auth-card{background:var(--surface);border:1px solid var(--border);border-radius:12px;box-shadow:var(--shadow-xs);padding:32px;display:flex;flex-direction:column;gap:20px}
+.auth-box h1{font-size:24px;line-height:32px;font-weight:500;letter-spacing:-.02em}
 .prep{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--fg-2)} .prep svg{color:var(--ok-fg)}
 /* Google and GitHub: buttons, the divider before the email form, and the panel while the browser signs in */
 .sso{display:flex;flex-direction:column;gap:20px} .sso-btns{display:flex;flex-direction:column;gap:10px}
 .sso-btns .btn{display:flex;align-items:center;justify-content:center;gap:10px} .sso-btns svg{width:18px;height:18px;flex:none}
 .or{display:flex;align-items:center;gap:12px;font-size:12px;color:var(--fg-4)} .or::before,.or::after{content:"";flex:1;height:1px;background:var(--border)}
-.wait{display:flex;flex-direction:column;gap:14px} .wait-head{display:flex;align-items:center;gap:10px;font-weight:600} .wait .err{overflow-wrap:anywhere}
+.wait{display:flex;flex-direction:column;gap:14px} .wait-head{display:flex;align-items:center;gap:8px;font-weight:500} .wait .err{overflow-wrap:anywhere}
 .person{display:flex;align-items:center;gap:12px}
-.avatar{width:40px;height:40px;border-radius:50%;background:linear-gradient(135deg,#3b82f6,#8b5cf6);color:#fff;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:600;flex:none}
+.avatar{width:40px;height:40px;border-radius:50%;background:var(--surface-3);color:var(--fg-2);display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:500;flex:none}
 
 @media (max-width:760px){
   .shell{grid-template-columns:1fr;grid-template-rows:auto 1fr}
-  aside{border-right:0;border-bottom:1px solid var(--border);flex-direction:row;flex-wrap:wrap;align-items:center}
+  aside{min-width:0;border-right:0;border-bottom:1px solid var(--border);flex-direction:row;flex-wrap:wrap;align-items:center}
+  nav{max-width:100%;overflow-x:auto;scrollbar-width:none} nav button{flex:none;white-space:nowrap}
   nav{flex-direction:row;padding:8px}
   .conn,.me,.navlabel{display:none}
   .top{padding:0 16px}
@@ -298,6 +319,7 @@ details pre{margin:0 24px 20px;padding:12px;max-height:260px;overflow:auto;borde
 </style>
 </head>
 <body>
+<canvas id="dots" aria-hidden="true"></canvas>
 
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <symbol id="i-laptop" viewBox="0 0 24 24"><path d="M18 5a2 2 0 0 1 2 2v8.526a2 2 0 0 0 .212.897l1.068 2.127a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45l1.068-2.127A2 2 0 0 0 4 15.526V7a2 2 0 0 1 2-2z"/><path d="M20.054 15.987H3.946"/></symbol>
@@ -403,7 +425,7 @@ details pre{margin:0 24px 20px;padding:12px;max-height:260px;overflow:auto;borde
       <div class="hero">
         <div class="state">
           <div class="orb" id="share-orb"><span></span></div>
-          <div style="min-width:0"><h2 id="share-state">—</h2><p id="share-detail"></p></div>
+          <div style="min-width:0"><h2 id="share-state">-</h2><p id="share-detail"></p></div>
         </div>
         <span style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn secondary" id="change-btn">Change</button><button type="button" class="btn secondary" id="pause-btn"></button></span>
       </div>
@@ -451,14 +473,14 @@ details pre{margin:0 24px 20px;padding:12px;max-height:260px;overflow:auto;borde
       <div class="card">
         <form id="limits-form" novalidate style="gap:0">
           <div class="card-h"><div><h2>What you share</h2><p>Meshly never uses more than this, and less whenever you are busy.</p></div></div>
-          <div class="card-b" style="display:flex;flex-direction:column;gap:22px">
+          <div class="card-b" style="display:flex;flex-direction:column;gap:24px">
             <div class="presets" id="lim-presets" role="group" aria-label="How much to share"></div>
             <div class="slider">
-              <div class="row"><label for="lim-cpu">CPU</label><output id="lim-cpu-out" for="lim-cpu" class="tnum">—</output></div>
+              <div class="row"><label for="lim-cpu">CPU</label><output id="lim-cpu-out" for="lim-cpu" class="tnum">-</output></div>
               <input id="lim-cpu" type="range" min="0.25" step="0.25" max="8">
             </div>
             <div class="slider">
-              <div class="row"><label for="lim-mem">Memory</label><output id="lim-mem-out" for="lim-mem" class="tnum">—</output></div>
+              <div class="row"><label for="lim-mem">Memory</label><output id="lim-mem-out" for="lim-mem" class="tnum">-</output></div>
               <input id="lim-mem" type="range" min="0.25" step="0.25" max="8">
             </div>
             <div class="share-sum" id="lim-hint"></div>
@@ -469,8 +491,8 @@ details pre{margin:0 24px 20px;padding:12px;max-height:260px;overflow:auto;borde
       <div class="card">
         <div class="card-h"><div><h2>Right now</h2><p>Everything on this laptop, yours included.</p></div></div>
         <div class="card-b">
-          <div class="meter"><div class="row"><span>CPU busy</span><span id="cpu-val" class="tnum">—</span></div><div class="bar"><i id="cpu-bar" style="width:0"></i></div></div>
-          <div class="meter"><div class="row"><span>Memory available</span><span id="mem-val" class="tnum">—</span></div><div class="bar"><i id="mem-bar" style="width:0"></i><b id="mem-reserve" style="left:0" title="Always kept free for you"></b></div>
+          <div class="meter"><div class="row"><span>CPU busy</span><span id="cpu-val" class="tnum">-</span></div><div class="bar"><i id="cpu-bar"></i></div></div>
+          <div class="meter"><div class="row"><span>Memory available</span><span id="mem-val" class="tnum">-</span></div><div class="bar"><i id="mem-bar"></i><b id="mem-reserve" style="left:0" title="Always kept free for you"></b></div>
             <div class="key"><i></i><span id="reserve-key">Kept free for you</span></div></div>
           <p class="small muted" id="reserve-note" style="margin-top:16px"></p>
         </div>
@@ -750,8 +772,8 @@ async function refreshLaptop() {
   showLimits();
   const busy = Math.round(dev ? dev.cpu_busy_pct : h.cpu_busy_pct), total = (dev ? dev.mem_total_mb : h.mem_total_mb) || 1, avail = dev ? dev.mem_avail_mb : h.mem_avail_mb;
   const reserve = dev ? Math.max(1024, total/10) : local.reserve_mem_mb;
-  $("cpu-val").textContent = busy + "%"; $("cpu-bar").style.width = Math.min(100, busy) + "%"; $("cpu-bar").className = busy > 90 ? "warn" : "";
-  $("mem-val").textContent = `${gb(avail)} of ${gb(total)}`; $("mem-bar").style.width = (100*avail/total).toFixed(1) + "%";
+  $("cpu-val").textContent = busy + "%"; $("cpu-bar").style.setProperty("--v", Math.min(100, busy) + "%"); $("cpu-bar").className = busy > 90 ? "warn" : "";
+  $("mem-val").textContent = `${gb(avail)} of ${gb(total)}`; $("mem-bar").style.setProperty("--v", (100*avail/total).toFixed(1) + "%");
   $("mem-bar").className = avail < reserve * 1.25 ? "warn" : "";
   $("mem-reserve").style.left = (100*reserve/total).toFixed(1) + "%";
   $("reserve-key").textContent = `Kept free for you: ${gb(reserve)}`;
@@ -769,7 +791,7 @@ async function refreshLaptop() {
     : ["Nothing here right now", "Apps from the community appear here when they are placed on this laptop."];
   $("nav-running").hidden = !rows.length; $("nav-running").textContent = rows.length;
   $("here-rows").html = rows.length ? rows.map(([name, i]) => `<tr><td style="font-weight:500">${name}</td><td>${pill(i.state)}</td>
-    <td class="num">${coresOf(i.cpu_milli)} · ${gb(i.mem_mb)}</td><td class="num">${i.kind === "lab" ? `<span class="muted" title="Not measured for labs">n/a</span>` : (Math.round(i.cpu_pct*10)/10) + "%"}</td><td class="num">${i.kind === "lab" ? `<span class="muted" title="Not measured for labs">n/a</span>` : mem(i.mem_used_mb)}</td></tr>`).join("")
+    <td class="num">${coresOf(i.cpu_milli)} · ${gb(i.mem_mb)}</td><td class="num">${i.kind === "lab" ? `<span class="muted" title="Not measured for labs">n/a</span>` : (Math.round(i.cpu_pct*10)/10) + "%"}</td><td class="num">${i.kind === "lab" ? `<span class="muted" title="Not measured for labs">n/a</span>` : gb(i.mem_used_mb)}</td></tr>`).join("")
     : `<tr><td colspan="5"><div class="empty"><b>${idle[0]}</b>${idle[1]}</div></td></tr>`;
   await refreshLive();
 }
@@ -859,7 +881,7 @@ function showLabsDisk() {
   if (!d) return;
   s.style.setProperty("--p", (100 * (s.value - s.min) / ((s.max - s.min) || 1)).toFixed(1) + "%");
   const limit = labsDiskDirty || d.limit_gb ? `${s.value} GB` : "No limit";
-  $("labs-disk-out").innerHTML = `${limit}<small>${mem(d.used_mb)} used</small>`;
+  $("labs-disk-out").innerHTML = `${limit}<small>${gb(d.used_mb)} used</small>`;
   s.setAttribute("aria-valuetext", limit === "No limit" ? limit : `${s.value} gigabytes`);
   $("labs-disk-save").disabled = !labsDiskDirty;
 }
@@ -1025,7 +1047,7 @@ function progressHTML(p) {
     const sub = s.state === "failed" ? (p.error || "This step failed: see Details below.") : s.state === "active" ? (s.hint || "") : s.state === "skipped" ? "Not needed" : "";
     return `<li class="${s.state}"><span class="mk" aria-hidden="true">${mk}</span><span>${esc(s.label)}${sub ? `<small>${esc(sub)}</small>` : ""}</span><span class="t">${t}</span></li>`;
   }).join("");
-  return `<div class="prog"><div class="row">${head}</div><div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${p.percent}"><i style="width:${p.percent}%"${p.failed ? ' class="warn"' : ""}></i></div></div><ol class="steps">${li}</ol>`;
+  return `<div class="prog"><div class="row">${head}</div><div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${p.percent}"><i style="--v:${p.percent}%"${p.failed ? ' class="warn"' : ""}></i></div></div><ol class="steps">${li}</ol>`;
 }
 // setupWatch: a run started here (or found running), so its steps stay on
 // screen after the agent answers, until the server lists this laptop (and 8
@@ -1152,7 +1174,7 @@ async function refreshEarnings(withCharts) {
     card.querySelector("[data-sub]").textContent = `Last check-in ${ago(m.last_seen)}`;
     card.querySelector("[data-stats]").html =
       stat("Credits", credits(m.credits)) + stat("In the pool", dur(m.pool_ms)) +
-      stat("Memory free", taking(m) ? gb(m.free_mem_mb) : "—", `of ${gb(m.alloc_mem_mb)} shared`) +
+      stat("Memory free", taking(m) ? gb(m.free_mem_mb) : "-", `of ${gb(m.alloc_mem_mb)} shared`) +
       (m.role === "labs" ? stat("Labs here now", m.labs || 0, "shared with Edorax") : stat("Apps here now", m.apps));
     if (withCharts && m.machine_id) {
       const d = await api(`/api/cp/api/v1/machines/${encodeURIComponent(m.machine_id)}/metrics?minutes=1440`).catch(() => null);
@@ -1248,7 +1270,12 @@ function draw(box) {
   let g = "";
   for (const f of [0, .5, 1]) { const yy = Math.round(y(top * f)) + .5; g += `<line x1="${L}" x2="${W - CR}" y1="${yy}" y2="${yy}" stroke="var(${f ? "--chart-grid" : "--chart-axis"})"/><text x="${L - 8}" y="${yy}" dy=".32em" text-anchor="end">${tick(top * f)}</text>`; }
   g += `<text x="${L}" y="${CH - 6}">${span(opt.window)}</text><text x="${L + pw / 2}" y="${CH - 6}" text-anchor="middle">${span(opt.window / 2)}</text><text x="${W - CR}" y="${CH - 6}" text-anchor="end">Now</text>`;
-  for (const s of drawn) for (const seg of s.segs) if (s.fill && seg.length > 1) g += `<path d="${line(seg)}L${x(seg[seg.length - 1][0]).toFixed(1)},${y(0)}L${x(seg[0][0]).toFixed(1)},${y(0)}Z" fill="${s.color}" fill-opacity=".1"/>`;
+  // Under a filled line, a dither down to the axis: the same 8 by 8 pattern as the dashboard's.
+  const bayer = (a, b) => { let v = 0; for (let i = 0; i < 3; i++) { const p = a >> i & 1, q = b >> i & 1; v += ((p ^ q) * 2 + q) << 2 * (2 - i); } return (v + .5) / 64; };
+  const shade = rows => { let d = ""; for (let r = 0; r < rows; r++) for (let c = 0; c < 8; c++) if (.92 - .84 * r / rows > bayer(c, r)) d += `M${c * 5 + 2.5} ${r * 5 + 2.5}h0`; return d; };
+  const dots = `dots-${box.id || Math.random().toString(36).slice(2)}`;
+  drawn.forEach((s, i) => { const from = y(Math.max(0, ...s.pts.map(p => p[1]))), rows = Math.ceil((y(0) - from) / 5) + 1; if (s.fill) g += `<pattern id="${dots}-${i}" x="${L}" y="${from}" width="40" height="${rows * 5}" patternUnits="userSpaceOnUse"><path d="${shade(rows)}" stroke="${s.color}" stroke-width="2.5" stroke-linecap="round" opacity=".75"/></pattern>`; });
+  for (const [i, s] of drawn.entries()) for (const seg of s.segs) if (s.fill && seg.length > 1) g += `<path d="${line(seg)}L${x(seg[seg.length - 1][0]).toFixed(1)},${y(0)}L${x(seg[0][0]).toFixed(1)},${y(0)}Z" fill="url(#${dots}-${i})"/>`;
   for (const s of drawn) for (const seg of s.segs) g += seg.length > 1 ? `<path d="${line(seg)}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>` : `<circle cx="${x(seg[0][0])}" cy="${y(seg[0][1])}" r="2" fill="${s.color}"/>`;
   const ref = drawn.find(s => s.pts.length);
   let tip = "";
@@ -1342,6 +1369,41 @@ let resizing;
 window.addEventListener("resize", () => { clearTimeout(resizing); resizing = setTimeout(() => document.querySelectorAll(".chart").forEach(c => c._args && draw(c)), 100); });
 start();
 setTimeout(poll, 2000);
+
+// The one background of Meshly, as on the website: clouds of round dots, faint,
+// ring and solid, behind every view. A still picture here, with room for the words.
+(() => {
+  const cv = document.getElementById("dots"), g = cv.getContext("2d"), STEP = 12, NEAR = 72;
+  const clamp = (n) => Math.min(1, Math.max(0, n));
+  const lot = (x, y) => { const n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return n - Math.floor(n); };
+  const bayer = (x, y) => { let v = 0; for (let i = 0; i < 3; i++) { const a = (x >> i) & 1, b = (y >> i) & 1; v += ((a ^ b) * 2 + b) << (2 * (2 - i)); } return (v + 0.5) / 64; };
+  const wave = (x, y) => 0.5 + (Math.sin(x * 0.0042 + 1.8) + Math.sin(y * 0.0062 - 1.35 + x * 0.0021) + Math.sin((x + y) * 0.0031 + 2.99)) / 6;
+  let due = 0;
+  const draw = () => {
+    due = 0;
+    const s = getComputedStyle(document.documentElement), grey = s.getPropertyValue("--pip"), blue = s.getPropertyValue("--accent"), k = devicePixelRatio || 1, w = innerWidth, h = innerHeight;
+    if (cv.width !== Math.round(w * k) || cv.height !== Math.round(h * k)) { cv.width = Math.round(w * k); cv.height = Math.round(h * k); }
+    g.setTransform(k, 0, 0, k, 0, 0); g.clearRect(0, 0, w, h);
+    const words = [...document.querySelectorAll(".head,.auth-top svg,.auth-box>p")].map((e) => e.getBoundingClientRect()).filter((r) => r.width);
+    const paths = [new Path2D(), new Path2D(), new Path2D()];
+    for (let cy = 0; cy * STEP < h; cy++) for (let cx = 0; cx * STEP < w; cx++) {
+      const x = (cx + 0.5) * STEP, y = (cy + 0.5) * STEP, up = clamp((wave(x, y) - 0.45) / 0.4);
+      let q = 1; for (const r of words) q = Math.min(q, clamp(Math.hypot(Math.max(r.left - x, 0, x - r.right), Math.max(r.top - y, 0, y - r.bottom)) / NEAR));
+      if (up * 1.35 * q <= bayer(cx, cy)) continue;
+      const l = lot(cx, cy), kind = l < up * 0.36 * q ? 2 : l < 0.3 + up * 0.36 ? 1 : 0, r = kind === 1 ? 2.85 : 3.45;
+      paths[kind].moveTo(x + r, y); paths[kind].arc(x, y, r, 0, 7);
+    }
+    g.globalAlpha = 0.5; g.fillStyle = grey; g.fill(paths[0]);
+    g.globalAlpha = 0.46; g.fillStyle = blue; g.fill(paths[2]);
+    g.globalAlpha = 0.31; g.strokeStyle = blue; g.lineWidth = 1.2; g.stroke(paths[1]);
+  };
+  const soon = () => { if (!due) due = requestAnimationFrame(draw); };
+  addEventListener("resize", soon); addEventListener("scroll", soon, { passive: true, capture: true });
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", soon);
+  const ro = new ResizeObserver(soon); document.querySelectorAll(".page,.auth,.head").forEach((e) => ro.observe(e));
+  document.fonts?.ready.then(soon);
+  soon();
+})();
 </script>
 </body>
 </html>

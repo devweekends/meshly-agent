@@ -49,6 +49,13 @@ func (a *Agent) syncOnce(ctx context.Context, leaving bool) (proto.SyncResponse,
 	host.Labs, host.LabsError, host.Arch = a.labs.hostInfo()
 	host.Sandboxes = host.Labs && a.labs.canSandbox()                                           // decision 0046 (sandboxes.go)
 	host.SandboxInternet = host.Sandboxes && a.labs.canSandboxNet() && a.sandboxInternet.Load() // decision 0049 (sandboxnet.go)
+	host.SandboxPause = host.Sandboxes                                                          // decision 0061 (sandboxpause.go)
+	host.SandboxPreview = host.Sandboxes && a.labs.canSandboxPreview()                          // decision 0062
+	host.SandboxSecrets = host.SandboxInternet && a.labs.canSandboxSecrets()                    // decision 0063
+	host.SandboxEgress = host.SandboxInternet                                                   // decision 0064 (sandboxegress.go)
+	host.SandboxDockerfile = host.Sandboxes                                                     // decision 0065 (sandboxdockerfile.go)
+	host.SandboxVolumes = host.Sandboxes && a.labs.canSandboxVolumes()                          // decision 0066 (sandboxvolumes.go)
+	host.SandboxCopies = host.SandboxVolumes && a.labs.canSandboxCopies()                       // decision 0067 (sandboxvolumecopies.go)
 	host.LabsShare = a.labsShare.Load()
 	host.AgentVersion = version.String() // decision 0057: the dashboard asks owners of old agents to update
 	a.mu.Lock()

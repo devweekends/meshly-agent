@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/devweekends/meshly-agent/internal/nbd"
@@ -74,8 +75,18 @@ func answer(resp *http.Response) (proto.VPSCopyAnswer, error) {
 	return a, fmt.Errorf("the control plane said %s: %s", resp.Status, a.Error)
 }
 
+// copyPaths are the copy endpoints for id: a VPS's, or a sandbox volume's
+// (decision 0067), which work alike.
+func copyPaths(id string) (pack, copies, copy string) {
+	if strings.HasPrefix(id, proto.VolumeIDPrefix) {
+		return proto.VolumePackPath, proto.VolumeCopiesPath, proto.VolumeCopyPath
+	}
+	return proto.VPSPackPath, proto.VPSCopiesPath, proto.VPSCopyPath
+}
+
 func (h *hubClient) putPack(ctx context.Context, id string, gen int64, name string, sealed []byte) (int64, error) {
-	resp, err := h.do(ctx, http.MethodPut, fmt.Sprintf(proto.VPSPackPath, id, name)+"?generation="+strconv.FormatInt(gen, 10),
+	packPath, _, _ := copyPaths(id)
+	resp, err := h.do(ctx, http.MethodPut, fmt.Sprintf(packPath, id, name)+"?generation="+strconv.FormatInt(gen, 10),
 		bytes.NewReader(sealed), "application/octet-stream")
 	if err != nil {
 		return 0, err
@@ -86,7 +97,8 @@ func (h *hubClient) putPack(ctx context.Context, id string, gen int64, name stri
 
 func (h *hubClient) commit(ctx context.Context, id string, c proto.VPSCopy) (proto.VPSCopyAnswer, error) {
 	b, _ := json.Marshal(c)
-	resp, err := h.do(ctx, http.MethodPost, fmt.Sprintf(proto.VPSCopiesPath, id), bytes.NewReader(b), "application/json")
+	_, copiesPath, _ := copyPaths(id)
+	resp, err := h.do(ctx, http.MethodPost, fmt.Sprintf(copiesPath, id), bytes.NewReader(b), "application/json")
 	if err != nil {
 		return proto.VPSCopyAnswer{}, err
 	}
@@ -95,7 +107,8 @@ func (h *hubClient) commit(ctx context.Context, id string, c proto.VPSCopy) (pro
 
 func (h *hubClient) copyMap(ctx context.Context, id string, gen int64) (proto.VPSCopyMap, error) {
 	var mp proto.VPSCopyMap
-	resp, err := h.do(ctx, http.MethodGet, fmt.Sprintf(proto.VPSCopyPath, id)+"?generation="+strconv.FormatInt(gen, 10), nil, "")
+	_, _, copyPath := copyPaths(id)
+	resp, err := h.do(ctx, http.MethodGet, fmt.Sprintf(copyPath, id)+"?generation="+strconv.FormatInt(gen, 10), nil, "")
 	if err != nil {
 		return mp, err
 	}
@@ -108,7 +121,8 @@ func (h *hubClient) copyMap(ctx context.Context, id string, gen int64) (proto.VP
 }
 
 func (h *hubClient) getPack(ctx context.Context, id string, gen, pack int64) ([]byte, error) {
-	resp, err := h.do(ctx, http.MethodGet, fmt.Sprintf(proto.VPSPackPath, id, strconv.FormatInt(pack, 10))+"?generation="+strconv.FormatInt(gen, 10), nil, "")
+	packPath, _, _ := copyPaths(id)
+	resp, err := h.do(ctx, http.MethodGet, fmt.Sprintf(packPath, id, strconv.FormatInt(pack, 10))+"?generation="+strconv.FormatInt(gen, 10), nil, "")
 	if err != nil {
 		return nil, err
 	}
@@ -124,11 +138,19 @@ func (h *hubClient) getPack(ctx context.Context, id string, gen, pack int64) ([]
 	return io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 }
 
-// packAAD binds a pack to its VPS: it doesn't open as another VPS's.
-func packAAD(id string) string { return "meshly-vps:" + id }
+// packAAD binds a pack to its VPS, or its sandbox volume: it doesn't open
+// as another's.
+func packAAD(id string) string {
+	if strings.HasPrefix(id, proto.VolumeIDPrefix) {
+		return "meshly-volume:" + id
+	}
+	return "meshly-vps:" + id
+}
 
-func copyKey(s proto.VPSSpec) ([]byte, error) {
-	k, err := base64.StdEncoding.DecodeString(s.CopyKey)
+func copyKey(s proto.VPSSpec) ([]byte, error) { return decodeCopyKey(s.CopyKey) }
+
+func decodeCopyKey(b64 string) ([]byte, error) {
+	k, err := base64.StdEncoding.DecodeString(b64)
 	if err != nil || len(k) != 32 {
 		return nil, errors.New("its copy key isn't 32 bytes of base64")
 	}
@@ -234,51 +256,9 @@ func (m *vpsManager) takeCopy(ctx context.Context, s proto.VPSSpec, d vpsDisk) e
 		}
 		return err
 	}
-	f, err := os.Open(d.next)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
 	seq := base + 1
-	var packs []proto.VPSPackRef
-	var zeros []int64
-	var group []int64
-	var data [][]byte
-	sent := 0
-	flush := func() error {
-		if len(group) == 0 {
-			return nil
-		}
-		sealed, err := vpsdisk.SealPack(key, packAAD(s.ID), data)
-		if err != nil {
-			return err
-		}
-		id, err := m.hub.putPack(ctx, s.ID, s.Generation, fmt.Sprintf("%d-%d", seq, len(packs)), sealed)
-		if err != nil {
-			return err
-		}
-		sent += len(sealed)
-		packs = append(packs, proto.VPSPackRef{Pack: id, Blocks: group})
-		group, data = nil, nil
-		return nil
-	}
-	for _, b := range blocks {
-		buf := make([]byte, vpsdisk.BlockSize)
-		if _, err := f.ReadAt(buf, b*vpsdisk.BlockSize); err != nil && !errors.Is(err, io.EOF) {
-			return err
-		}
-		if vpsdisk.IsZero(buf) {
-			zeros = append(zeros, b)
-			continue
-		}
-		group, data = append(group, b), append(data, buf)
-		if len(group) == vpsdisk.PackBlocks {
-			if err := flush(); err != nil {
-				return err
-			}
-		}
-	}
-	if err := flush(); err != nil {
+	packs, zeros, sent, err := sendBlocks(ctx, m.hub, s.ID, s.Generation, seq, key, d.next, blocks)
+	if err != nil {
 		return err
 	}
 	// The photo's extents must be on disk before the hub builds on it: after
@@ -323,6 +303,60 @@ func (m *vpsManager) takeCopy(ctx context.Context, s proto.VPSSpec, d vpsDisk) e
 			time.Since(started).Round(100*time.Millisecond))
 	}
 	return nil
+}
+
+// sendBlocks uploads the blocks of the photo at path for copy seq of id
+// (a VPS or a sandbox volume) at generation gen: in packs of up to
+// vpsdisk.PackBlocks, each sealed with key; blocks of zeros are only named.
+// It returns the packs, the zero blocks and the bytes sent.
+func sendBlocks(ctx context.Context, hub *hubClient, id string, gen, seq int64, key []byte, path string, blocks []int64) ([]proto.VPSPackRef, []int64, int, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	defer f.Close()
+	var packs []proto.VPSPackRef
+	var zeros []int64
+	var group []int64
+	var data [][]byte
+	sent := 0
+	flush := func() error {
+		if len(group) == 0 {
+			return nil
+		}
+		sealed, err := vpsdisk.SealPack(key, packAAD(id), data)
+		if err != nil {
+			return err
+		}
+		pid, err := hub.putPack(ctx, id, gen, fmt.Sprintf("%d-%d", seq, len(packs)), sealed)
+		if err != nil {
+			return err
+		}
+		sent += len(sealed)
+		packs = append(packs, proto.VPSPackRef{Pack: pid, Blocks: group})
+		group, data = nil, nil
+		return nil
+	}
+	for _, b := range blocks {
+		buf := make([]byte, vpsdisk.BlockSize)
+		if _, err := f.ReadAt(buf, b*vpsdisk.BlockSize); err != nil && !errors.Is(err, io.EOF) {
+			return nil, nil, 0, err
+		}
+		if vpsdisk.IsZero(buf) {
+			zeros = append(zeros, b)
+			continue
+		}
+		group, data = append(group, b), append(data, buf)
+		if len(group) == vpsdisk.PackBlocks {
+			if err := flush(); err != nil {
+				return nil, nil, 0, err
+			}
+		}
+	}
+	if err := flush(); err != nil {
+		return nil, nil, 0, err
+	}
+	return packs, zeros, sent, nil
 }
 
 // reallyChanged keeps the blocks whose bytes differ between two photos.

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -370,6 +371,7 @@ func TestLabDiskWait(t *testing.T) {
 const fakeLabPodman = `#!/bin/sh
 D=$(dirname "$0")
 echo "$*" >> "$D/calls"
+if [ -n "$HTTPS_PROXY" ]; then echo "proxied $1 $HTTPS_PROXY" >> "$D/calls"; fi
 case "$1" in
   image)
     case "$2" in
@@ -383,6 +385,35 @@ case "$1" in
   export) tar -c -f - -C "$D/root" . ;;
 esac
 `
+
+// A Dockerfile's build (decision 0065) runs on the build's network (0068):
+// its RUN lines in the build's namespace, its pulls through the build's
+// proxy; what the filter turned away goes in its output.
+func TestDockerfileBuildOnTheBuildNetwork(t *testing.T) {
+	dir, mnt := t.TempDir(), t.TempDir()
+	os.WriteFile(filepath.Join(dir, "podman"), []byte(fakeLabPodman), 0o755)
+	os.WriteFile(filepath.Join(dir, "platform"), []byte("[\"PATH=/usr/bin\"]\n"), 0o644)
+	os.MkdirAll(filepath.Join(dir, "root", "etc"), 0o755)
+	os.WriteFile(filepath.Join(dir, "root", "etc", "os-release"), []byte("ID=debian\n"), 0o644)
+	m := &labManager{podman: filepath.Join(dir, "podman"), dir: t.TempDir(), openBuildNet: func(name string) (*buildNet, error) {
+		return &buildNet{ns: "cclab-btest", proxy: "http://127.0.0.1:9"}, nil
+	}}
+	machine := proto.LabMachineSpec{Name: "main", Dockerfile: "FROM python:3.12-slim\nRUN pip install flask\n"}
+	if err := m.bake(machine, mnt, "bake"); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(filepath.Join(dir, "calls"))
+	calls := "\n" + string(b)
+	for _, w := range []string{"build --network ns:/run/netns/cclab-btest --dns 10.66.0.1 --http-proxy=false --platform linux/" + runtime.GOARCH + " -t " + dockerfileImage(machine),
+		"proxied build http://127.0.0.1:9", "create --name bake " + dockerfileImage(machine)} {
+		if !strings.Contains(calls, "\n"+w) {
+			t.Fatalf("no %q in the calls:%s", w, calls)
+		}
+	}
+	if strings.Contains(calls, "--network host") || strings.Contains(calls, "proxied create") {
+		t.Fatalf("calls:%s", calls)
+	}
+}
 
 // A lab's disk is baked only from an image built for this machine's CPU: a
 // missing image is pulled first, and nothing is made or run from an image for
@@ -398,6 +429,7 @@ func TestLabBakeChecksTheCPU(t *testing.T) {
 	for _, c := range []struct {
 		name, platform, pullFail, err string
 		images, packages, calls, not  []string
+		netFail                       bool
 	}{
 		{name: "here, for this CPU", platform: want, images: []string{image},
 			calls: []string{"image inspect", "create --name bake " + image, "export bake"}, not: []string{"pull"}},
@@ -411,6 +443,13 @@ func TestLabBakeChecksTheCPU(t *testing.T) {
 			calls: []string{"create --name bake " + baked + " /bin/true", "export bake"}, not: []string{"pull", "run"}},
 		{name: "a kept bake, for another CPU", platform: other, images: []string{baked}, packages: []string{"cron"},
 			err: image + " is built for " + other, not: []string{"pull", "create", "run"}},
+		{name: "packages, run on the build's network", platform: want, images: []string{image}, packages: []string{"cron"},
+			calls: []string{"run --network ns:/run/netns/cclab-btest --dns 10.66.0.1 --http-proxy=false --name bake --entrypoint bash " + image,
+				"proxied run http://127.0.0.1:9", "commit -q bake " + baked, "export bake"}, not: []string{"pull", "proxied image", "proxied create"}},
+		{name: "pulled through the build's proxy", platform: want,
+			calls: []string{"pull -q " + image, "proxied pull http://127.0.0.1:9", "image inspect"}, not: []string{"proxied image"}},
+		{name: "no build network, nothing pulled or run", platform: want, packages: []string{"cron"}, netFail: true,
+			err: "the build's network: no ip", not: []string{"pull", "run"}},
 		{name: "no build for this CPU", pullFail: `Error: choosing an image from manifest list docker://` + image + `: no image found in image index for architecture "arm64", variant "v8", OS "linux"`,
 			err: image + " has no build for this machine's CPU (" + want + ")", not: []string{"create", "run"}},
 		{name: "after a warning, spelled another way", platform: "WARN[0000] a warning\n" + spelled, images: []string{image},
@@ -430,8 +469,18 @@ func TestLabBakeChecksTheCPU(t *testing.T) {
 			}
 			os.MkdirAll(filepath.Join(dir, "root", "etc"), 0o755)
 			os.WriteFile(filepath.Join(dir, "root", "etc", "os-release"), []byte("ID=ubuntu\n"), 0o644)
-			m := &labManager{podman: filepath.Join(dir, "podman")}
+			opened := 0
+			m := &labManager{podman: filepath.Join(dir, "podman"), openBuildNet: func(name string) (*buildNet, error) {
+				opened++
+				if c.netFail {
+					return nil, errors.New("no ip")
+				}
+				return &buildNet{ns: "cclab-btest", proxy: "http://127.0.0.1:9"}, nil
+			}}
 			err := m.bake(proto.LabMachineSpec{Name: "main", Image: "ubuntu:24.04", Packages: c.packages}, mnt, "bake")
+			if opened > 1 {
+				t.Fatalf("the build's network was made %d times", opened)
+			}
 			if c.err == "" {
 				if err != nil {
 					t.Fatal(err)
@@ -455,6 +504,9 @@ func TestLabBakeChecksTheCPU(t *testing.T) {
 				if strings.Contains(calls, "\n"+w) {
 					t.Fatalf("%q in the calls:%s", w, calls)
 				}
+			}
+			if strings.Contains(calls, "--network host") {
+				t.Fatalf("a build on the machine's own network:%s", calls)
 			}
 		})
 	}

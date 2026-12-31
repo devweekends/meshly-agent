@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -46,6 +47,9 @@ type fakeHub struct {
 	// served: how many times each was handed out.
 	packFails map[int64]int
 	served    map[int64]int
+	// volumeCalls: requests on a sandbox volume's paths (decision 0067),
+	// which it answers as a VPS's.
+	volumeCalls int
 }
 
 type fakeBatch struct {
@@ -205,7 +209,15 @@ func newFakeHub(t *testing.T) (*fakeHub, *hubClient) {
 		h.served[id]++
 		w.Write(b)
 	})
-	srv := httptest.NewServer(mux)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if rest, ok := strings.CutPrefix(r.URL.Path, "/agent/v1/volumes/"); ok {
+			h.mu.Lock()
+			h.volumeCalls++
+			h.mu.Unlock()
+			r.URL.Path = "/agent/v1/vps/" + rest
+		}
+		mux.ServeHTTP(w, r)
+	}))
 	t.Cleanup(srv.Close)
 	return h, &hubClient{base: srv.URL, token: "t", http: srv.Client()}
 }

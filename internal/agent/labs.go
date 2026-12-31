@@ -1352,6 +1352,9 @@ func (m *labManager) templateKey(kind string, machine proto.LabMachineSpec) stri
 	if machine.VM {
 		parts["init"] = "systemd" // its disk has the guest agent's service, and it boots systemd
 	}
+	if kwokBuild(machine.Build) {
+		parts["kwok"] = bakeKwokKey // made from a bake that kept kwokctl's cache (bakeKwokKey)
+	}
 	if kind != "disk" && machine.VM {
 		// It starts from the disk booted once to load Docker's images
 		// (a "vmdisk" template, prepareVMDisk).
@@ -1908,6 +1911,9 @@ func (m *labManager) bakeSource(machine proto.LabMachineSpec, name string) (src 
 	machine.Image = qualified(machine.Image)
 	podman := m.podmanOut
 	script := installScript(machine.Packages) + machine.Build
+	if kwokBuild(machine.Build) {
+		script += bakeKwokKey
+	}
 	if strings.TrimSpace(script) == "" {
 		return machine.Image, false, imageForThisCPU(podman, machine.Image, machine.Image)
 	}

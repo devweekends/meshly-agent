@@ -129,10 +129,11 @@ set +e
 // bakeKwok goes between a bake's install script and its build when the build
 // runs kwokctl: kwokctl's cache (~/.kwok/cache, where a cluster's binaries
 // stay, linked from the cluster) starts with what other bakes fetched
-// (/cc-dl/kwok). When the build ends, what it fetched is shared, and what it
-// was given but no cluster links to is removed, so the image holds only what
-// its own clusters use. A build that sets its own EXIT trap keeps all it was
-// given and shares nothing.
+// (/cc-dl/kwok). When the build ends, what it fetched is shared. The image
+// keeps all it was given: a lab's setup makes its cluster with no network, from
+// this cache, and Edorax's builds delete their warm-up cluster before they end,
+// so no cluster is left to tell which files it used. A build that sets its own
+// EXIT trap keeps all it was given and shares nothing.
 func (m *labManager) bakeKwok(build string) string {
 	if m.cacheDir() == "" || !strings.Contains(build, "kwokctl") {
 		return ""
@@ -140,23 +141,26 @@ func (m *labManager) bakeKwok(build string) string {
 	return bakeKwok
 }
 
+// bakeKwokKey goes into the keys of a build that runs kwokctl (its bake and
+// its templates): images baked from 2026-12-31 kept only what a cluster of
+// theirs still linked to when the build ended, none since the builds delete
+// their cluster, so their labs' setups could not make a cluster offline. A new
+// key bakes them again.
+const bakeKwokKey = "\n# meshly: kwokctl's cache kept (2)\n"
+
+func kwokBuild(build string) bool { return strings.Contains(build, "kwokctl") }
+
 const bakeKwok = `cc_kwok=$HOME/.kwok/cache
 mkdir -p /cc-dl/kwok "$cc_kwok"
-(cd /cc-dl/kwok && find . -type f ! -name '*.part.*') > /tmp/cc-kwok-given
 cp -a /cc-dl/kwok/. "$cc_kwok/" && find "$cc_kwok" -name '*.part.*' -delete
 cc_kwok_done() {
   set +e
-  local c=$cc_kwok f used
+  local c=$cc_kwok f
   (cd "$c" && find . -type f ! -name '*.tmp' ! -name '*.part.*') | while IFS= read -r f; do
     case "$f" in *[0-9].[0-9]*) ;; *) continue ;; esac
     [ -e "/cc-dl/kwok/$f" ] && continue
     mkdir -p "/cc-dl/kwok/${f%/*}" && cp -a "$c/$f" "/cc-dl/kwok/$f.part.$$" && mv -f "/cc-dl/kwok/$f.part.$$" "/cc-dl/kwok/$f"
   done
-  used=$(for f in "$HOME"/.kwok/clusters/*/bin/*; do [ -L "$f" ] && readlink "$f"; done)
-  while IFS= read -r f; do
-    printf '%s\n' "$used" | grep -qxF "$c/${f#./}" || rm -f "$c/$f"
-  done < /tmp/cc-kwok-given
-  rm -f /tmp/cc-kwok-given
 }
 trap cc_kwok_done EXIT
 `

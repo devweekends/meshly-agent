@@ -67,7 +67,7 @@ func (m *labManager) canSandbox() bool {
 // network namespace is its jail's), and its guest agent answers the net op.
 // Whether its owner allows it is theirs to say (internetOK).
 func (m *labManager) canSandboxNet() bool {
-	return m.canSandbox() && m.sandboxNetOK && m.jailer != ""
+	return m.canSandbox() && m.sandboxNetOK && m.jail
 }
 
 // sandboxNetProblem says why this machine can't give sandboxes the internet,
@@ -78,7 +78,7 @@ func (m *labManager) sandboxNetProblem() string {
 		return "this machine has no lab tools"
 	case !m.canSandbox():
 		return "this machine can't run sandboxes"
-	case m.jailer == "":
+	case !m.jail:
 		return "its lab machines don't run jailed (-labs-jail=false)"
 	case !m.sandboxNetOK:
 		return "its guest agent is too old: update the lab tools"

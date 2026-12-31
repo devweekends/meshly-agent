@@ -40,6 +40,8 @@ func main() {
 	flag.StringVar(&c.LabsKernel, "labs-kernel", "", "lab machines: the uncompressed guest kernel for lab microVMs")
 	flag.StringVar(&c.LabsGuest, "labs-guest", "", "lab machines: the guest agent (cmd/labguest) built for this machine's CPU")
 	flag.StringVar(&c.LabsJailer, "labs-jailer", "", "lab machines: Firecracker's jailer (default: jailer beside the firecracker binary)")
+	flag.StringVar(&c.LabsVMM, "labs-vmm", "", "lab machines: what runs them: firecracker, or cloud-hypervisor (default: Firecracker, or Cloud Hypervisor where /dev/kvm is PVM's)")
+	flag.StringVar(&c.LabsCloudHypervisor, "labs-cloud-hypervisor", "", "lab machines: the cloud-hypervisor binary, when Cloud Hypervisor runs them (with -labs-kernel and -labs-guest)")
 	labsJail := flag.Bool("labs-jail", true, "lab machines: run each one jailed, by Firecracker's jailer in a locked-down Podman container (false: as root on the host, for development only)")
 	flag.StringVar(&c.LabsLocalImages, "labs-local-images", "", "lab machines, development only: a folder lab images may come from as ext4 files (file:///folder/name:tag)")
 	flag.StringVar(&c.LabsPodman, "labs-podman", "podman", "lab machines: the Podman that bakes lab images")

@@ -59,6 +59,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/devweekends/meshly-agent/internal/labsvm"
 	"github.com/devweekends/meshly-agent/internal/microvm"
 	"github.com/devweekends/meshly-control-plane/pkg/labguest"
 	"github.com/devweekends/meshly-control-plane/pkg/proto"
@@ -180,9 +181,11 @@ var DefaultLabsVMImages = []string{
 const DefaultLabsStoreGB = 20
 
 type labManager struct {
-	fc, kernel, guest, podman string
-	jailer                    string // Firecracker's jailer: machines run jailed; "" runs them as root on the host
-	local                     string // the only folder file:// images may come from ("" = none)
+	fc, kernel, guest, podman string      // fc: the VMM's binary, Firecracker's or Cloud Hypervisor's
+	vmm                       microvm.VMM // what runs the machines (labTools)
+	jail                      bool        // machines run jailed, each in a locked-down Podman container; false: as root on the host
+	jailer                    string      // Firecracker's jailer, which starts it in its jail
+	local                     string      // the only folder file:// images may come from ("" = none)
 	vm                        LabsVM
 	dir                       string // stateDir/labs
 	notify                    func()
@@ -254,10 +257,19 @@ type labTemplate struct {
 // flags, when given, are used instead.
 const LabToolsDir = "labs-tools"
 
-// installedLabTools is the installers' lab tools, when all three are there.
-func installedLabTools(stateDir string) (fc, kernel, guest string) {
-	dir := filepath.Join(stateDir, LabToolsDir)
-	paths := []string{filepath.Join(dir, "firecracker"), filepath.Join(dir, "vmlinux"), filepath.Join(dir, "labguest")}
+// LabPVMToolsDir is where a server whose /dev/kvm is PVM's keeps what runs
+// its lab machines instead (meshly labs pvm, scripts/labs-pvm-tools.sh):
+// cloud-hypervisor, the PVM lab kernel (vmlinux) and the guest agent.
+const LabPVMToolsDir = "labs-pvm"
+
+// installedLabTools is the installers' lab tools for vmm, when all three are
+// there.
+func installedLabTools(stateDir string, vmm microvm.VMM) (bin, kernel, guest string) {
+	dir, bin := filepath.Join(stateDir, LabToolsDir), "firecracker"
+	if vmm == microvm.CloudHypervisor {
+		dir, bin = filepath.Join(stateDir, LabPVMToolsDir), "cloud-hypervisor"
+	}
+	paths := []string{filepath.Join(dir, bin), filepath.Join(dir, "vmlinux"), filepath.Join(dir, "labguest")}
 	for _, p := range paths {
 		if st, err := os.Stat(p); err != nil || !st.Mode().IsRegular() {
 			return "", "", ""
@@ -266,22 +278,30 @@ func installedLabTools(stateDir string) (fc, kernel, guest string) {
 	return paths[0], paths[1], paths[2]
 }
 
+// labTools is what runs lab machines here (Agent.labTools picks it).
+type labTools struct {
+	VMM                microvm.VMM
+	Bin, Kernel, Guest string // the VMM's binary, the lab kernel, the guest agent
+	Jail               bool   // machines run jailed (false: as root on the host, for development only)
+	Jailer             string // Firecracker's jailer, when Firecracker runs them jailed
+}
+
 // newLabManager returns nil when this agent has no lab tools. It only checks
 // that KVM and the tools are there: the disk store opens the first time the
 // owner shares the machine with labs (ensureOpen), so a laptop that never
-// does sets nothing up. With jailer "" the machines run as root on the host,
-// not jailed (development only).
-func newLabManager(fc, kernel, guest, jailer, podman, local string, vm LabsVM, stateDir string, notify func()) *labManager {
-	if fc == "" && kernel == "" && guest == "" {
+// does sets nothing up.
+func newLabManager(t labTools, podman, local string, vm LabsVM, stateDir string, notify func()) *labManager {
+	if t.Bin == "" && t.Kernel == "" && t.Guest == "" {
 		return nil
 	}
+	fc, kernel, guest, jailer := t.Bin, t.Kernel, t.Guest, t.Jailer
 	if vm.Image == "" {
 		vm.Image = "docker.io/library/ubuntu:24.04"
 	}
 	if vm.Packages == nil {
 		vm.Packages = DefaultLabsVMPackages
 	}
-	m := &labManager{fc: fc, kernel: kernel, guest: guest, jailer: jailer, podman: podman, local: local, vm: vm, dir: filepath.Join(stateDir, "labs"),
+	m := &labManager{fc: fc, kernel: kernel, guest: guest, vmm: t.VMM, jail: t.Jail, jailer: jailer, podman: podman, local: local, vm: vm, dir: filepath.Join(stateDir, "labs"),
 		notify: notify, sessions: map[string]*labSession{}, templates: map[string]*labTemplate{}, storeMB: DefaultLabsStoreGB << 10}
 	if why := m.check(); why != "" {
 		m.setProblem(why)
@@ -305,8 +325,12 @@ func (m *labManager) setProblem(why string) {
 
 // check: KVM opens, and the tools are there, without touching the disk.
 func (m *labManager) check() string {
-	if !kvmWorks() {
-		return kvmProblem()
+	switch c := labsVM(); {
+	case c.Kind == labsvm.None:
+		return c.Problem
+	case c.Kind == labsvm.PVM && m.vmm != microvm.CloudHypervisor:
+		// Firecracker's snapshots leave out PVM's registers (internal/labsvm).
+		return "/dev/kvm is PVM's here, and Firecracker can't restore lab machines under PVM: start the agent without -labs-vmm firecracker"
 	}
 	for _, f := range []string{m.fc, m.kernel, m.guest} {
 		if st, err := os.Stat(f); err != nil {
@@ -315,8 +339,8 @@ func (m *labManager) check() string {
 			return "a lab tool is not a file: " + f
 		}
 	}
-	if m.jailer != "" {
-		if st, err := os.Stat(m.jailer); err != nil || !st.Mode().IsRegular() {
+	if m.jail {
+		if st, err := os.Stat(m.jailer); m.vmm == microvm.Firecracker && (err != nil || !st.Mode().IsRegular()) {
 			return "Firecracker's jailer is missing (" + m.jailer + "): lab machines run jailed; install the lab tools again, or start the agent with -labs-jail=false"
 		}
 		if _, err := exec.LookPath(m.podman); err != nil {
@@ -326,18 +350,9 @@ func (m *labManager) check() string {
 	return ""
 }
 
-// kvmProblem says why /dev/kvm doesn't open, with the likely cause in WSL,
-// where Windows laptops run the agent, and in the Meshly app's VM on a Mac.
-func kvmProblem() string {
-	why := "/dev/kvm doesn't open here"
-	if osName() == "mac" {
-		return why + " (on a Mac, labs need an Apple M3 chip or later, macOS 15 or later and Lima 1.0 or later; on such a Mac, update the Meshly app and press Set up this Mac again in its Edorax labs card: its VM restarts with nested virtualization)"
-	}
-	if b, err := os.ReadFile("/proc/version"); err == nil && strings.Contains(strings.ToLower(string(b)), "microsoft") {
-		why += " (in WSL 2 it needs Windows 11, a CPU with virtualization switched on, and nestedVirtualization not turned off in .wslconfig)"
-	}
-	return why
-}
+// labsVM is how this machine can run lab machines (internal/labsvm): what
+// its CPU and kernel offer, read once. Tests set it.
+var labsVM = labsvm.Current
 
 // ensureOpen opens the disk store the first time a lab needs it (labsLoop,
 // while the owner shares the machine); a failure becomes why the machine
@@ -398,9 +413,13 @@ func (m *labManager) open() string {
 			return err.Error()
 		}
 	}
-	if m.jailer != "" {
+	if m.jail {
 		vmm := filepath.Join(m.dir, "vmm")
-		if err := microvm.MakeVMMRoot(vmm, m.jailer, m.fc); err != nil {
+		makeRoot := func() error { return microvm.MakeVMMRoot(vmm, m.jailer, m.fc) }
+		if m.vmm == microvm.CloudHypervisor {
+			makeRoot = func() error { return microvm.MakeCHRoot(vmm, m.fc) }
+		}
+		if err := makeRoot(); err != nil {
 			return "the jailed machines' root: " + err.Error()
 		}
 		// The kernel goes in the store once: each jail gets a hard link to it.
@@ -422,7 +441,7 @@ func killLeftover(pidFile string) {
 		return
 	}
 	pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
-	if comm, err := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pid)); pid > 1 && err == nil && strings.HasPrefix(string(comm), "firecracker") {
+	if comm, err := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pid)); pid > 1 && err == nil && (strings.HasPrefix(string(comm), "firecracker") || strings.HasPrefix(string(comm), "cloud-hyperviso")) {
 		syscall.Kill(pid, syscall.SIGKILL)
 	}
 }
@@ -597,7 +616,7 @@ func jailSafe(name string) string {
 // jailed, its jail and a user of its own, kept in the session so that
 // stopping it gives them back (stopMachines).
 func (m *labManager) claim(s *labSession, i int, name string) (dir string, uid int) {
-	if m.jailer == "" {
+	if !m.jail {
 		return filepath.Join(s.dir, name), 0
 	}
 	dir, uid = filepath.Join(m.store.Dir, "jails", labJailID(s.spec.ID, i)), m.ids.take()
@@ -616,8 +635,8 @@ func (m *labManager) claim(s *labSession, i int, name string) (dir string, uid i
 // files in share (a snapshot to restore) hard-linked into its chroot, the
 // disk its user's alone, the rest the jails' group's to read.
 func (m *labManager) machineConfig(dir string, uid int, disk string, share ...string) (microvm.Config, error) {
-	cfg := microvm.Config{Firecracker: m.fc, Dir: dir, Kernel: m.kernel}
-	if m.jailer == "" {
+	cfg := microvm.Config{VMM: m.vmm, Firecracker: m.fc, Dir: dir, Kernel: m.kernel}
+	if !m.jail {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return cfg, err
 		}
@@ -690,7 +709,7 @@ func ownFile(path string, uid, gid int, mode os.FileMode) error {
 // link, not one to the disk or the kernel), and it becomes root's, the
 // jails' group's to read.
 func (m *labManager) adopt(from, to string) error {
-	if m.jailer != "" {
+	if m.jail {
 		var st syscall.Stat_t
 		if err := syscall.Lstat(from, &st); err != nil {
 			return err
@@ -711,7 +730,7 @@ func (m *labManager) adopt(from, to string) error {
 // with nothing else in it, as each sandbox restored from it will.
 func (m *labManager) buildConfig(t *labTemplate, disk string, machine proto.LabMachineSpec) (microvm.Config, error) {
 	dir, uid := filepath.Join(t.dir, "run"), 0
-	if m.jailer != "" {
+	if m.jail {
 		dir, uid = filepath.Join(m.store.Dir, "jails", "cclab-t-"+filepath.Base(t.dir)), m.ids.take()
 	}
 	cfg, err := m.machineConfig(dir, uid, disk)
@@ -1013,7 +1032,7 @@ func bootArgs(machine proto.LabMachineSpec, name string) string {
 // prepared is a machine as it is made: a vm: true machine with edorax-labvm
 // becomes the agent's VM image, with Docker's engine added.
 func (m *labManager) prepared(machine proto.LabMachineSpec) proto.LabMachineSpec {
-	if m.jailer == "" {
+	if !m.jail {
 		// A network card's TAP lives in a jail's own namespace (a sandbox's,
 		// sandboxnet.go): machines not jailed have none, nor the internet.
 		machine.NIC = false
@@ -1169,7 +1188,7 @@ func (m *labManager) startMany(ctx context.Context, s *labSession, fresh bool) e
 		dirs[i], uids[i] = m.claim(s, i, machine.Name)
 	}
 	ns := ""
-	if m.jailer != "" {
+	if m.jail {
 		ns = labNetNS(s.spec.ID)
 		m.mu.Lock()
 		s.netns = ns
@@ -2012,6 +2031,7 @@ var labSystemdLinks = map[string]string{
 	"default.target":                       "/lib/systemd/system/multi-user.target",
 	"systemd-networkd-wait-online.service": "/dev/null",
 	"serial-getty@ttyS0.service":           "/dev/null",
+	"serial-getty@hvc0.service":            "/dev/null", // the console under Cloud Hypervisor
 	"systemd-firstboot.service":            "/dev/null",
 }
 

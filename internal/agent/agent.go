@@ -34,6 +34,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/devweekends/meshly-agent/internal/labsvm"
+	"github.com/devweekends/meshly-agent/internal/microvm"
 	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
@@ -68,6 +70,11 @@ type Config struct {
 	// (development only).
 	LabsJailer   string
 	LabsUnjailed bool
+	// LabsVMM picks what runs lab machines: "" picks by /dev/kvm (labTools),
+	// "firecracker" or "cloud-hypervisor" for development. LabsCloudHypervisor
+	// is Cloud Hypervisor's binary, used in place of LabsFirecracker then.
+	LabsVMM             string
+	LabsCloudHypervisor string
 	// LabsLocalImages is the one folder lab images may come from as files
 	// (file://, for development); empty: none.
 	LabsLocalImages string
@@ -201,17 +208,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	// Stopping, the agent leaves VPS disks' devices to the next one: the
 	// kernel holds their I/O until it takes them over.
 	defer a.vps.stopServers()
-	fc, kernel, guest, jailer := a.cfg.LabsFirecracker, a.cfg.LabsKernel, a.cfg.LabsGuest, a.cfg.LabsJailer
-	if fc == "" && kernel == "" && guest == "" { // the installers' (labs.go)
-		fc, kernel, guest = installedLabTools(a.cfg.StateDir)
-	}
-	switch {
-	case a.cfg.LabsUnjailed:
-		jailer = ""
-	case jailer == "" && fc != "":
-		jailer = filepath.Join(filepath.Dir(fc), "jailer") // the lab tools have it beside Firecracker
-	}
-	a.labs = newLabManager(fc, kernel, guest, jailer, a.cfg.LabsPodman, a.cfg.LabsLocalImages, a.cfg.LabsVM, a.cfg.StateDir, func() {
+	a.labs = newLabManager(a.labTools(), a.cfg.LabsPodman, a.cfg.LabsLocalImages, a.cfg.LabsVM, a.cfg.StateDir, func() {
 		signal(a.labsKick)
 		signal(a.kick) // report the change at once
 	})
@@ -516,4 +513,37 @@ func (a *Agent) leave(why string) {
 	a.saveState()
 	a.mu.Unlock()
 	signal(a.vpsKick)
+}
+
+// labTools picks what runs lab machines here (internal/labsvm): Firecracker
+// and the lab kernel where /dev/kvm is the CPU's, Cloud Hypervisor and the
+// PVM lab kernel where it is PVM's. -labs-vmm picks one for development
+// (Cloud Hypervisor on a machine with KVM, to test it). The -labs-* flags
+// name the tools; without them, the installers' are used (labs.go).
+func (a *Agent) labTools() labTools {
+	c := a.cfg
+	vmm := microvm.Firecracker
+	switch c.LabsVMM {
+	case string(microvm.CloudHypervisor):
+		vmm = microvm.CloudHypervisor
+	case "firecracker":
+	default:
+		if labsVM().Kind == labsvm.PVM {
+			vmm = microvm.CloudHypervisor
+		}
+	}
+	t := labTools{VMM: vmm, Bin: c.LabsFirecracker, Kernel: c.LabsKernel, Guest: c.LabsGuest, Jail: !c.LabsUnjailed}
+	if vmm == microvm.CloudHypervisor {
+		t.Bin = c.LabsCloudHypervisor
+	}
+	if t.Bin == "" && t.Kernel == "" && t.Guest == "" {
+		t.Bin, t.Kernel, t.Guest = installedLabTools(c.StateDir, vmm)
+	}
+	if t.Jail && vmm == microvm.Firecracker {
+		t.Jailer = c.LabsJailer
+		if t.Jailer == "" && t.Bin != "" {
+			t.Jailer = filepath.Join(filepath.Dir(t.Bin), "jailer") // the lab tools have it beside Firecracker
+		}
+	}
+	return t
 }

@@ -6,6 +6,8 @@ github.com/devweekends/meshly-control-plane v0.0.0-20261228113053-b21f9f6d9508 h
 github.com/devweekends/meshly-control-plane v0.0.0-20261228113053-b21f9f6d9508/go.mod h1:QOM/zxdnH7ziQyZg10luywfdvzC9foKphEwOgSppbBI=
 github.com/devweekends/meshly-control-plane v0.0.0-20261231105153-a76e56c9036d h1:jxYBCGI8h9DuX1ssmeD/9NTlW1jMKSnC65DsXYJCkFA=
 github.com/devweekends/meshly-control-plane v0.0.0-20261231105153-a76e56c9036d/go.mod h1:QOM/zxdnH7ziQyZg10luywfdvzC9foKphEwOgSppbBI=
+github.com/devweekends/meshly-control-plane v0.0.0-20261231135556-cfdff85e96f3 h1:Oz1Dn132GqMTb/tbf+rJrS2vlUq3WRca0OPhmW+g/os=
+github.com/devweekends/meshly-control-plane v0.0.0-20261231135556-cfdff85e96f3/go.mod h1:QOM/zxdnH7ziQyZg10luywfdvzC9foKphEwOgSppbBI=
 github.com/gorilla/websocket v1.5.3 h1:saDtZ6Pbx/0u+bgYQ3q96pZgCzfhKXGPqt7kZ72aNNg=
 github.com/gorilla/websocket v1.5.3/go.mod h1:YR8l580nyteQvAITg2hZ9XVh4b55+EU/adAjf1fMHhE=
 github.com/jchv/go-webview2 v0.0.0-20260205173254-56598839c808 h1:ftnsTqIUH57XQEF+PnXX9++nlHCzdkuB5zbWyMMruZo=

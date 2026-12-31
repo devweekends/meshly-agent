@@ -29,7 +29,7 @@
 #   dist/download/labs-linux-arm64.tar.gz  the ARM ones, for Macs (M3 or later and
 #                                    macOS 15 or later): their VM downloads them at setup
 # Copy dist/Meshly.zip and dist/download/* to the control plane's -download-dir.
-# Usage: [LABS_KERNEL=vmlinux] [LABS_KERNEL_ARM64=Image] package-provider.sh SERVER_URL TUNNEL_URL
+# Usage: [LABS_KERNEL=vmlinux] [LABS_KERNEL_PVM=vmlinux-pvm] [LABS_KERNEL_ARM64=Image] package-provider.sh SERVER_URL TUNNEL_URL
 #   e.g. package-provider.sh https://meshly.vendorzone.tech https://tunnel.meshly.vendorzone.tech
 #   LABS_KERNEL is the x86-64 lab kernel, LABS_KERNEL_ARM64 the ARM one
 #   (scripts/labs-kernel/build.sh; CI builds both): without one, the package
@@ -75,6 +75,14 @@ if [ -n "${LABS_KERNEL:-}" ]; then
   cp dist/download/labs-linux-amd64.tar.gz "$OUT/agent/"
 else
   echo "package-provider.sh: no LABS_KERNEL, so no x86-64 lab tools: Linux servers and Windows laptops can't share with Edorax's labs" >&2
+fi
+# PVM: x86-64 servers without hardware KVM (meshly-control-plane docs/labs-pvm.md) download this
+# one with sudo meshly labs pvm. LABS_CLOUD_HYPERVISOR may name its binary,
+# already downloaded (checked all the same).
+if [ -n "${LABS_KERNEL_PVM:-}" ]; then
+  bash scripts/labs-pvm-tools.sh "$LABS_KERNEL_PVM" dist/download/labs-pvm-linux-amd64.tar.gz ${LABS_CLOUD_HYPERVISOR:+"$LABS_CLOUD_HYPERVISOR"}
+else
+  echo "package-provider.sh: no LABS_KERNEL_PVM, so no PVM lab tools: servers without hardware KVM can't share with Edorax's labs" >&2
 fi
 if [ -n "${LABS_KERNEL_ARM64:-}" ]; then
   bash scripts/labs-tools.sh arm64 "$LABS_KERNEL_ARM64" dist/download/labs-linux-arm64.tar.gz ${LABS_FIRECRACKER_ARM64:+"$LABS_FIRECRACKER_ARM64"}

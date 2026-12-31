@@ -69,10 +69,12 @@ jobs:
   # The lab kernels for the lab tools, one per CPU: Firecracker's guest
   # config at the release the tools ship, plus scripts/labs-kernel/labs.config.
   # The ARM one (for Macs, in their VM) is cross-compiled on this x86-64 runner.
+  # The PVM one (x86-64 servers without hardware KVM, meshly-control-plane docs/labs-pvm.md) is
+  # built from the PVM kernel tree (pvm-source.sh) with pvm.config on top.
   # A build takes minutes, so each is kept in the cache until the scripts change.
   # It runs on pull requests too, so a change that breaks a build fails there.
   labs-kernel:
-    name: Lab kernel (${{ matrix.arch }})
+    name: Lab kernel (${{ matrix.name }})
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -80,11 +82,20 @@ jobs:
         include:
           # The SHA-256 of Firecracker's config file at v1.18.0.
           - arch: x86_64
+            name: x86_64
             config_sha256: 153ca1b40f3312bfb40b7587b471ea548a915f98f480f0d0892a1537957a2147
             cross: ""
+            pvm: ""
+          - arch: x86_64
+            name: x86_64-pvm
+            config_sha256: 153ca1b40f3312bfb40b7587b471ea548a915f98f480f0d0892a1537957a2147
+            cross: ""
+            pvm: "1"
           - arch: aarch64
+            name: aarch64
             config_sha256: 5c73202d00b5591ad987d9f808208a318e317fd32dbc17de613c5a93fabe2939
             cross: gcc-aarch64-linux-gnu
+            pvm: ""
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -94,13 +105,14 @@ jobs:
         with:
           path: dist/labs-kernel
           # The release of Firecracker's config below is part of the key.
-          key: labs-kernel-${{ matrix.arch }}-fc1.18.0-${{ hashFiles('scripts/labs-kernel/**') }}
+          key: labs-kernel-${{ matrix.name }}-fc1.18.0-${{ hashFiles('scripts/labs-kernel/**') }}
       - name: Build
         if: steps.cache.outputs.cache-hit != 'true'
         env:
           ARCH: ${{ matrix.arch }}
           CONFIG_SHA256: ${{ matrix.config_sha256 }}
           CROSS: ${{ matrix.cross }}
+          PVM: ${{ matrix.pvm }}
         run: |
           # The runner's own apt sources include Microsoft's, which refuses
           # Ubuntu 26.04 (403) and so fails apt-get update. Nothing here needs it.
@@ -111,11 +123,15 @@ jobs:
             "https://raw.githubusercontent.com/firecracker-microvm/firecracker/v1.18.0/resources/guest_configs/microvm-kernel-ci-$ARCH-6.1.config"
           echo "$CONFIG_SHA256  $RUNNER_TEMP/fc-$ARCH.config" | sha256sum -c -
           mkdir -p dist/labs-kernel
+          if [ -n "$PVM" ]; then
+            bash scripts/labs-kernel/pvm-source.sh "$RUNNER_TEMP/linux-pvm"
+            export SOURCE="$RUNNER_TEMP/linux-pvm"
+          fi
           WORK="$RUNNER_TEMP/labs-kernel" bash scripts/labs-kernel/build.sh \
             "$RUNNER_TEMP/fc-$ARCH.config" dist/labs-kernel/vmlinux
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: labs-kernel-${{ matrix.arch }}
+          name: labs-kernel-${{ matrix.name }}
           path: dist/labs-kernel/vmlinux
           if-no-files-found: error
           retention-days: 1

@@ -2,8 +2,9 @@ package main
 
 // Lab tools: with them a server can run Edorax's lab machines
 // once its owner says so (meshly labs on). join installs them when the server
-// has KVM and the platform has them for its CPU; the agent finds them in its
-// state folder.
+// has /dev/kvm and the platform has them for its CPU; the agent finds them in
+// its state folder. Where /dev/kvm is PVM's (internal/labsvm, labspvm.go),
+// they are the PVM ones: Cloud Hypervisor and the PVM lab kernel.
 
 import (
 	"archive/tar"
@@ -18,51 +19,68 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+
+	"github.com/devweekends/meshly-agent/internal/labsvm"
 )
 
 // labBundle is the files of a lab tools bundle (scripts/labs-tools.sh), each
-// with the mode it gets.
-var labBundle = map[string]os.FileMode{"firecracker": 0o755, "jailer": 0o755, "vmlinux": 0o644, "labguest": 0o755, "SHA256SUMS": 0o644, "VERSIONS": 0o644}
+// with the mode it gets; pvmBundle the PVM one's (scripts/labs-pvm-tools.sh).
+var (
+	labBundle = map[string]os.FileMode{"firecracker": 0o755, "jailer": 0o755, "vmlinux": 0o644, "labguest": 0o755, "SHA256SUMS": 0o644, "VERSIONS": 0o644}
+	pvmBundle = map[string]os.FileMode{"cloud-hypervisor": 0o755, "vmlinux": 0o644, "labguest": 0o755, "SHA256SUMS": 0o644, "VERSIONS": 0o644}
+)
 
-// labTools downloads this CPU's lab tools from the platform and unpacks them
-// into the agent's state folder (labs-tools/, internal/agent/labs.go).
-// Without KVM, or when the platform has none for this CPU, the server shares
-// apps as before: running labs is something its owner may add later.
-func labTools(server string) {
-	f, err := os.OpenFile("/dev/kvm", os.O_RDWR, 0)
-	if err != nil {
-		fmt.Println("no usable /dev/kvm here, so this server can't run Edorax's labs (it shares apps as before)")
-		return
+// labTools downloads the lab tools for how this server runs lab machines
+// (internal/labsvm) from the platform and unpacks them into the agent's state
+// folder (labs-tools/, or labs-pvm/ where /dev/kvm is PVM's;
+// internal/agent/labs.go). Without /dev/kvm, or when the platform has none
+// for this CPU, the server shares apps as before: running labs is something
+// its owner may add later. It says whether they were installed.
+func labTools(server string) bool {
+	c := labsvm.Current()
+	if c.Kind == labsvm.None {
+		fmt.Println("this server can't run Edorax's labs yet, so it shares apps as before: " + c.Problem)
+		return false
 	}
-	f.Close()
 	if !has("ip") {
 		fmt.Fprintln(os.Stderr, "warning: the ip command (iproute2) is missing: labs with more than one machine need it")
 	}
-	name := "labs-linux-" + runtime.GOARCH + ".tar.gz"
+	name, dir, files := "labs-linux-"+runtime.GOARCH+".tar.gz", "labs-tools", labBundle
+	if c.Kind == labsvm.PVM {
+		name, dir, files = "labs-pvm-linux-amd64.tar.gz", "labs-pvm", pvmBundle
+	}
 	tmp, err := os.MkdirTemp("", "meshly-labs-")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "warning: %v: no lab tools\n", err)
-		return
+		return false
 	}
 	defer os.RemoveAll(tmp)
 	fmt.Println("downloading the lab tools (for Edorax's labs)…")
 	bundle := filepath.Join(tmp, name)
 	if err := download(server+"/download/"+name, bundle); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: the platform has no lab tools for this server yet (%v): it can't run Edorax's labs\n", err)
-		return
+		fmt.Fprintf(os.Stderr, "warning: the platform has no lab tools for this server yet (%s: %v): it can't run Edorax's labs\n", name, err)
+		return false
 	}
 	os.MkdirAll(stateDir, 0o700)
-	if err := unpackLabTools(bundle, filepath.Join(stateDir, "labs-tools")); err != nil {
+	if err := unpackBundle(bundle, filepath.Join(stateDir, dir), files); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: the lab tools: %v: this server can't run Edorax's labs\n", err)
-		return
+		return false
 	}
-	fmt.Println("lab tools installed, for Edorax's labs")
+	if c.Kind == labsvm.PVM {
+		fmt.Println("lab tools installed, for Edorax's labs: Cloud Hypervisor and the PVM lab kernel, as /dev/kvm here is PVM's")
+	} else {
+		fmt.Println("lab tools installed, for Edorax's labs")
+	}
+	return true
 }
 
-// unpackLabTools checks a bundle against its SHA256SUMS and puts it in dir
-// whole, in place of what was there. It takes nothing but the bundle's six
-// files.
-func unpackLabTools(bundle, dir string) error {
+// unpackLabTools checks a lab tools bundle against its SHA256SUMS and puts
+// it in dir whole, in place of what was there. It takes nothing but the
+// bundle's six files.
+func unpackLabTools(bundle, dir string) error { return unpackBundle(bundle, dir, labBundle) }
+
+// unpackBundle is unpackLabTools for a bundle of files.
+func unpackBundle(bundle, dir string, files map[string]os.FileMode) error {
 	f, err := os.Open(bundle)
 	if err != nil {
 		return err
@@ -82,7 +100,7 @@ func unpackLabTools(bundle, dir string) error {
 		if err != nil {
 			return err
 		}
-		if _, ok := labBundle[h.Name]; !ok || h.Typeflag != tar.TypeReg || got[h.Name] != nil {
+		if _, ok := files[h.Name]; !ok || h.Typeflag != tar.TypeReg || got[h.Name] != nil {
 			return fmt.Errorf("the bundle holds %q, which it shouldn't", h.Name)
 		}
 		if h.Size > 512<<20 {
@@ -92,7 +110,7 @@ func unpackLabTools(bundle, dir string) error {
 			return err
 		}
 	}
-	for name := range labBundle {
+	for name := range files {
 		if got[name] == nil {
 			return fmt.Errorf("the bundle has no %s", name)
 		}
@@ -103,7 +121,10 @@ func unpackLabTools(bundle, dir string) error {
 			sums[f[1]] = f[0]
 		}
 	}
-	for _, name := range []string{"firecracker", "jailer", "vmlinux", "labguest"} {
+	for name := range files {
+		if name == "SHA256SUMS" || name == "VERSIONS" {
+			continue
+		}
 		sum := sha256.Sum256(got[name])
 		if sums[name] != hex.EncodeToString(sum[:]) {
 			return fmt.Errorf("%s doesn't match its SHA-256", name)
@@ -115,7 +136,7 @@ func unpackLabTools(bundle, dir string) error {
 		return err
 	}
 	for name, b := range got {
-		if err := os.WriteFile(filepath.Join(tmp, name), b, labBundle[name]); err != nil {
+		if err := os.WriteFile(filepath.Join(tmp, name), b, files[name]); err != nil {
 			os.RemoveAll(tmp)
 			return err
 		}

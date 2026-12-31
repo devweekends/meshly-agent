@@ -1,6 +1,7 @@
-// Package microvm runs Firecracker microVMs: start one from a kernel and a
-// disk, talk to its guest over vsock, pause it, snapshot it, and restore
-// copies of it.
+// Package microvm runs microVMs: start one from a kernel and a disk, talk to
+// its guest over vsock, pause it, snapshot it, and restore copies of it.
+// Firecracker runs them, or Cloud Hypervisor where /dev/kvm is PVM's (ch.go,
+// Config.VMM).
 //
 // Each machine lives in its own folder (Config.Dir) and Firecracker runs with
 // that folder as its working directory. The machine's disk and its vsock
@@ -37,11 +38,23 @@ const (
 	VsockSocket = "v.sock"
 	DiskName    = "disk.ext4"
 	ConsoleLog  = "console.log"
+	GuestLog    = "guest.log" // the guest's console under Cloud Hypervisor (ch.go); console.log then holds its own output
+)
+
+// VMM is the program that runs a machine.
+type VMM string
+
+const (
+	Firecracker     VMM = ""                 // the default
+	CloudHypervisor VMM = "cloud-hypervisor" // where /dev/kvm is PVM's (ch.go)
 )
 
 // Config is one microVM to boot or restore.
 type Config struct {
-	Firecracker string // the firecracker binary (jailed: the one in Jail.VMMRoot runs)
+	VMM VMM
+	// Firecracker is the VMM's binary: firecracker, or cloud-hypervisor with
+	// VMM CloudHypervisor (jailed: the one in Jail.VMMRoot runs).
+	Firecracker string
 	// Dir is the machine's folder; DiskName must be in its Root (a file or a
 	// link; jailed, a file: a hard link to the disk).
 	Dir      string
@@ -60,10 +73,12 @@ type Config struct {
 	Jail *Jail
 }
 
-// Machine is one running Firecracker process.
+// Machine is one running Firecracker (or Cloud Hypervisor) process.
 type Machine struct {
 	Dir     string // the machine's files and sockets: its Root
 	Console string // the guest's serial console and Firecracker's log
+	out     string // the VMM's own output, for why it didn't start: Console, or Cloud Hypervisor's console.log
+	vmm     VMM
 	cmd     *exec.Cmd
 	jail    *Jail  // jailed: how
 	name    string // jailed: its container
@@ -78,6 +93,9 @@ type Machine struct {
 func Boot(ctx context.Context, cfg Config) (*Machine, error) {
 	if cfg.GuestCID < 3 {
 		return nil, errors.New("microvm: the guest's vsock CID must be 3 or more")
+	}
+	if cfg.VMM == CloudHypervisor {
+		return bootCH(ctx, cfg)
 	}
 	m, err := spawn(ctx, cfg, cfg.MemMiB)
 	if err != nil {
@@ -121,6 +139,9 @@ func Boot(ctx context.Context, cfg Config) (*Machine, error) {
 // copy of the disk as it was when the snapshot was taken; jailed, the
 // snapshot and memory files must be in it too.
 func Restore(ctx context.Context, cfg Config, snapshot, memory string) (*Machine, error) {
+	if cfg.VMM == CloudHypervisor {
+		return restoreCH(ctx, cfg, snapshot, memory)
+	}
 	mem := cfg.MemMiB
 	if st, err := os.Stat(memory); mem <= 0 && err == nil {
 		mem = int(st.Size() >> 20)
@@ -164,9 +185,13 @@ func spawn(ctx context.Context, cfg Config, memMiB int) (*Machine, error) {
 	// Lab machines run at the lowest CPU priority, so the owner's programs come
 	// first, as app containers do with --cpu-shares 2 (agent/ownerguard.go).
 	// nice execs Firecracker in its place: the process id stays the same.
-	cmd := exec.Command(firecracker, "--api-sock", APISocket)
+	args := []string{firecracker, "--api-sock", APISocket}
+	if cfg.VMM == CloudHypervisor {
+		args = []string{firecracker, "--api-socket", "path=" + APISocket}
+	}
+	cmd := exec.Command(args[0], args[1:]...)
 	if nice, err := exec.LookPath("nice"); err == nil {
-		cmd = exec.Command(nice, "-n", "19", firecracker, "--api-sock", APISocket)
+		cmd = exec.Command(nice, append([]string{"-n", "19"}, args...)...)
 	}
 	cmd.Dir = dir
 	cmd.Stdout, cmd.Stderr = console, console
@@ -177,7 +202,11 @@ func spawn(ctx context.Context, cfg Config, memMiB int) (*Machine, error) {
 	// If memory runs out, the kernel kills a lab machine before the owner's
 	// programs, as --oom-score-adj 1000 makes it do with app containers.
 	os.WriteFile(fmt.Sprintf("/proc/%d/oom_score_adj", cmd.Process.Pid), []byte("1000"), 0)
-	m := &Machine{Dir: dir, Console: filepath.Join(dir, ConsoleLog), cmd: cmd, api: newAPI(filepath.Join(dir, APISocket)), done: make(chan struct{})}
+	m := &Machine{Dir: dir, Console: filepath.Join(dir, ConsoleLog), out: filepath.Join(dir, ConsoleLog), vmm: cfg.VMM, cmd: cmd, api: newAPIFor(filepath.Join(dir, APISocket), cfg.VMM), done: make(chan struct{})}
+	if cfg.VMM == CloudHypervisor {
+		os.Remove(filepath.Join(dir, GuestLog))
+		m.Console = filepath.Join(dir, GuestLog)
+	}
 	go func() {
 		m.err = cmd.Wait()
 		close(m.done)
@@ -189,7 +218,11 @@ func spawn(ctx context.Context, cfg Config, memMiB int) (*Machine, error) {
 // which lasts as long as Firecracker does, says when it has ended.
 func spawnJailed(ctx context.Context, cfg Config, memMiB int) (*Machine, error) {
 	j := cfg.Jail
-	args, err := j.runArgs(cfg.Dir, memMiB, cfg.TAP != "")
+	runArgs := j.runArgs
+	if cfg.VMM == CloudHypervisor {
+		runArgs = j.runArgsCH
+	}
+	args, err := runArgs(cfg.Dir, memMiB, cfg.TAP != "")
 	if err != nil {
 		return nil, err
 	}
@@ -198,8 +231,18 @@ func spawnJailed(ctx context.Context, cfg Config, memMiB int) (*Machine, error) 
 		os.Remove(filepath.Join(root, name))
 		os.Remove(filepath.Join(cfg.Dir, name))
 	}
-	m := &Machine{Dir: root, Console: filepath.Join(cfg.Dir, ConsoleLog), jail: j, name: filepath.Base(cfg.Dir),
-		api: newAPI(filepath.Join(root, APISocket)), done: make(chan struct{})}
+	m := &Machine{Dir: root, Console: filepath.Join(cfg.Dir, ConsoleLog), out: filepath.Join(cfg.Dir, ConsoleLog), vmm: cfg.VMM, jail: j, name: filepath.Base(cfg.Dir),
+		api: newAPIFor(filepath.Join(root, APISocket), cfg.VMM), done: make(chan struct{})}
+	if cfg.VMM == CloudHypervisor {
+		// Firecracker's jailer gives the machine's user its chroot; here
+		// Podman mounts the root, so it is given here: Cloud Hypervisor makes
+		// its sockets, its console log and its snapshot in it.
+		os.Remove(filepath.Join(root, GuestLog))
+		if err := os.Chown(root, j.UID, j.GID); err != nil {
+			return nil, err
+		}
+		m.Console = filepath.Join(root, GuestLog)
+	}
 	if out, err := exec.CommandContext(ctx, j.Podman, args...).CombinedOutput(); err != nil {
 		exec.Command(j.Podman, "rm", "-f", m.name).Run() // a container made that didn't start
 		return nil, fmt.Errorf("microvm: starting the jail: %v: %s", err, lastLine(string(out)))
@@ -230,7 +273,7 @@ func (m *Machine) waitAPI(ctx context.Context) error {
 		select {
 		case <-m.done:
 			m.Stop()
-			return fmt.Errorf("microvm: firecracker exited at start: %v; %s", m.err, tailOf(m.Console))
+			return fmt.Errorf("microvm: %s exited at start: %v; %s", m.vmm.name(), m.err, tailOf(m.out))
 		case <-ctx.Done():
 			m.Stop()
 			return ctx.Err()
@@ -238,7 +281,7 @@ func (m *Machine) waitAPI(ctx context.Context) error {
 		}
 		if time.Now().After(deadline) {
 			m.Stop()
-			return fmt.Errorf("microvm: the API did not answer: %v; %s", err, tailOf(m.Console))
+			return fmt.Errorf("microvm: the API did not answer: %v; %s", err, tailOf(m.out))
 		}
 	}
 }
@@ -260,10 +303,16 @@ func (m *Machine) Done() <-chan struct{} { return m.done }
 
 // Pause stops the guest's vCPUs; Resume starts them again.
 func (m *Machine) Pause(ctx context.Context) error {
+	if m.vmm == CloudHypervisor {
+		return m.api.put(ctx, "/vm.pause", nil)
+	}
 	return m.api.patch(ctx, "/vm", map[string]any{"state": "Paused"})
 }
 
 func (m *Machine) Resume(ctx context.Context) error {
+	if m.vmm == CloudHypervisor {
+		return m.api.put(ctx, "/vm.resume", nil)
+	}
 	return m.api.patch(ctx, "/vm", map[string]any{"state": "Resumed"})
 }
 
@@ -271,6 +320,9 @@ func (m *Machine) Resume(ctx context.Context) error {
 // memory. The disk is not part of it: keep the disk as it is now. A jailed
 // machine writes them in its chroot, as its own user's files.
 func (m *Machine) Snapshot(ctx context.Context, snapshot, memory string) error {
+	if m.vmm == CloudHypervisor {
+		return m.snapshotCH(ctx, snapshot, memory)
+	}
 	snapshot, err := m.inside(snapshot)
 	if err == nil {
 		memory, err = m.inside(memory)
@@ -330,7 +382,7 @@ func (m *Machine) Stop() error {
 	select {
 	case <-m.done:
 	case <-time.After(10 * time.Second):
-		return errors.New("microvm: firecracker did not exit")
+		return fmt.Errorf("microvm: %s did not exit", m.vmm.name())
 	}
 	return nil
 }
@@ -414,4 +466,12 @@ var consoleEscape = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
 func lastLine(s string) string {
 	lines := strings.Split(strings.TrimSpace(s), "\n")
 	return lines[len(lines)-1]
+}
+
+// name is the VMM's program, for messages.
+func (v VMM) name() string {
+	if v == CloudHypervisor {
+		return "cloud-hypervisor"
+	}
+	return "firecracker"
 }

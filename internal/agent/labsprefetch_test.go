@@ -246,7 +246,9 @@ func TestLabPrefetchNothingListed(t *testing.T) {
 }
 
 // kwokctl's cluster binaries come down once for every build that makes a
-// kwok cluster, and each image keeps only those its own clusters use.
+// kwok cluster, and each image keeps them, also when its build deleted the
+// cluster it warmed up with (as Edorax's builds do): its lab's setup makes a
+// cluster from them with no network.
 func TestBakeKwok(t *testing.T) {
 	if _, err := exec.LookPath("bash"); err != nil {
 		t.Skip("no bash here")
@@ -258,7 +260,7 @@ func TestBakeKwok(t *testing.T) {
 	dir := t.TempDir()
 	dl := filepath.Join(dir, "dl")
 	os.MkdirAll(dl, 0o755)
-	script := strings.NewReplacer("/cc-dl/", dl+"/", "/tmp/cc-kwok-given", filepath.Join(dir, "given")).Replace(m.bakeKwok("kwokctl create cluster --name warm"))
+	script := strings.NewReplacer("/cc-dl/", dl+"/").Replace(m.bakeKwok("kwokctl create cluster --name warm"))
 	// A fake kwokctl: fetches a binary into its cache unless it is there, and
 	// links the cluster to it, as kwokctl does.
 	const build = `kwokctl() {
@@ -268,6 +270,7 @@ func TestBakeKwok(t *testing.T) {
   ln -sf "$c/kube-apiserver" "$HOME/.kwok/clusters/warm/bin/kube-apiserver"
 }
 kwokctl create cluster --name warm
+rm -rf "$HOME/.kwok/clusters/warm" # kwokctl delete cluster --name warm
 `
 	run := func(home string) {
 		t.Helper()
@@ -282,7 +285,7 @@ kwokctl create cluster --name warm
 	if b, _ := os.ReadFile(filepath.Join(dl, "kwok", "https/dl.k8s.io/release/v1.33.0/bin/linux/arm64/kube-apiserver")); string(b) != "apiserver\n" {
 		t.Fatalf("not shared: %q", b)
 	}
-	// Another version another build fetched: given to the next, removed after.
+	// Another version another build fetched: given to the next, and kept.
 	other := filepath.Join(dl, "kwok", "https/dl.k8s.io/release/v1.30.0/bin/linux/arm64/kube-apiserver")
 	os.MkdirAll(filepath.Dir(other), 0o755)
 	os.WriteFile(other, []byte("old\n"), 0o755)
@@ -293,10 +296,10 @@ kwokctl create cluster --name warm
 	if _, err := os.Stat(filepath.Join(dir, "b", bin)); err != nil {
 		t.Fatal("the image has its cluster's binary")
 	}
-	if _, err := os.Stat(filepath.Join(dir, "b", ".kwok/cache/https/dl.k8s.io/release/v1.30.0/bin/linux/arm64/kube-apiserver")); err == nil {
-		t.Fatal("the image keeps a binary no cluster of its uses")
+	if _, err := os.Stat(filepath.Join(dir, "b", ".kwok/cache/https/dl.k8s.io/release/v1.30.0/bin/linux/arm64/kube-apiserver")); err != nil {
+		t.Fatal("the image keeps all it was given")
 	}
-	if _, err := os.Stat(filepath.Join(dir, "given")); err == nil {
-		t.Fatal("the list of given files is left behind")
+	if !kwokBuild("kwokctl create cluster --name warm") || kwokBuild("curl -fsSLO https://example.com/v1.0/tool") {
+		t.Fatal("only a build that runs kwokctl gets the new key")
 	}
 }

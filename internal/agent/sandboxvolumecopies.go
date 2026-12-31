@@ -295,6 +295,9 @@ func (m *labManager) restoreVolume(ctx context.Context, v proto.LabVolume, progr
 	if m.copier == nil || m.copier.hub == nil {
 		return errors.New("this machine can't make volumes from their copies (its agent needs an update)")
 	}
+	if v.CopyKey == "" {
+		return fmt.Errorf("its volume: %w", errCopiesSealed) // the control plane couldn't open its key (O-15)
+	}
 	key, err := decodeCopyKey(v.CopyKey)
 	if err != nil {
 		return fmt.Errorf("its volume's copies: %w", err)

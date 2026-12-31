@@ -54,6 +54,12 @@ const (
 // container runtime keeps images (a variable for tests).
 var labPrefetchReserveMB = 5120
 
+// labPrefetchRoomCheck is how soon downloads that stopped short of disk room
+// look again (a variable for tests). Without it the agent looked on each
+// pass of the labs loop, and each look woke the loop and sent a report: on
+// 2027-01-01 an idle agent short of room used a whole CPU that way.
+var labPrefetchRoomCheck = time.Minute
+
 // bakeMountPoints are where the caches are in a bake's container: empty
 // folders in its files afterwards, removed from a lab's disk (bake).
 var bakeMountPoints = []string{"cc-cache", "cc-dl", "cc-bake"}
@@ -215,10 +221,12 @@ type labPrefetchState struct {
 	have    map[string]bool                 // held: the bake (and a VM's images) are here
 	failed  map[string]string               // why its last try failed
 	tried   map[string]time.Time
-	passed  bool   // each listed download has been tried once, or the disk is short: the machine takes sessions
-	running bool   // a goroutine works through the list
-	doing   string // what it downloads now
-	waiting string // why it stopped short (the disk)
+	passed  bool      // each listed download has been tried once, or the disk is short: the machine takes sessions
+	running bool      // a goroutine works through the list
+	doing   string    // what it downloads now
+	waiting string    // why it stopped short (the disk)
+	shortAt time.Time // when it stopped short: it looks again labPrefetchRoomCheck later
+	root    string    // where the container runtime keeps images (podmanRoom), once known
 }
 
 // prefetch keeps this machine's downloads in step with the control plane's
@@ -252,13 +260,26 @@ func (m *labManager) prefetch(ctx context.Context, list []proto.LabMachineSpec, 
 	if len(todo) == 0 {
 		p.passed = p.passed || p.allTried()
 	}
-	if p.running || len(todo) == 0 || !m.opened {
+	short := p.waiting != "" && time.Since(p.shortAt) < labPrefetchRoomCheck
+	if p.running || len(todo) == 0 || !m.opened || short {
 		m.mu.Unlock()
 		return
 	}
 	p.running = true
 	m.mu.Unlock()
 	go m.prefetchRun(ctx, todo, on)
+}
+
+// summary is what the owner and the control plane see of the downloads
+// (under mu): a run that changes it reports.
+func (p *labPrefetchState) summary() string {
+	have := 0
+	for _, ok := range p.have {
+		if ok {
+			have++
+		}
+	}
+	return fmt.Sprintf("%v %d %d %q", p.passed, have, len(p.failed), p.waiting)
 }
 
 // allTried: each listed download is held or has been tried (under mu).
@@ -274,11 +295,14 @@ func (p *labPrefetchState) allTried() bool {
 func (m *labManager) prefetchRun(ctx context.Context, todo []string, on func() bool) {
 	p := &m.pre
 	start, made := time.Now(), 0
+	m.mu.Lock()
+	before := p.summary()
+	m.mu.Unlock()
 	defer func() {
 		m.mu.Lock()
 		p.running, p.doing = false, ""
 		p.passed = p.passed || p.allTried()
-		passed, n, have := p.passed, len(p.order), 0
+		after, n, have := p.summary(), len(p.order), 0
 		for _, k := range p.order {
 			if p.have[k] {
 				have++
@@ -288,7 +312,9 @@ func (m *labManager) prefetchRun(ctx context.Context, todo []string, on func() b
 		if made > 0 {
 			log.Printf("labs: %d of %d labs' downloads are here (%d made in %s)", have, n, made, time.Since(start).Round(time.Second))
 		}
-		if passed && m.notify != nil {
+		// Only a change is reported: a report wakes the labs loop, which
+		// would start another run at once.
+		if after != before && m.notify != nil {
 			m.notify()
 		}
 	}()
@@ -309,7 +335,7 @@ func (m *labManager) prefetchRun(ctx context.Context, todo []string, on func() b
 		if why != "" {
 			// Short of room: the machine takes sessions with what it holds,
 			// and the rest download at their first start, as without this.
-			p.passed = true
+			p.passed, p.shortAt = true, time.Now()
 		}
 		m.mu.Unlock()
 		if why != "" {
@@ -396,15 +422,26 @@ func describeDownload(s proto.LabMachineSpec) string {
 
 // podmanRoom says why no more is downloaded when the disk under the
 // container runtime's images is short of room ("" when there is room or it
-// can't tell).
+// can't tell). It asks the runtime where its images are once: podman info
+// runs a package lookup for each of its helpers.
 func (m *labManager) podmanRoom() string {
-	out, err := m.podmanOut("info", "--format", "{{.Store.GraphRoot}}")
-	if err != nil {
-		return ""
+	m.mu.Lock()
+	root := m.pre.root
+	m.mu.Unlock()
+	if root == "" {
+		out, err := m.podmanOut("info", "--format", "{{.Store.GraphRoot}}")
+		if err != nil {
+			return ""
+		}
+		if root = out[strings.LastIndex(out, "\n")+1:]; root == "" {
+			return ""
+		}
+		m.mu.Lock()
+		m.pre.root = root
+		m.mu.Unlock()
 	}
-	root := out[strings.LastIndex(out, "\n")+1:]
 	var st syscall.Statfs_t
-	if root == "" || syscall.Statfs(root, &st) != nil {
+	if syscall.Statfs(root, &st) != nil {
 		return ""
 	}
 	if free := int(st.Bavail * uint64(st.Bsize) >> 20); free < labPrefetchReserveMB {

@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/andydunstall/piko v0.10.1
-	github.com/devweekends/meshly-control-plane v0.0.0-20261231205912-36827985fd49
+	github.com/devweekends/meshly-control-plane v0.0.0-20261231225322-c0f7d5ad2422
 	github.com/jchv/go-webview2 v0.0.0-20260205173254-56598839c808
 	golang.org/x/crypto v0.54.0
 	golang.org/x/net v0.57.0

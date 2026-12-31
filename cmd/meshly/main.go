@@ -604,6 +604,31 @@ func afterJoin(server string, st map[string]any) {
 	}
 }
 
+// labsDownloadsLine says how far the labs' downloads are: learners' labs
+// come here once they are done ("" from an agent that doesn't say).
+func labsDownloadsLine(labs map[string]any) string {
+	d, _ := labs["downloads"].(map[string]any)
+	if d == nil {
+		return ""
+	}
+	have, _ := d["have"].(float64)
+	total, _ := d["total"].(float64)
+	line := fmt.Sprintf("%.0f of %.0f labs' images here", have, total)
+	if failed, _ := d["failed"].(float64); failed > 0 {
+		line += fmt.Sprintf(", %.0f failed (tried again later)", failed)
+	}
+	switch w, _ := d["waiting"].(string); {
+	case w != "":
+		return line + "; stopped: " + w + " (the rest download when a lab starts)"
+	case d["ready"] == true:
+		return line
+	}
+	if doing, _ := d["doing"].(string); doing != "" {
+		line += "; now " + doing
+	}
+	return line + "; learners' labs come here once this is done"
+}
+
 // labsPossible says the agent can run Edorax's labs here (its local status).
 func labsPossible(st map[string]any) bool {
 	l, _ := st["labs"].(map[string]any)
@@ -791,6 +816,9 @@ func status() {
 		fmt.Printf("labs      on: %v running, %v MB (meshly labs off to stop)\n", labs["running"], labs["mem_mb"])
 		if line := labsDiskLine(labs); line != "" {
 			fmt.Println("labs disk", line)
+		}
+		if line := labsDownloadsLine(labs); line != "" {
+			fmt.Println("downloads", line)
 		}
 	case labs["possible"] == true:
 		fmt.Println("labs      off (meshly labs on: run Edorax learners' labs here instead of apps)")

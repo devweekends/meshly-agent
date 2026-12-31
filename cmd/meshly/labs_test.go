@@ -152,3 +152,23 @@ func TestLabsDisk(t *testing.T) {
 		t.Errorf("status without a limit: %q", line)
 	}
 }
+
+// meshly status says how far the labs' downloads are.
+func TestLabsDownloadsLine(t *testing.T) {
+	for _, c := range []struct {
+		labs map[string]any
+		want string
+	}{
+		{map[string]any{}, ""},
+		{map[string]any{"downloads": map[string]any{"have": 3.0, "total": 37.0, "doing": "ubuntu:24.04 with 2 packages"}},
+			"3 of 37 labs' images here; now ubuntu:24.04 with 2 packages; learners' labs come here once this is done"},
+		{map[string]any{"downloads": map[string]any{"have": 36.0, "total": 37.0, "failed": 1.0, "ready": true}},
+			"36 of 37 labs' images here, 1 failed (tried again later)"},
+		{map[string]any{"downloads": map[string]any{"have": 3.0, "total": 37.0, "waiting": "the disk is full"}},
+			"3 of 37 labs' images here; stopped: the disk is full (the rest download when a lab starts)"},
+	} {
+		if got := labsDownloadsLine(c.labs); got != c.want {
+			t.Errorf("%v: %q, want %q", c.labs, got, c.want)
+		}
+	}
+}

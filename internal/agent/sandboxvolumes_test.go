@@ -210,3 +210,17 @@ func TestRestartFence(t *testing.T) {
 		t.Fatal("packs aren't bound to what they are of")
 	}
 }
+
+// A machine whose lab machines run in Cloud Hypervisor (PVM) offers no
+// volumes: their spare disks and the swap at restore are Firecracker's.
+func TestNoVolumesUnderCloudHypervisor(t *testing.T) {
+	m := &labManager{vmm: microvm.CloudHypervisor}
+	m.sandboxOnce.Do(func() { m.sandboxOK, m.sandboxVolOK = true, true })
+	if m.canSandboxVolumes() {
+		t.Fatal("a Cloud Hypervisor machine offers volumes")
+	}
+	m.vmm = microvm.Firecracker
+	if !m.canSandboxVolumes() {
+		t.Fatal("a Firecracker machine with the mount op offers none")
+	}
+}

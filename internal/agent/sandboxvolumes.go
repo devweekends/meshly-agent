@@ -73,9 +73,12 @@ func slotDrives(slots int) []string {
 }
 
 // canSandboxVolumes reports whether this machine can give sandboxes volumes:
-// its guest agent answers the mount op.
+// its guest agent answers the mount op, and Firecracker runs its machines.
+// Under Cloud Hypervisor (PVM) a machine has only its own disk: the spare
+// disks (Config.Drives) and their swap at restore (UpdateDrive) are
+// Firecracker's, so a PVM machine doesn't offer volumes, or their copies.
 func (m *labManager) canSandboxVolumes() bool {
-	return m.canSandbox() && m.sandboxVolOK
+	return m.canSandbox() && m.sandboxVolOK && m.vmm != microvm.CloudHypervisor
 }
 
 func (m *labManager) volumesDir() string { return filepath.Join(m.store.Dir, "volumes") }

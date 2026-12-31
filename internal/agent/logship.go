@@ -220,6 +220,7 @@ func (m *vpsManager) attach(s proto.VPSSpec, d vpsDisk) (*diskServer, error) {
 			// it go, and serve the disk on a new device. What it held in
 			// flight is lost, so the log can't be trusted: a photo goes first.
 			log.Printf("vps %s: taking nbd%d over failed (%v): a new device instead", s.ID, idx, err)
+			letGoDeadMount(s.ID, idx, d.mnt)
 			if !releaseDevice(s.ID, idx, ident) {
 				return fail(fmt.Errorf("nbd%d can't be taken over (%v), and is still held (restarting the machine frees it)", idx, err))
 			}
@@ -290,6 +291,23 @@ func releaseDevice(id string, idx int, ident string) bool {
 		time.Sleep(250 * time.Millisecond)
 	}
 	return nbd.BackendID(idx) != ident
+}
+
+// letGoDeadMount takes this agent's own mounts of nbd<idx>, a device it
+// can't serve again, off a VPS's folder, lazily: nothing can be written
+// through it any more. releaseDevice unmounts only the copies other mount
+// namespaces keep, and this one held the device all the same, until the
+// machine restarted (O-16 in the VPS move test of 2026-12-28: the runtime's
+// container had died stuck on the device, and left its mount there).
+func letGoDeadMount(id string, idx int, mnt string) {
+	if src, err := vpsdisk.MountSource(mnt); err != nil || src != fmt.Sprintf("/dev/nbd%d", idx) {
+		return
+	}
+	if err := vpsdisk.LazyUnmount(mnt); err != nil {
+		log.Printf("vps: %s: nbd%d is still mounted at %s, and unmounting it failed: %v", id, idx, mnt, err)
+		return
+	}
+	log.Printf("vps: %s: nbd%d, which can't be served again, was still mounted at %s: unmounted", id, idx, mnt)
 }
 
 // limitDirty keeps the kernel from holding much unwritten data for a device

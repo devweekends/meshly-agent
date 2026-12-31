@@ -224,6 +224,11 @@ type vpsManager struct {
 	// plane moves one that fails long enough (O-5 in the VPS move test of
 	// 2026-12-25).
 	failing map[string]failMark
+	// orphanFails counts, by VPS not listed here, failed takeovers of its
+	// disk (vpsrecover.go); lastListed is what the last reconcile listed,
+	// so an error from before a VPS left goes when it comes back (O-17).
+	orphanFails map[string]int
+	lastListed  map[string]bool
 }
 
 // failMark: placement gen has failed to make or start here since since.
@@ -278,7 +283,7 @@ func newVPSManager(bin, machine, stateDir string, storeGB int, notify func()) *v
 		mounted: vpsdisk.Mounted, readOnly: vpsdisk.ReadOnly, checkDisk: vpsdisk.Repair, mendedAt: map[string]time.Time{},
 		checkDisks: true, fsck: fsckImage, trim: trimStore, trimAt: time.Now().Add(trimFirst - trimEvery),
 		doing: map[string]string{}, prefetch: map[string]*prefetchRun{}, prefetchListed: map[string]proto.VPSPrefetch{},
-		failing: map[string]failMark{}}
+		failing: map[string]failMark{}, orphanFails: map[string]int{}, lastListed: map[string]bool{}}
 	m.netProbe = m.probeNet
 	m.takeOver = func(s proto.VPSSpec, d vpsDisk) error { _, err := m.attach(s, d); return err }
 	return m
@@ -548,6 +553,19 @@ func (m *vpsManager) reconcile(specs []proto.VPSSpec, remove []string, fresh, pa
 	for _, s := range specs {
 		listed[s.ID] = true
 	}
+	// A VPS listed here again: an error from before it left was about an
+	// older placement, and showed as this one's until its first try (O-17
+	// in the VPS move test of 2026-12-28).
+	m.mu.Lock()
+	for id := range listed {
+		if !m.lastListed[id] && m.busy[id] == "" {
+			delete(m.errs, id)
+			delete(m.failedAt, id)
+			delete(m.failPower, id)
+		}
+	}
+	m.lastListed = listed
+	m.mu.Unlock()
 	var rm []string
 	for _, id := range remove {
 		if listed[id] {
@@ -849,7 +867,16 @@ func (m *vpsManager) create(s proto.VPSSpec) error {
 	// this machine under an identity it had before it joined again: it would
 	// take the name. Its disk is decided on next (vpsaside.go).
 	m.dropContainer(s.ID)
-	switch verdict, gen := diskVerdict(s, d); verdict {
+	verdict, gen := diskVerdict(s, d)
+	if verdict == diskOld || verdict == diskNone {
+		// Its disk is to be made again from its copies: when they don't open
+		// here, it fails before an older disk of it is set aside, which may
+		// be all that is left of it, and which goes once its day is up.
+		if err := m.sealedCopies(s); err != nil {
+			return err
+		}
+	}
+	switch verdict {
 	case diskAdopt:
 		if err := m.adoptDisk(s, d, gen); err != nil {
 			return fmt.Errorf("continuing from its own disk: %w", err)
@@ -982,8 +1009,11 @@ func (m *vpsManager) create(s proto.VPSSpec) error {
 // made again from the start, but a restore goes on from what it had fetched
 // (restore.go), or from what a planned move fetched ahead (prefetch.go).
 func (m *vpsManager) makeDisk(s proto.VPSSpec, d vpsDisk) error {
+	if err := m.sealedCopies(s); err != nil {
+		return err
+	}
 	m.unmountDisk(d.mnt)
-	restoring := s.CopySeq > 0 && s.CopyKey != "" && m.hub != nil
+	restoring := s.CopySeq > 0
 	pre := m.stopPrefetch(s.ID)
 	switch {
 	case restoring && pre != "" && hasRestore(pre):
@@ -1199,13 +1229,25 @@ func (m *vpsManager) pause(id string, on bool) error {
 		verb = "pause"
 		log.Printf("vps: %s paused: no word from the control plane for %s", id, vpsFence)
 	}
-	if out, err := m.run(verb, vpsContainer(id)); err != nil {
+	if out, err := m.run(verb, vpsContainer(id)); err != nil && !pausedAlready(out, on) {
 		return fmt.Errorf("%s", lastLines(out, 2))
 	}
 	if !on {
 		log.Printf("vps: %s resumed: the control plane answers again", id)
 	}
 	return nil
+}
+
+// pausedAlready says whether the runtime refused to pause (on) or resume a
+// container because it already is so: the fence keeper may pause it in the
+// same second as the agent (vpsfence.go), and the page showed the VPS
+// failed until it resumed (O-20 in the VPS move test of 2026-12-28).
+func pausedAlready(out string, on bool) bool {
+	low := strings.ToLower(out)
+	if on {
+		return strings.Contains(low, "already paused")
+	}
+	return strings.Contains(low, "is not paused")
 }
 
 // remove deletes a VPS for good: its container, its disk and photos, any
@@ -1537,3 +1579,19 @@ func (a *Agent) vpsSpec(id string) (proto.VPSSpec, bool) {
 }
 
 var errFenced = errors.New("another machine keeps this VPS now")
+
+// errCopiesSealed: a VPS with copies came with no key to open them (O-15).
+var errCopiesSealed = errors.New("its copies are sealed with a key the platform can't open now (was its SECRETS_KEY changed?)")
+
+// sealedCopies says why VPS s, which has copies, can't be made again from
+// them here: their key didn't come (the control plane couldn't open it: its
+// SECRETS_KEY changed), or this machine can't reach them. Such a VPS waits,
+// and what a restore of it had fetched stays. It was made blank from its
+// image instead, with nothing to say so (O-15 in the VPS move test of
+// 2026-12-28).
+func (m *vpsManager) sealedCopies(s proto.VPSSpec) error {
+	if s.CopySeq > 0 && (s.CopyKey == "" || m.hub == nil) {
+		return fmt.Errorf("%w: it isn't made new over copy %d of it, and starts once the platform can open them again", errCopiesSealed, s.CopySeq)
+	}
+	return nil
+}

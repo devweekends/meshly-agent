@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -232,6 +233,84 @@ func TestLabPrefetchShortOfRoom(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(dir, "calls")); strings.Contains(string(b), "run ") || strings.Contains(string(b), "pull") {
 		t.Fatalf("downloaded anyway:\n%s", b)
+	}
+}
+
+// Short of room, the downloads look again only labPrefetchRoomCheck later,
+// ask podman where its images are once, and report only a change: a report
+// wakes the labs loop, so a report after each look kept an idle agent busy
+// (2027-01-01: a whole CPU per agent, podman info back to back).
+func TestLabPrefetchShortOfRoomLooksRarely(t *testing.T) {
+	dir := t.TempDir()
+	fake := strings.Replace(fakeLabPodman, "  commit)", "  info) echo \"$D\" ;;\n  commit)", 1)
+	os.WriteFile(filepath.Join(dir, "podman"), []byte(fake), 0o755)
+	os.WriteFile(filepath.Join(dir, "platform"), []byte("/\n"), 0o644)
+	defer func(mb int) { labPrefetchReserveMB = mb }(labPrefetchReserveMB)
+	labPrefetchReserveMB = 1 << 40
+	var reports atomic.Int32
+	m := &labManager{podman: filepath.Join(dir, "podman"), dir: filepath.Join(dir, "labs"), opened: true, openBuildNet: testBuildNet,
+		notify: func() { reports.Add(1) }}
+	list := []proto.LabMachineSpec{{Name: "prefetch", Image: "debian:12", Packages: []string{"curl"}}}
+	pass := func() { // one pass of the labs loop, and the run it starts
+		t.Helper()
+		m.prefetch(context.Background(), list, nil)
+		for i := 0; ; i++ {
+			m.mu.Lock()
+			running := m.pre.running
+			m.mu.Unlock()
+			if !running {
+				return
+			}
+			if i > 500 {
+				t.Fatal("never stopped")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	calls := func(what string) int {
+		b, _ := os.ReadFile(filepath.Join(dir, "calls"))
+		return strings.Count(string(b), what)
+	}
+	later := func() { // labPrefetchRoomCheck has passed
+		m.mu.Lock()
+		m.pre.shortAt = m.pre.shortAt.Add(-labPrefetchRoomCheck)
+		m.mu.Unlock()
+	}
+	for range 10 {
+		pass()
+	}
+	if n := calls("info --format"); n != 1 {
+		t.Fatalf("podman info ran %d times in 10 passes, want 1", n)
+	}
+	if n := reports.Load(); n != 1 {
+		t.Fatalf("%d reports, want 1 (the machine takes sessions)", n)
+	}
+	if r := m.prefetchReport(); !r.Ready || !strings.HasPrefix(r.Doing, "stopped: the disk with the labs' images has") {
+		t.Fatalf("report: %+v", r)
+	}
+
+	// A minute later it looks again, without podman info, and has nothing new to say.
+	later()
+	m.mu.Lock()
+	looked := m.pre.shortAt
+	m.mu.Unlock()
+	pass()
+	m.mu.Lock()
+	again := m.pre.shortAt
+	m.mu.Unlock()
+	if !again.After(looked) || calls("info --format") != 1 || reports.Load() != 1 {
+		t.Fatalf("the look a minute later: looked again %v, podman info %d times, %d reports", again.After(looked), calls("info --format"), reports.Load())
+	}
+
+	// With room again, the next look downloads, and that is reported.
+	labPrefetchReserveMB = 0
+	later()
+	pass()
+	if r := m.prefetchReport(); strings.HasPrefix(r.Doing, "stopped:") || calls("pull") == 0 && calls("run ") == 0 {
+		t.Fatalf("room again, but no download: %+v", r)
+	}
+	if reports.Load() < 2 {
+		t.Fatalf("the download wasn't reported: %d reports", reports.Load())
 	}
 }
 

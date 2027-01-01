@@ -4,14 +4,16 @@
 # (meshly-control-plane's decision 0050). Actions are pinned to commits, not
 # tags, so a moved tag can't change what runs here.
 #
-# Nothing is released from here yet: the live server's downloads are still
-# built from the team's earlier repository.
+# On a release tag (vX.Y.Z) it then builds what providers download and publishes
+# it as a GitHub release. meshly-control-plane takes a new release by itself
+# and puts it on the live site (its decision 0074).
 name: CI
 
 on:
   pull_request:
   push:
     branches: [main, staging, production]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
   workflow_dispatch:
 
 permissions:
@@ -135,3 +137,51 @@ jobs:
           path: dist/labs-kernel/vmlinux
           if-no-files-found: error
           retention-days: 1
+
+  # Only on a release tag, and only once the jobs above passed on it. Laptops
+  # and the live site take a published release by themselves, so the tag is the
+  # decision to release.
+  release:
+    name: Publish the release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [go, labs-kernel]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write # the release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # to see that the tag is on main
+          persist-credentials: false
+      - name: The tag is on main
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main ||
+            { echo "::error::$GITHUB_REF_NAME isn't on main: merge first, then tag main"; exit 1; }
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: The gateway in it isn't an old one
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/check-shared-code.sh "$(gh api repos/devweekends/meshly-control-plane/commits/main --jq .sha)"
+      - name: The lab kernels built above
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for k in x86_64 x86_64-pvm aarch64; do
+            gh run download "$GITHUB_RUN_ID" --name "labs-kernel-$k" --dir "$RUNNER_TEMP/kernel-$k"
+          done
+      - name: Build
+        run: |
+          VERSION=$GITHUB_REF_NAME \
+          LABS_KERNEL="$RUNNER_TEMP/kernel-x86_64/vmlinux" \
+          LABS_KERNEL_PVM="$RUNNER_TEMP/kernel-x86_64-pvm/vmlinux" \
+          LABS_KERNEL_ARM64="$RUNNER_TEMP/kernel-aarch64/vmlinux" \
+            bash scripts/package-provider.sh https://meshlycloud.com https://tunnel.meshlycloud.com
+          bash scripts/release-files.sh dist "$GITHUB_REF_NAME" dist/release
+      # gh uploads to a draft and publishes it last, so nobody sees half a release.
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/release/* --verify-tag --title "$GITHUB_REF_NAME" --generate-notes

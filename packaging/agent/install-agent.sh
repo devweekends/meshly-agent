@@ -52,13 +52,13 @@ if ! command -v mkfs.xfs >/dev/null; then
   { apt-get install -y -qq xfsprogs >/dev/null 2>&1 || { apt-get update -qq && apt-get install -y -qq xfsprogs >/dev/null; }; } \
     || echo "warning: xfsprogs could not be installed: this laptop won't host VPSs"
 fi
-# nftables keeps VPSs off the laptop's home network (the agent's guardrails),
+# nftables keeps apps and VPSs off the laptop's home network (the agent's guardrails),
 # and a range of user ids gives each VPS a user namespace of its own, where
 # root inside is nobody on the laptop (Podman takes it from "containers").
 if ! command -v nft >/dev/null; then
   export DEBIAN_FRONTEND=noninteractive
   { apt-get install -y -qq nftables >/dev/null 2>&1 || { apt-get update -qq && apt-get install -y -qq nftables >/dev/null; }; } \
-    || echo "warning: nftables could not be installed: VPSs here aren't kept off the home network"
+    || echo "warning: nftables could not be installed: apps and VPSs here aren't kept off the home network"
 fi
 # WireGuard's tools make VPSs' tunnels to Meshly's gateways: their private
 # network, a fixed outgoing address, a public address of their own (decision

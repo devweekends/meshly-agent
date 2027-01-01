@@ -49,10 +49,18 @@ type Podman struct {
 	Bin     string
 	Machine string
 	EnvDir  string // where each container's --env-file is written (mode 0600)
+	// GuardApps keeps apps and jobs off the network around the machine (appguard.go).
+	GuardApps bool
 
 	mu       sync.Mutex
 	authDir  string // this machine's login for the control plane's registry (builder.go)
 	insecure bool   // that registry speaks plain HTTP (development)
+
+	guardMu   sync.Mutex
+	nft       string    // nftables' program; "" = nft
+	appBridge string    // the apps' network's bridge, once known
+	guardWhy  string    // why the guardrails aren't in place; "" = they are
+	guardAt   time.Time // when they were last written
 }
 
 // setRegistry is where the login for the control plane's registry is; "" = none.
@@ -100,6 +108,7 @@ func (p *Podman) List() ([]Container, error) {
 
 // Start creates and starts the instance's container with its CPU and memory
 // limits. A service publishes its port on 127.0.0.1 only; Piko is the way in.
+// On a shared laptop its network reaches the internet only (appguard.go).
 //
 // lowPriority (Meshly) protects the owner: the container gets the smallest CPU
 // weight, so the owner's programs always win the CPU, and the highest OOM score,
@@ -112,6 +121,9 @@ func (p *Podman) Start(s proto.InstanceSpec, hostPort int, lowPriority bool) err
 		"--pids-limit", "256", "--security-opt", "no-new-privileges"}
 	if lowPriority {
 		args = append(args, "--cpu-shares", "2", "--oom-score-adj", "1000")
+	}
+	if n := p.guardedNetwork(); n != "" {
+		args = append(args, "--network", n)
 	}
 	if s.Kind == proto.KindService {
 		args = append(args, "--label", "fyp.hostport="+strconv.Itoa(hostPort),

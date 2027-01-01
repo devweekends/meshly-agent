@@ -126,6 +126,17 @@ func TestForgetOffer(t *testing.T) {
 	if forgot, err := forgetOffer(dir); forgot || err != nil {
 		t.Fatalf("no offer left: %v %v", forgot, err)
 	}
+	// meshly leave pauses first: a machine that joins again must share, not
+	// start paused. There is no offer to speak of, so join says nothing.
+	os.WriteFile(p, []byte(`{"labs_share": true, "paused": true}`), 0o600)
+	if forgot, err := forgetOffer(dir); forgot || err != nil {
+		t.Fatalf("only a pause to drop: %v %v", forgot, err)
+	}
+	c = nil
+	b, _ = os.ReadFile(p)
+	if json.Unmarshal(b, &c) != nil || c["labs_share"] != true || c["paused"] != nil {
+		t.Fatalf("after a pause owner.json is now %s", b)
+	}
 }
 
 // The limit for the labs' disk, as people write it, and what status says.

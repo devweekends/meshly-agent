@@ -732,7 +732,7 @@ async function refreshLaptop() {
   btn.className = local.paused ? "btn primary" : "btn secondary";
   let state = local.paused ? "Paused" : "Sharing", orb = local.paused ? "" : "ok", note = "", noteKind = "";
   if (local.runtime_error) { state = "Not working"; orb = "bad"; noteKind = "bad"; note = "The container runtime on this laptop is not working, so Meshly moved its apps elsewhere: " + local.runtime_error; }
-  else if (local.paused) note = "Nothing from the community runs here while sharing is paused.";
+  else if (local.paused) note = "Nothing from the community runs here while sharing is paused. It stays paused, after a restart too, until you resume it.";
   else if (local.last_error) { orb = "warn"; noteKind = "warn"; note = "Meshly's server is unreachable right now: apps keep running here and the agent keeps retrying."; }
   $("share-orb").className = "orb " + orb;
   $("share-state").textContent = state;
@@ -1073,7 +1073,8 @@ async function refreshSetup(rejected, running) {
   const card = $("setup-card"), body = $("setup-body"), b = $("setup-btn");
   const p = st.progress, mac = st.platform === "darwin", where = mac ? "Meshly's Linux VM" : st.distro;
   const showSteps = p && (st.busy || (setupWatch && (!p.done || Date.now() - p.finished < 8000)) || (!running && p.failed));
-  if (running && !showSteps) { setupWatch = false; card.hidden = true; return; }
+  // An agent that started paused shares nothing: its card says so, not "This laptop is sharing".
+  if (running && (!showSteps || (p.done && local && local.paused))) { setupWatch = false; card.hidden = true; return; }
   card.hidden = false;
   // Before the first install, a missing agent is expected, not an error.
   if (!st.installed && !rejected && !running) setConn("agent", "", st.busy ? "Installing…" : "Not installed");

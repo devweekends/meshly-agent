@@ -1,10 +1,14 @@
 package main
 
 import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The setup log's marker lines become the window's checklist (decision 0059).
@@ -118,5 +122,42 @@ func TestMachineForTheChoice(t *testing.T) {
 	}
 	if parseMachine("") != nil || parseMachine("garbage") != nil {
 		t.Error("a machine from nothing")
+	}
+}
+
+// A laptop whose owner paused sharing starts paused and doesn't sync: its
+// start ends there, rather than failing to reach Meshly's server.
+func TestStartingPausedIsNotAFailure(t *testing.T) {
+	status := `{"machine_id": "m-1", "paused": true}`
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(status)) }))
+	defer agent.Close()
+	t.Setenv("MESHLY_DATA", t.TempDir())
+	cfgMu.Lock()
+	was := cfg
+	cfg.AgentAPI = agent.URL
+	cfgMu.Unlock()
+	defer func() { cfgMu.Lock(); cfg = was; cfgMu.Unlock() }()
+	long := time.Now().Add(-2 * connectTimeout).UnixMilli()
+	beginPlan("start-windows", "Starting sharing…\n")
+	for _, s := range []string{"ubuntu", "update", "start"} {
+		appendLog(fmt.Sprintf("::step %s start %d\n::step %s done %d\n", s, long, s, long))
+	}
+	read := func() *progressView {
+		b, _ := os.ReadFile(setupLogPath())
+		return parseProgress(string(b), nowMS())
+	}
+	checkLive(read())
+	if p := read(); !p.Done || p.Failed || stepState(p, "connect").State != "skipped" || stepState(p, "ready").State != "skipped" {
+		t.Fatalf("started paused: %+v", p)
+	}
+	// Not paused, the same start did fail.
+	status = `{"machine_id": "m-1"}`
+	beginPlan("start-windows", "Starting sharing…\n")
+	for _, s := range []string{"ubuntu", "update", "start"} {
+		appendLog(fmt.Sprintf("::step %s start %d\n::step %s done %d\n", s, long, s, long))
+	}
+	checkLive(read())
+	if p := read(); !p.Failed {
+		t.Fatalf("an agent that never synced: %+v", p)
 	}
 }

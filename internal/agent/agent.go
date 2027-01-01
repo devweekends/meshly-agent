@@ -145,7 +145,8 @@ type Agent struct {
 	fenceStarted bool
 	fenceNoScope atomic.Bool // systemd-run couldn't start the fence keeper in a scope here
 
-	paused    atomic.Bool
+	ownerMu   sync.Mutex  // held while owner.json is written (localapi.go)
+	paused    atomic.Bool // the owner paused sharing: kept in owner.json
 	labsShare atomic.Bool // the owner lets lab sessions run here (localapi.go)
 	// sandboxInternet: the owner lets agent sandboxes here reach the internet
 	// from this machine, through its filter (decision 0049, localapi.go).
@@ -191,7 +192,8 @@ func signal(ch chan struct{}) {
 }
 
 func (a *Agent) Run(ctx context.Context) error {
-	if err := a.loadOrEnroll(ctx); err != nil {
+	joined, err := a.loadOrEnroll(ctx)
+	if err != nil {
 		return err
 	}
 	a.rt = &Podman{Bin: a.cfg.RuntimeBin, Machine: a.id.MachineID, EnvDir: filepath.Join(a.cfg.StateDir, "env")}
@@ -242,6 +244,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		}
 	}
 	a.loadOwner()
+	a.startPaused(joined)
 	a.host.Read()
 	time.Sleep(time.Second)
 	a.host.Read() // two readings give a first CPU figure

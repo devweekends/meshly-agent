@@ -24,13 +24,15 @@ type identity struct {
 	Mode      string `json:"mode"`
 }
 
-func (a *Agent) loadOrEnroll(ctx context.Context) error {
+// loadOrEnroll reads this machine's identity, or enrolls it; joined says it
+// enrolled now.
+func (a *Agent) loadOrEnroll(ctx context.Context) (joined bool, err error) {
 	path := filepath.Join(a.cfg.StateDir, "identity.json")
 	if b, err := os.ReadFile(path); err == nil && json.Unmarshal(b, &a.id) == nil && a.id.Token != "" {
-		return nil
+		return false, nil
 	}
 	if a.cfg.Key == "" {
-		return errors.New("not enrolled yet: pass -key with an enrollment key")
+		return false, errors.New("not enrolled yet: pass -key with an enrollment key")
 	}
 	backoff := time.Second
 	for {
@@ -43,25 +45,25 @@ func (a *Agent) loadOrEnroll(ctx context.Context) error {
 			if resp.StatusCode != http.StatusOK {
 				var e map[string]string
 				json.NewDecoder(resp.Body).Decode(&e)
-				return fmt.Errorf("enrollment refused: %s", e["error"])
+				return false, fmt.Errorf("enrollment refused: %s", e["error"])
 			}
 			var er proto.EnrollResponse
 			if err := json.NewDecoder(resp.Body).Decode(&er); err != nil {
-				return err
+				return false, err
 			}
 			a.id = identity{MachineID: er.MachineID, Token: er.Token, Mode: er.Mode}
 			b, _ := json.Marshal(a.id)
 			if err := os.WriteFile(path, b, 0o600); err != nil {
-				return err
+				return false, err
 			}
 			log.Printf("enrolled as machine %s (%s mode)", a.id.MachineID, a.id.Mode)
-			return nil
+			return true, nil
 		}
 		log.Printf("enroll: %v; retrying in %s", err, backoff)
 		select {
 		case <-time.After(backoff):
 		case <-ctx.Done():
-			return ctx.Err()
+			return false, ctx.Err()
 		}
 		backoff = min(backoff*2, 30*time.Second)
 	}

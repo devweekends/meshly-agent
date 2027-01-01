@@ -4,9 +4,12 @@
 # (meshly-control-plane's decision 0050). Actions are pinned to commits, not
 # tags, so a moved tag can't change what runs here.
 #
-# On a release tag (vX.Y.Z) it then builds what providers download and publishes
-# it as a GitHub release. meshly-control-plane takes a new release by itself
-# and puts it on the live site (its decision 0074).
+# On a push to main, once the jobs pass, it then builds what providers download
+# and publishes it as the next release (v0.2.1 after v0.2.0), and on a release
+# tag (vX.Y.Z) pushed by hand it does the same for that tag. meshly-control-plane
+# takes a new release by itself and puts it on the live site (its decision
+# 0074), and servers and laptops install it by themselves (its decision 0077).
+# A commit whose message says [skip release] is tested but not released.
 name: CI
 
 on:
@@ -138,12 +141,15 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # Only on a release tag, and only once the jobs above passed on it. Laptops
-  # and the live site take a published release by themselves, so the tag is the
-  # decision to release.
+  # On a push to main or a release tag, and only once the jobs above passed on
+  # it. The live site, laptops and servers take a published release by
+  # themselves, so a merge to main is the decision to release (decision 0077).
   release:
     name: Publish the release
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+       !contains(github.event.head_commit.message, '[skip release]'))
     needs: [go, labs-kernel]
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -155,17 +161,41 @@ jobs:
           fetch-depth: 0 # to see that the tag is on main
           persist-credentials: false
       - name: The tag is on main
+        if: startsWith(github.ref, 'refs/tags/v')
         run: |
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main ||
             { echo "::error::$GITHUB_REF_NAME isn't on main: merge first, then tag main"; exit 1; }
+      # The tag pushed, or on main the next patch release after the newest
+      # one. A commit that has a release tag already isn't released again.
+      - name: Which release
+        id: v
+        run: |
+          if [[ $GITHUB_REF == refs/tags/v* ]]; then
+            echo "tag=$GITHUB_REF_NAME" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git tag --points-at "$GITHUB_SHA" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "this commit is released already: $(git tag --points-at "$GITHUB_SHA" | tr '\n' ' ')"
+            echo "tag=" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          last=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          [ -n "$last" ] || { echo "::error::no release tag to count on from"; exit 1; }
+          IFS=. read -r major minor patch <<<"${last#v}"
+          next="v$major.$minor.$((patch + 1))"
+          echo "releasing $next (after $last)"
+          echo "tag=$next" >>"$GITHUB_OUTPUT"
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        if: steps.v.outputs.tag != ''
         with:
           go-version-file: go.mod
       - name: The gateway in it isn't an old one
+        if: steps.v.outputs.tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/check-shared-code.sh "$(gh api repos/devweekends/meshly-control-plane/commits/main --jq .sha)"
       - name: The lab kernels built above
+        if: steps.v.outputs.tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -173,15 +203,25 @@ jobs:
             gh run download "$GITHUB_RUN_ID" --name "labs-kernel-$k" --dir "$RUNNER_TEMP/kernel-$k"
           done
       - name: Build
+        if: steps.v.outputs.tag != ''
         run: |
-          VERSION=$GITHUB_REF_NAME \
+          VERSION=${{ steps.v.outputs.tag }} \
           LABS_KERNEL="$RUNNER_TEMP/kernel-x86_64/vmlinux" \
           LABS_KERNEL_PVM="$RUNNER_TEMP/kernel-x86_64-pvm/vmlinux" \
           LABS_KERNEL_ARM64="$RUNNER_TEMP/kernel-aarch64/vmlinux" \
             bash scripts/package-provider.sh https://meshlycloud.com https://tunnel.meshlycloud.com
-          bash scripts/release-files.sh dist "$GITHUB_REF_NAME" dist/release
+          bash scripts/release-files.sh dist "${{ steps.v.outputs.tag }}" dist/release
       # gh uploads to a draft and publishes it last, so nobody sees half a release.
       - name: Publish
+        if: steps.v.outputs.tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/release/* --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
+          TAG: ${{ steps.v.outputs.tag }}
+        run: |
+          # A pushed tag is there already; on main the release makes the tag,
+          # at this commit. A tag made with this job's token starts no run.
+          if [[ $GITHUB_REF == refs/tags/v* ]]; then
+            gh release create "$TAG" dist/release/* --verify-tag --title "$TAG" --generate-notes
+          else
+            gh release create "$TAG" dist/release/* --target "$GITHUB_SHA" --title "$TAG" --generate-notes
+          fi

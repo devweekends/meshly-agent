@@ -20,7 +20,8 @@ import (
 // app is closed or misbehaves, the agent's rules still hold.
 //
 //	GET  /local/status   machine, offer, measurements, what runs here and its usage
-//	POST /local/pause    stop sharing: tell the control plane, stop everything
+//	POST /local/pause    stop sharing until a resume, restarts included: tell the
+//	                     control plane, stop everything
 //	POST /local/resume   share again
 //	POST /local/limits   change the offer {cpu_milli, mem_mb}
 //	POST /local/labs     run Edorax's lab sessions here, or stop {share}
@@ -57,6 +58,13 @@ func (a *Agent) localMux() *http.ServeMux {
 			signal(a.labsKick) // lab machines stop at once (labsLoop)
 			go a.leave("owner paused sharing")
 		}
+		// Kept, so a restart stays paused. Sharing stops even when it can't be:
+		// the owner asked for that now.
+		if err := a.saveOwner(); err != nil {
+			log.Printf("the pause could not be saved: %v", err)
+			localError(w, http.StatusInternalServerError, "sharing is paused, but that could not be saved, so it starts again when this computer restarts: "+err.Error())
+			return
+		}
 		writeLocal(w, a.freshLocalStatus())
 	})
 	mux.HandleFunc("POST /local/resume", func(w http.ResponseWriter, r *http.Request) {
@@ -66,6 +74,11 @@ func (a *Agent) localMux() *http.ServeMux {
 			case a.resume <- struct{}{}:
 			default:
 			}
+		}
+		if err := a.saveOwner(); err != nil {
+			log.Printf("the end of the pause could not be saved: %v", err)
+			localError(w, http.StatusInternalServerError, "sharing is on again, but that could not be saved, so it is paused when this computer restarts: "+err.Error())
+			return
 		}
 		writeLocal(w, a.freshLocalStatus())
 	})
@@ -205,10 +218,13 @@ func (a *Agent) labsPossible() (bool, string) {
 // The owner's choices that outlive a restart, in owner.json: whether lab
 // sessions may run here, and what the machine offers and the disk prepared
 // labs may take once the owner changed them (0: not changed, the -cpu, -mem
-// and -labs-store-gb flags say). Until the owner chooses, the flags say. meshly join drops the offer (cmd/meshly forgetOffer): what join
-// asked for is the newer choice.
+// and -labs-store-gb flags say). Until the owner chooses, the flags say. meshly join drops the offer and
+// a pause (cmd/meshly forgetOffer): what join asked for is the newer choice.
 type ownerChoices struct {
-	LabsShare  bool `json:"labs_share"`
+	LabsShare bool `json:"labs_share"`
+	// Paused: the owner paused sharing and hasn't resumed it. The agent then
+	// starts paused, whatever started it (the computer, an update, the app).
+	Paused     bool `json:"paused,omitempty"`
 	CPUMilli   int  `json:"cpu_milli,omitempty"`
 	MemMB      int  `json:"mem_mb,omitempty"`
 	LabsDiskGB int  `json:"labs_disk_gb,omitempty"`
@@ -225,6 +241,7 @@ func (a *Agent) loadOwner() {
 		var c ownerChoices
 		if json.Unmarshal(b, &c) == nil {
 			a.labsShare.Store(c.LabsShare)
+			a.paused.Store(c.Paused)
 			a.sandboxInternet.Store(!c.SandboxInternetOff)
 			if c.CPUMilli > 0 && c.MemMB > 0 { // Run caps it at what the machine has
 				a.mu.Lock()
@@ -248,8 +265,32 @@ func (a *Agent) loadOwner() {
 	}
 }
 
+// startPaused applies a pause kept from before this agent started. A machine
+// that has just joined shares: its owner set it up again after the pause.
+func (a *Agent) startPaused(joined bool) {
+	if !a.paused.Load() {
+		return
+	}
+	if joined {
+		a.paused.Store(false)
+		if err := a.saveOwner(); err != nil {
+			log.Printf("the end of the pause could not be saved: %v", err)
+		}
+		return
+	}
+	log.Printf("sharing is paused, as the owner left it: nothing runs here until they resume it (the Meshly app, or meshly resume)")
+	// As leave does: nothing the control plane asked for before stands.
+	a.mu.Lock()
+	a.desired = proto.SyncResponse{Version: a.desired.Version, Mode: a.desired.Mode}
+	a.mu.Unlock()
+}
+
 func (a *Agent) saveOwner() error {
-	c := ownerChoices{LabsShare: a.labsShare.Load(), SandboxInternetOff: !a.sandboxInternet.Load()}
+	// One at a time, each reading the choices once it may write: a pause and a
+	// resume close together must not leave the older one in the file.
+	a.ownerMu.Lock()
+	defer a.ownerMu.Unlock()
+	c := ownerChoices{LabsShare: a.labsShare.Load(), Paused: a.paused.Load(), SandboxInternetOff: !a.sandboxInternet.Load()}
 	a.mu.Lock()
 	if a.offerChanged {
 		c.CPUMilli, c.MemMB = a.cfg.CPUMilli, a.cfg.MemMB

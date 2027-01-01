@@ -145,7 +145,8 @@ type Agent struct {
 	fenceStarted bool
 	fenceNoScope atomic.Bool // systemd-run couldn't start the fence keeper in a scope here
 
-	paused    atomic.Bool
+	ownerMu   sync.Mutex  // held while owner.json is written (localapi.go)
+	paused    atomic.Bool // the owner paused sharing: kept in owner.json
 	labsShare atomic.Bool // the owner lets lab sessions run here (localapi.go)
 	// sandboxInternet: agent sandboxes here may reach the internet, through
 	// their filter and Meshly's gateway (decisions 0049, 0081, localapi.go):
@@ -192,7 +193,8 @@ func signal(ch chan struct{}) {
 }
 
 func (a *Agent) Run(ctx context.Context) error {
-	if err := a.loadOrEnroll(ctx); err != nil {
+	joined, err := a.loadOrEnroll(ctx)
+	if err != nil {
 		return err
 	}
 	a.rt = &Podman{Bin: a.cfg.RuntimeBin, Machine: a.id.MachineID, EnvDir: filepath.Join(a.cfg.StateDir, "env"),
@@ -244,6 +246,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		}
 	}
 	a.loadOwner()
+	a.startPaused(joined)
 	a.host.Read()
 	time.Sleep(time.Second)
 	a.host.Read() // two readings give a first CPU figure
@@ -302,9 +305,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		backoff = time.Second
 		a.apply(resp)
 	}
-	if !a.paused.Load() {
-		a.leave("agent stopped")
-	}
+	a.stopping()
 	return nil
 }
 
@@ -494,7 +495,8 @@ func (a *Agent) touchBeat(t time.Time) {
 	a.beatFailed.Store(err != nil)
 }
 
-// leave is a planned departure (owner paused, or the agent is stopping): tell the
+// leave is a planned departure (owner paused, or the agent is stopping and not
+// coming back: stopping.go): tell the
 // control plane first so work moves at once, then stop tunnels and containers.
 func (a *Agent) leave(why string) {
 	log.Printf("leaving (%s): telling the control plane, stopping tunnels and containers", why)

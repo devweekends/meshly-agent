@@ -229,7 +229,9 @@ func stepState(p *progressView, id string) *stepView {
 // checkLive moves the checked steps on, once the agent has started: connect
 // when the agent synced with Meshly's server after the run began, ready when
 // the server counts this machine as usable. Each pass or failure is written to
-// the log, so it holds. Called by the status route while a run is open.
+// the log, so it holds. An agent its owner paused starts paused and doesn't
+// sync: neither step applies then. Called by the status route while a run is
+// open.
 func checkLive(p *progressView) {
 	if p == nil || p.Failed || p.Done {
 		return
@@ -243,8 +245,17 @@ func checkLive(p *progressView) {
 		MachineID  string `json:"machine_id"`
 		LastSyncOK int64  `json:"last_sync_ok"`
 		LastError  string `json:"last_error"`
+		Paused     bool   `json:"paused"`
 	}
 	agentOK := localGet("/local/status", &st) == nil
+	if agentOK && st.Paused {
+		for _, s := range []*stepView{conn, ready} {
+			if s.State != "done" {
+				logMarker("step", s.ID, "skip")
+			}
+		}
+		return
+	}
 	if conn.State != "done" {
 		if conn.State == "waiting" {
 			logMarker("step", "connect", "start")

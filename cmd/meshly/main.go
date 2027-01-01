@@ -15,7 +15,7 @@
 //	              from source with Docker and Railpack, runs no apps
 //	meshly status                                          what the local agent says
 //	meshly limits --cpu M --mem MB                         change what is shared
-//	meshly pause | resume                                  stop / start taking work
+//	meshly pause | resume                                  stop / start taking work (a pause outlives restarts)
 //	meshly leave                                           stop sharing and remove the agent service (leave.go)
 //	meshly leave --everything [--dry-run] [--yes]         take Meshly off this server for good: the platform, containers, disks, files
 //	meshly update [--labs]                                 the newest agent and CLI (update.go)
@@ -201,7 +201,11 @@ func main() {
 		if _, err := local("POST", "/local/"+cmd, nil); err != nil {
 			die("%v", err)
 		}
-		fmt.Println("done:", cmd)
+		if cmd == "pause" {
+			fmt.Println("sharing is paused, and stays paused after a restart, until meshly resume")
+		} else {
+			fmt.Println("sharing is on again")
+		}
 	case "labs":
 		labsCmd(args)
 	case "update":
@@ -573,7 +577,7 @@ WantedBy=multi-user.target
 		die("%v", err)
 	}
 	if forgot, err := forgetOffer(stateDir); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: the agent may keep the share set earlier (meshly limits or the app): %v\n", err)
+		fmt.Fprintf(os.Stderr, "warning: the agent may keep the share set earlier (meshly limits or the app), or stay paused (then run meshly resume): %v\n", err)
 	} else if forgot {
 		fmt.Println("this share replaces the one set earlier with meshly limits or the app")
 	}
@@ -674,8 +678,9 @@ func most() (int, int) {
 }
 
 // forgetOffer drops the offer the owner saved later (meshly limits, or the
-// app: the agent's owner.json, internal/agent/localapi.go), so the agent
-// starts with what join just asked for. Join is the owner's newer choice. The
+// app: the agent's owner.json, internal/agent/localapi.go) and a pause, which
+// meshly leave makes too, so the agent starts, and shares, with what join just
+// asked for. Join is the owner's newer choice. The
 // file's other choices, such as sharing with Edorax's labs, stay. It says
 // whether there was an offer to drop.
 func forgetOffer(dir string) (bool, error) {
@@ -690,19 +695,20 @@ func forgetOffer(dir string) (bool, error) {
 	if err := json.Unmarshal(b, &c); err != nil {
 		return false, fmt.Errorf("%s: %v", p, err)
 	}
-	if _, cpu := c["cpu_milli"]; !cpu {
-		if _, mem := c["mem_mb"]; !mem {
-			return false, nil
-		}
+	_, cpu := c["cpu_milli"]
+	_, mem := c["mem_mb"]
+	if _, paused := c["paused"]; !cpu && !mem && !paused {
+		return false, nil
 	}
 	delete(c, "cpu_milli")
 	delete(c, "mem_mb")
+	delete(c, "paused")
 	b, _ = json.MarshalIndent(c, "", "  ")
 	tmp := p + ".tmp"
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return false, err
 	}
-	return true, os.Rename(tmp, p)
+	return cpu || mem, os.Rename(tmp, p)
 }
 
 // askShare asks how much of the server to share, after saying what it has.

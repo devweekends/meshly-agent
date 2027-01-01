@@ -29,13 +29,18 @@ func netLabs(t *testing.T, jailed bool, marks ...string) *labManager {
 	return m
 }
 
-// The owner's choice to let sandboxes here reach the internet (meshly labs
-// internet on): refused where the machine can't, kept in owner.json, and in
-// the status.
+// Sandboxes here reach the internet unless the owner turns it off (meshly
+// labs internet off, decision 0081): on where the machine can't is refused,
+// off is kept in owner.json, and both are in the status.
 func TestLocalSandboxInternetChoice(t *testing.T) {
 	dir := t.TempDir()
+	// An older agent's "yes" means nothing now; neither does its absence.
+	os.WriteFile(filepath.Join(dir, "owner.json"), []byte(`{"labs_share": true, "sandbox_internet": false}`), 0o600)
 	a := New(Config{StateDir: dir})
 	a.loadOwner()
+	if !a.sandboxInternet.Load() {
+		t.Fatal("sandboxes' internet is off before the owner said anything")
+	}
 	srv := httptest.NewServer(a.localMux())
 	defer srv.Close()
 	post := func(body string) (int, proto.LocalLabs, string) {
@@ -81,35 +86,42 @@ func TestLocalSandboxInternetChoice(t *testing.T) {
 	if c, l, _ := post(`{"internet": true}`); c != http.StatusOK || !l.Internet || l.InternetProblem != "" {
 		t.Fatalf("on: %d %+v", c, l)
 	}
-	if b, err := os.ReadFile(filepath.Join(dir, "owner.json")); err != nil || !strings.Contains(string(b), `"sandbox_internet": true`) {
-		t.Fatalf("owner.json: %s %v", b, err)
-	}
-	again := New(Config{StateDir: dir})
-	again.loadOwner()
-	if !again.sandboxInternet.Load() {
-		t.Fatal("after a restart, the owner's choice was forgotten")
+	if b, _ := os.ReadFile(filepath.Join(dir, "owner.json")); strings.Contains(string(b), "sandbox_internet") {
+		t.Fatalf("owner.json when on: %s", b)
 	}
 	if c, l, _ := post(`{"internet": false}`); c != http.StatusOK || l.Internet {
 		t.Fatalf("off: %d %+v", c, l)
 	}
-	if b, _ := os.ReadFile(filepath.Join(dir, "owner.json")); strings.Contains(string(b), "sandbox_internet") {
-		t.Fatalf("owner.json after off: %s", b)
+	if b, err := os.ReadFile(filepath.Join(dir, "owner.json")); err != nil || !strings.Contains(string(b), `"sandbox_internet_off": true`) {
+		t.Fatalf("owner.json after off: %s %v", b, err)
+	}
+	again := New(Config{StateDir: dir})
+	again.loadOwner()
+	if again.sandboxInternet.Load() {
+		t.Fatal("after a restart, the owner's off was forgotten")
 	}
 }
 
 // A sandbox gets the websites its spec lists only where its machine can give
-// them and its owner allows it.
+// them, its owner hasn't turned them off, and its spec names its gateway
+// (decision 0081): never from this machine's own connection.
 func TestInternetFor(t *testing.T) {
 	allowed := false
 	m := netLabs(t, true, labguest.SandboxOps, labguest.SandboxNet)
 	m.internetOK = func() bool { return allowed }
-	spec := proto.LabSpec{ID: "sbx_1", Sandbox: true, Internet: &proto.LabInternet{Allow: []string{"pypi.org", "*.github.com"}}}
+	spec := proto.LabSpec{ID: "sbx_1", Sandbox: true, Internet: &proto.LabInternet{Allow: []string{"pypi.org", "*.github.com"}},
+		Egress: &proto.LabEgress{Token: "sbe_x", Gateway: "gw.example:443", Pin: "pin"}}
 	if got := m.internetFor(spec); got != nil {
-		t.Fatalf("before the owner allows it: %q", got)
+		t.Fatalf("with the owner's off: %q", got)
 	}
 	allowed = true
 	if got := m.internetFor(spec); !slices.Equal(got, spec.Internet.Allow) {
-		t.Fatalf("once the owner allows it: %q", got)
+		t.Fatalf("on: %q", got)
+	}
+	direct := spec
+	direct.Egress = nil
+	if got := m.internetFor(direct); got != nil {
+		t.Fatalf("no gateway: it went out from the machine: %q", got)
 	}
 	if !m.canSandboxNet() || m.sandboxNetProblem() != "" {
 		t.Fatalf("can: %v %q", m.canSandboxNet(), m.sandboxNetProblem())
@@ -143,7 +155,8 @@ func TestInternetFor(t *testing.T) {
 func TestKickInternetWithoutACard(t *testing.T) {
 	m := netLabs(t, true, labguest.SandboxOps, labguest.SandboxNet)
 	m.internetOK = func() bool { return true }
-	s := &labSession{spec: proto.LabSpec{ID: "sbx_1", Generation: 1, Sandbox: true, Internet: &proto.LabInternet{Allow: []string{"pypi.org"}}},
+	egress := &proto.LabEgress{Token: "sbe_x"}
+	s := &labSession{spec: proto.LabSpec{ID: "sbx_1", Generation: 1, Sandbox: true, Internet: &proto.LabInternet{Allow: []string{"pypi.org"}}, Egress: egress},
 		report: proto.LabReport{ID: "sbx_1", Generation: 1, State: proto.LabReady}}
 	m.sessions["sbx_1"] = s
 	m.mu.Lock()
@@ -152,7 +165,7 @@ func TestKickInternetWithoutACard(t *testing.T) {
 	eventually(t, "setInternet to finish", func() bool {
 		m.mu.Lock()
 		defer m.mu.Unlock()
-		return !s.inetBusy.Load() && s.inetKey == "pypi.org"
+		return !s.inetBusy.Load() && s.inetKey == "pypi.org"+egressKey(egress)
 	})
 	m.mu.Lock()
 	m.kickInternet(s) // nothing changed: nothing started

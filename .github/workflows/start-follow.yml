@@ -1,0 +1,48 @@
+# Start Follow: once CI passes on main or on a release tag, which is when a
+# new release is published, ask meshly-control-plane to run its Follow
+# workflow at once, so the live site hands the release out within minutes
+# (its decision 0074). Follow's own schedule, every 5 minutes, stays as the
+# backup, but on 1 January 2027 GitHub never started it.
+#
+# It needs the secret CP_FOLLOW_TOKEN: a fine-grained token for
+# devweekends/meshly-control-plane only, with the permission "Actions: read
+# and write" and nothing else. Such a token can start workflows there but
+# can't change code, and Follow checks for itself whether a newer release is
+# published. Without the secret this does nothing, and Follow waits for its
+# schedule. A commit with [skip release] publishes nothing, so Follow finds
+# nothing new and changes nothing.
+#
+# It runs no code from the repository.
+name: Start Follow
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  follow:
+    name: Ask the control plane to follow
+    # Only a push here, to main or of a release tag, never a pull request,
+    # not even one from a fork whose branch is called main.
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      (github.event.workflow_run.head_branch == 'main' ||
+       startsWith(github.event.workflow_run.head_branch, 'v'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Start Follow in meshly-control-plane
+        env:
+          GH_TOKEN: ${{ secrets.CP_FOLLOW_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::notice::CP_FOLLOW_TOKEN isn't set, so the control plane follows on its own schedule"
+            exit 0
+          fi
+          gh workflow run follow.yml --repo devweekends/meshly-control-plane --ref main
+          echo "Asked devweekends/meshly-control-plane to run Follow"

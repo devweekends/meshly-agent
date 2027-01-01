@@ -243,7 +243,7 @@ from any computer (Linux, macOS, Windows: login and ssh).
   meshly autoupdate on | off                            keep this server current by itself (on unless turned off)
   meshly labs on | off                                  run Edorax learners' labs here (and no apps), or stop
   meshly labs disk GB                                   the most disk prepared labs may take here
-  meshly labs internet on | off                         let agent sandboxes here reach the websites they list, or not
+  meshly labs internet on | off                         agent sandboxes here reach websites through Meshly's gateway (on, the default), or not
   meshly labs pvm                                       labs on an x86-64 server without hardware virtualization (PVM's kernel; a reboot)
   meshly ssh NAME [COMMAND] | ssh config NAME          your VPSs (after meshly login)
   meshly version                                        which release this is
@@ -254,7 +254,8 @@ from any computer (Linux, macOS, Windows: login and ssh).
 // its owner earns credits for them as for apps. Off ends the sessions here.
 // meshly labs disk GB sets how much disk the prepared labs may take.
 // meshly labs internet on|off: whether agent sandboxes here may reach the
-// websites they list, through the agent's filter (decision 0049).
+// websites they list, through the agent's filter and Meshly's gateway (on by
+// default; decisions 0049, 0081).
 func labsCmd(args []string) {
 	if len(args) == 2 && args[0] == "internet" && (args[1] == "on" || args[1] == "off") {
 		labsInternet(args[1] == "on")
@@ -292,11 +293,11 @@ func labsInternet(on bool) {
 		die("%v", err)
 	}
 	if !on {
-		fmt.Println("agent sandboxes here no longer reach the internet: the running ones lost it within seconds")
+		fmt.Println("agent sandboxes here no longer reach the internet: the running ones lost it within seconds (meshly labs internet on gives it back)")
 		return
 	}
-	fmt.Println("agent sandboxes here may now reach the websites each one lists, through this server's filter: websites (ports 80 and 443) only, never your own network")
-	fmt.Println("websites see this server's internet address: turn it off with meshly labs internet off")
+	fmt.Println("agent sandboxes here reach the websites each one lists, through this server's filter and Meshly's gateway: websites (ports 80 and 443) only, never your own network")
+	fmt.Println("websites see the gateway's address, never yours; your connection carries only the encrypted tunnel to it")
 	if labs, _ := st["labs"].(map[string]any); labs != nil && labs["share"] != true {
 		fmt.Println("this server doesn't run labs yet: sandboxes come once you run meshly labs on")
 	}
@@ -868,9 +869,9 @@ func status() {
 		case labs["internet"] == true && problem != "":
 			fmt.Printf("internet  on for sandboxes, but this server can't give it: %s\n", problem)
 		case labs["internet"] == true:
-			fmt.Println("internet  on: agent sandboxes may reach the websites they list, from this server (meshly labs internet off to stop)")
+			fmt.Println("internet  on: agent sandboxes reach the websites they list through Meshly's gateway, never from your address (meshly labs internet off to stop)")
 		case problem == "":
-			fmt.Println("internet  off for sandboxes (meshly labs internet on: let them reach websites, through a filter)")
+			fmt.Println("internet  off for sandboxes: you turned it off (meshly labs internet on: let them reach websites through Meshly's gateway)")
 		default: // off, and it couldn't be on here: say why, rather than nothing
 			fmt.Printf("internet  off for sandboxes, and this server can't give it yet: %s\n", problem)
 		}

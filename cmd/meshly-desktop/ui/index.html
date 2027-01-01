@@ -1395,9 +1395,10 @@ start();
 setTimeout(poll, 2000);
 
 // The one background of Meshly, as on the website: a slow wave through round dots,
-// which turn from faint to ring to solid and back. Two canvases with one pixel for
-// each dot, seen through a mask of round holes and one of rings. It makes room for
-// the words, rests while the window is hidden, and is a still picture for people
+// which turn from faint to ring to solid and back. Now and then one pops or drops
+// in its own time, so no part of the window ever stands still. Two canvases with
+// one pixel for each dot, seen through a mask of round holes and one of rings. It
+// makes room for the words, rests while the window is hidden, and is a still picture for people
 // who ask for less motion.
 (() => {
   const box = document.getElementById("dots"), sheets = [...box.children], [g, gr] = sheets.map(c => c.getContext("2d"));
@@ -1419,7 +1420,9 @@ setTimeout(poll, 2000);
   const draw = ease => {
     const t = still.matches ? 9 : performance.now() / 1000, a = fills.data, b = rings.data;
     for (const c of cells) {
-      const up = clamp((wave(c.x, c.y, t) - .45) / .4), q = quiet[c.i], kind = up * 1.35 * q > c.b ? (c.l < up * .36 * q ? 2 : c.l < .3 + up * .36 ? 1 : 0) : -1, k = c.i * 3, o = c.i * 4;
+      const up = clamp((wave(c.x, c.y, t) - .45) / .4), q = quiet[c.i], turn = t / 6 + c.s, n = Math.floor(turn), k = c.i * 3, o = c.i * 4;
+      let kind = up * 1.35 * q > c.b ? (c.l < up * .36 * q ? 2 : c.l < .3 + up * .36 ? 1 : 0) : -1;
+      if (!still.matches && turn - n < .14 && lot(c.i, n) < .2 * q) kind = kind === 2 ? 0 : kind === 1 || c.l < .4 ? 2 : 1;
       for (let n = 0; n < 3; n++) now[k + n] += ((kind === n ? 1 : 0) - now[k + n]) * ease;
       const full = now[k + 2], f = Math.max(now[k], full), mix = f ? full / f : 0;
       for (let n = 0; n < 3; n++) { a[o + n] = grey[n] + (blue[n] - grey[n]) * mix; b[o + n] = blue[n]; }
@@ -1433,7 +1436,7 @@ setTimeout(poll, 2000);
       cols = c; rows = r; cells = []; quiet = new Float32Array(c * r); now = new Float32Array(c * r * 3);
       box.style.width = c * STEP + "px"; box.style.height = r * STEP + "px";
       sheets.forEach(s => { s.width = c; s.height = r; }); fills = g.createImageData(c, r); rings = gr.createImageData(c, r);
-      for (let y = 0; y < r; y++) for (let x = 0; x < c; x++) cells.push({ i: y * c + x, x: (x + .5) * STEP, y: (y + .5) * STEP, b: bayer(x, y), l: lot(x, y) });
+      for (let y = 0; y < r; y++) for (let x = 0; x < c; x++) cells.push({ i: y * c + x, x: (x + .5) * STEP, y: (y + .5) * STEP, b: bayer(x, y), l: lot(x, y), s: lot(x + 31, y + 17) });
     }
     hush(); draw(1);
   };

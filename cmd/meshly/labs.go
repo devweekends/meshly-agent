@@ -8,6 +8,7 @@ package main
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
@@ -72,6 +73,60 @@ func labTools(server string) bool {
 		fmt.Println("lab tools installed, for Edorax's labs")
 	}
 	return true
+}
+
+// labToolsHere says whether this server has lab tools (meshly labs on put
+// them in its state folder).
+func labToolsHere() bool {
+	return exists(filepath.Join(stateDir, "labs-tools")) || exists(filepath.Join(stateDir, "labs-pvm"))
+}
+
+// labToolsChanged says whether the platform's lab tools for this server
+// differ from the ones here: an automatic update takes them only then, as new
+// ones make the server prepare each lab again.
+func labToolsChanged(server string) bool {
+	name, dir := "labs-linux-"+runtime.GOARCH+".tar.gz", "labs-tools"
+	if labsvm.Current().Kind == labsvm.PVM {
+		name, dir = "labs-pvm-linux-amd64.tar.gz", "labs-pvm"
+	}
+	have, err := os.ReadFile(filepath.Join(stateDir, dir, "SHA256SUMS"))
+	if err != nil {
+		return false // none of that kind here: meshly labs on installs them
+	}
+	tmp, err := os.MkdirTemp("", "meshly-labs-")
+	if err != nil {
+		return false
+	}
+	defer os.RemoveAll(tmp)
+	bundle := filepath.Join(tmp, name)
+	if err := download(server+"/download/"+name, bundle); err != nil {
+		return false
+	}
+	theirs, err := bundleFile(bundle, "SHA256SUMS")
+	return err == nil && !bytes.Equal(bytes.TrimSpace(have), bytes.TrimSpace(theirs))
+}
+
+// bundleFile reads one file out of a .tar.gz bundle.
+func bundleFile(bundle, name string) ([]byte, error) {
+	f, err := os.Open(bundle)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return nil, err
+	}
+	tr := tar.NewReader(gz)
+	for {
+		h, err := tr.Next()
+		if err != nil {
+			return nil, err
+		}
+		if h.Name == name && h.Typeflag == tar.TypeReg && h.Size < 1<<20 {
+			return io.ReadAll(io.LimitReader(tr, h.Size))
+		}
+	}
 }
 
 // unpackLabTools checks a lab tools bundle against its SHA256SUMS and puts

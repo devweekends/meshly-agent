@@ -16,7 +16,10 @@
 //	meshly status                                          what the local agent says
 //	meshly limits --cpu M --mem MB                         change what is shared
 //	meshly pause | resume                                  stop / start taking work (a pause outlives restarts)
-//	meshly leave                                           stop and remove the agent service
+//	meshly leave                                           stop sharing and remove the agent service (leave.go)
+//	meshly leave --everything [--dry-run] [--yes]         take Meshly off this server for good: the platform, containers, disks, files
+//	meshly update [--labs]                                 the newest agent and CLI (update.go)
+//	meshly autoupdate on | off                             whether this server keeps itself current (update.go)
 //	meshly logs                                            follow the agent's log
 //	meshly ssh NAME [COMMAND]                              log in to one of your VPSs (ssh.go)
 //	meshly ssh config NAME                                 a ~/.ssh/config block for plain ssh
@@ -178,7 +181,7 @@ func main() {
 	}
 	cmd, args := os.Args[1], os.Args[2:]
 	switch cmd {
-	case "join", "status", "limits", "pause", "resume", "labs", "leave", "logs", "update":
+	case "join", "status", "limits", "pause", "resume", "labs", "leave", "logs", "update", "autoupdate":
 		if runtime.GOOS != "linux" {
 			die("meshly %s is for Linux servers, which join the pool. On this computer, meshly logs you in to your VPSs: meshly login, then meshly ssh NAME", cmd)
 		}
@@ -207,8 +210,10 @@ func main() {
 		labsCmd(args)
 	case "update":
 		update(args) // update.go
+	case "autoupdate":
+		autoUpdateCmd(args) // update.go
 	case "leave":
-		leave()
+		leave(args) // leave.go
 	case "logs":
 		c := exec.Command("journalctl", "-u", serviceName, "-n", "100", "-f")
 		c.Stdout, c.Stderr = os.Stdout, os.Stderr
@@ -230,8 +235,12 @@ from any computer (Linux, macOS, Windows: login and ssh).
   meshly join   [--server URL] [--key KEY] [--name NAME] [--cpu MILLICORES] [--mem MB]
                 without --key, allow this computer in the browser
   meshly join   --builder --key KEY [--server URL] [--name NAME]
-  meshly status | limits --cpu M --mem MB | pause | resume | leave | logs
+  meshly status | limits --cpu M --mem MB | pause | resume | logs
+  meshly pause | resume                                 stop taking work for a while (apps move elsewhere), or start again
+  meshly leave                                          stop sharing: the agent stops for good, its files stay
+  meshly leave --everything [--dry-run] [--yes]         take Meshly off this server: tells the platform, deletes containers, disks, files
   meshly update [--labs]                                the newest agent and CLI from the platform (--labs: the lab tools too)
+  meshly autoupdate on | off                            keep this server current by itself (on unless turned off)
   meshly labs on | off                                  run Edorax learners' labs here (and no apps), or stop
   meshly labs disk GB                                   the most disk prepared labs may take here
   meshly labs internet on | off                         let agent sandboxes here reach the websites they list, or not
@@ -828,6 +837,11 @@ func status() {
 		agentVersion = "older than v0.1.0" // agents before versions say none
 	}
 	fmt.Printf("version   agent %s, meshly %s\n", agentVersion, version.String())
+	if exists(filepath.Join(stateDir, autoUpdateOffFile)) {
+		fmt.Println("updates   by hand: sudo meshly update (sudo meshly autoupdate on: keep current by itself)")
+	} else {
+		fmt.Println("updates   by itself, within an hour of a release (sudo meshly autoupdate off to stop)")
+	}
 	if e, _ := st["runtime_error"].(string); e != "" {
 		fmt.Println("runtime  ", e)
 	}
@@ -878,16 +892,4 @@ func limits(args []string) {
 		die("%v", err)
 	}
 	fmt.Printf("now sharing %d mCPU and %d MB\n", *cpu, *mem)
-}
-
-func leave() {
-	if os.Geteuid() != 0 {
-		die("leave removes a system service: run it with sudo")
-	}
-	local("POST", "/local/pause", nil) // say goodbye: the platform moves this server's apps at once
-	time.Sleep(2 * time.Second)
-	exec.Command("systemctl", "disable", "--now", serviceName).Run()
-	os.Remove(unitFile)
-	exec.Command("systemctl", "daemon-reload").Run()
-	fmt.Println("left the pool: the agent is stopped and will not start again (its files stay in " + stateDir + ")")
 }

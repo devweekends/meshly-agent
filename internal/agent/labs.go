@@ -540,6 +540,18 @@ func removeNet(names []string) {
 }
 
 // labNetNS names a jailed session's network namespace.
+// liveSessions counts the lab sessions and sandboxes here: an automatic
+// update waits while there are any (autoupdate.go), since the restart ends
+// them.
+func (m *labManager) liveSessions() int {
+	if m == nil {
+		return 0
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.sessions)
+}
+
 func labNetNS(id string) string { return "cclab-" + jailSafe(strings.TrimPrefix(id, "lab_")) }
 
 // makeNetNS makes a jailed session's private network: a network namespace of
@@ -1539,6 +1551,13 @@ func (m *labManager) template(ctx context.Context, kind string, machine proto.La
 			if t.err != nil {
 				// Logged here too: the session that asked for it may be gone already.
 				log.Printf("labs: the %s template of %s (%s) failed: %v", kind, machine.Name, key, t.err)
+				// What it made goes now: nothing uses an unfinished template,
+				// and a Docker lab's left 1.7 GB each time (2027-01-01).
+				// makeRoom only removed such folders once the store was full.
+				// The next try starts afresh in the same folder anyway (build).
+				if _, ok := readyMark(t.dir); !ok {
+					os.RemoveAll(t.dir)
+				}
 			}
 			close(t.done)
 		}()
@@ -1780,9 +1799,13 @@ func (m *labManager) build(t *labTemplate, kind string, machine proto.LabMachine
 	// The snapshot is made in the machine's folder (jailed, all it can
 	// write), and moved into the template once the machine has stopped.
 	snap, mem := filepath.Join(cfg.Root(), "vm.snap"), filepath.Join(cfg.Root(), "vm.mem")
+	// How long the save takes is logged: it is the one step that writes the
+	// machine's whole memory, and on a busy disk it can take minutes.
+	saving := time.Now()
 	if err := vm.Snapshot(ctx, snap, mem); err != nil {
-		return err
+		return fmt.Errorf("saving the prepared machine (%d MB) failed after %s: %w", cfg.MemMiB, time.Since(saving).Round(time.Second), err)
 	}
+	log.Printf("labs: saved the prepared machine %s (%d MB) in %s", machine.Name, cfg.MemMiB, time.Since(saving).Round(100*time.Millisecond))
 	vm.Stop()
 	for _, f := range []string{snap, mem} {
 		if err := m.adopt(f, filepath.Join(t.dir, filepath.Base(f))); err != nil {

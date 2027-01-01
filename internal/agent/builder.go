@@ -9,11 +9,13 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,12 +36,57 @@ import (
 //     and report its digest: the control plane rolls it out.
 //
 // Every line a build prints goes to the control plane with the next sync.
+//
+// Builds for ARM: every app is built for x86, which every machine runs, and
+// also for ARM when this machine can run ARM programs through QEMU (meshly join
+// --builder registers it with the kernel). The two builds are pushed under
+// tags of their own (b-1-amd64, b-1-arm64), then an index of both under the
+// build's tag, and the index's digest is what the control plane rolls out:
+// each machine pulls the build for its CPU, so Macs and ARM servers can run the
+// app too. An ARM build that fails, or would run past armBuildTimeout, is left
+// out, and the app runs on x86 machines only, as every build did before.
 
 const (
-	buildTimeout   = 15 * time.Minute
-	sourceMaxBytes = 512 << 20
-	buildLogKeep   = 2000 // unsent lines kept at most; older ones give way
+	buildTimeout    = 15 * time.Minute // the x86 build: download, build, push
+	armBuildTimeout = 20 * time.Minute // the ARM build too, which QEMU makes slower
+	sourceMaxBytes  = 512 << 20
+	buildLogKeep    = 2000 // unsent lines kept at most; older ones give way
 )
+
+// armEmulator is where Linux says whether it runs ARM programs through QEMU;
+// hostArch is this machine's CPU type. Tests change both.
+var (
+	armEmulator = "/proc/sys/fs/binfmt_misc/qemu-aarch64"
+	hostArch    = runtime.GOARCH
+)
+
+// buildPlatforms is what this machine builds every app for: x86, and ARM when
+// it can run ARM programs.
+func buildPlatforms() []string {
+	out := []string{"linux/amd64"}
+	if hostArch == "arm64" {
+		return append(out, "linux/arm64")
+	}
+	if b, err := os.ReadFile(armEmulator); err == nil && strings.HasPrefix(string(b), "enabled") {
+		out = append(out, "linux/arm64")
+	}
+	return out
+}
+
+// platformRef is image (host/repo:tag) with a tag of its own for one
+// platform's build: host/repo:tag-arm64.
+func platformRef(image, platform string) string {
+	arch := platform[strings.LastIndex(platform, "/")+1:]
+	if i := strings.LastIndex(image, ":"); i > strings.LastIndex(image, "/") {
+		return image + "-" + arch
+	}
+	return image + ":" + arch
+}
+
+// builtFor is one platform's build, pushed.
+type builtFor struct {
+	platform, ref, digest string
+}
 
 // buildRun is one build this machine was given, and how it is going.
 type buildRun struct {
@@ -88,7 +135,7 @@ func (a *Agent) applyBuilds(specs []proto.BuildSpec) {
 		if a.builds[sp.ID] != nil {
 			continue
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), buildTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), armBuildTimeout)
 		b := &buildRun{spec: sp, state: proto.BuildBuilding, cancel: cancel}
 		a.builds[sp.ID] = b
 		go a.runBuild(ctx, b)
@@ -132,9 +179,6 @@ func (a *Agent) runBuild(ctx context.Context, b *buildRun) {
 	defer b.cancel()
 	t0 := time.Now()
 	digest, size, err := a.build(ctx, b)
-	if ctx.Err() == context.DeadlineExceeded {
-		err = fmt.Errorf("the build took longer than %s", buildTimeout)
-	}
 	if err != nil {
 		a.say(b, "build failed after %s: %v", time.Since(t0).Round(time.Second), err)
 	} else {
@@ -153,6 +197,14 @@ func (a *Agent) runBuild(ctx context.Context, b *buildRun) {
 
 func (a *Agent) build(ctx context.Context, b *buildRun) (string, int, error) {
 	sp := b.spec
+	x86, cancel := context.WithTimeout(ctx, buildTimeout)
+	defer cancel()
+	late := func(err error) error {
+		if x86.Err() == context.DeadlineExceeded {
+			return fmt.Errorf("the build took longer than %s", buildTimeout)
+		}
+		return err
+	}
 	dir := filepath.Join(a.cfg.StateDir, "builds", sp.ID)
 	os.RemoveAll(dir)
 	defer os.RemoveAll(dir)
@@ -161,8 +213,8 @@ func (a *Agent) build(ctx context.Context, b *buildRun) (string, int, error) {
 		return "", 0, err
 	}
 	a.say(b, "downloading the source at %s", short(sp.Commit))
-	if err := a.fetchSource(ctx, sp.Source, src); err != nil {
-		return "", 0, fmt.Errorf("download the source: %v", err)
+	if err := a.fetchSource(x86, sp.Source, src); err != nil {
+		return "", 0, late(fmt.Errorf("download the source: %v", err))
 	}
 	app := src
 	if sp.Folder != "" {
@@ -176,25 +228,78 @@ func (a *Agent) build(ctx context.Context, b *buildRun) (string, int, error) {
 	if err != nil {
 		return "", 0, err
 	}
-	bin := a.cfg.RuntimeBin
-	keys := slices.Sorted(func(yield func(string) bool) {
-		for k := range sp.Env {
-			if !yield(k) {
-				return
-			}
+	platforms := buildPlatforms()
+	var built []builtFor
+	for _, platform := range platforms {
+		ref, bctx := sp.Image, x86
+		if len(platforms) > 1 {
+			ref = platformRef(sp.Image, platform)
 		}
-	})
-	_, noDockerfile := os.Stat(filepath.Join(app, "Dockerfile"))
-	if noDockerfile == nil {
+		if platform != "linux/amd64" {
+			// What is left of armBuildTimeout, less a minute for the index.
+			deadline, ok := ctx.Deadline()
+			if !ok {
+				deadline = time.Now().Add(armBuildTimeout)
+			}
+			var stop context.CancelFunc
+			bctx, stop = context.WithDeadline(ctx, deadline.Add(-time.Minute))
+			defer stop()
+			a.say(b, "building for ARM (%s) too, so the app can run on Macs and ARM servers: slower, as QEMU runs it", platform)
+		} else if len(platforms) > 1 {
+			a.say(b, "building for x86 (%s)", platform)
+		}
+		digest, err := a.buildOne(bctx, b, app, auth, dir, platform, ref, len(platforms) > 1)
+		if err != nil {
+			if platform == "linux/amd64" {
+				return "", 0, late(err)
+			}
+			if bctx.Err() == context.DeadlineExceeded {
+				err = fmt.Errorf("it would take longer than %s", armBuildTimeout)
+			}
+			a.say(b, "the ARM build did not work, so this app runs on x86 machines only: %v", err)
+			continue
+		}
+		built = append(built, builtFor{platform, ref, digest})
+	}
+	out, _ := exec.Command(a.cfg.RuntimeBin, "image", "inspect", "-f", "{{.Size}}", built[0].ref).Output()
+	size, _ := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
+	for _, p := range built {
+		defer exec.Command(a.cfg.RuntimeBin, "rmi", "-f", p.ref).Run() // the registry keeps it; this disk need not
+	}
+	if len(built) == 1 {
+		return built[0].digest, int(size / 1000000), nil
+	}
+	a.say(b, "pushing one image that holds the x86 and ARM builds")
+	digest, err := pushIndex(ctx, sp, built)
+	if err != nil {
+		a.say(b, "could not join the two builds, so this app runs on x86 machines only: %v", err)
+		return built[0].digest, int(size / 1000000), nil
+	}
+	return digest, int(size / 1000000), nil
+}
+
+// buildOne builds app for platform as ref, pushes it, and returns its digest.
+// pin says to name the platform (when building for more than one).
+func (a *Agent) buildOne(ctx context.Context, b *buildRun, app, auth, dir, platform, ref string, pin bool) (string, error) {
+	sp := b.spec
+	keys := slices.Sorted(maps.Keys(sp.Env))
+	var err error
+	if _, noDockerfile := os.Stat(filepath.Join(app, "Dockerfile")); noDockerfile == nil {
 		a.say(b, "building with the repository's Dockerfile")
-		args := []string{"build", "--pull", "-t", sp.Image}
+		args := []string{"build", "--pull", "-t", ref}
+		if pin {
+			args = append(args, "--platform", platform)
+		}
 		for _, k := range keys {
 			args = append(args, "--build-arg", k+"="+sp.Env[k])
 		}
-		err = a.runLogged(ctx, b, nil, bin, append(args, app)...)
+		err = a.runLogged(ctx, b, nil, a.cfg.RuntimeBin, append(args, app)...)
 	} else {
 		a.say(b, "no Dockerfile: building with Railpack")
-		args := []string{"build", app, "--name", sp.Image, "--progress", "plain"}
+		args := []string{"build", app, "--name", ref, "--progress", "plain"}
+		if pin {
+			args = append(args, "--platform", platform)
+		}
 		for _, k := range keys {
 			args = append(args, "--env", k+"="+sp.Env[k])
 		}
@@ -207,17 +312,15 @@ func (a *Agent) build(ctx context.Context, b *buildRun) (string, int, error) {
 		err = a.runLogged(ctx, b, []string{"BUILDKIT_HOST=" + a.cfg.BuildKitHost}, a.cfg.RailpackBin, args...)
 	}
 	if err != nil {
-		return "", 0, err
+		return "", err
 	}
-	defer exec.Command(bin, "rmi", "-f", sp.Image).Run() // the registry keeps it; this disk need not
 	a.say(b, "pushing the image")
-	digest, err := a.push(ctx, b, auth, sp.Image, dir)
+	digest, err := a.push(ctx, b, auth, ref, dir)
 	if err != nil {
-		return "", 0, fmt.Errorf("push the image: %v", err)
+		exec.Command(a.cfg.RuntimeBin, "rmi", "-f", ref).Run()
+		return "", fmt.Errorf("push the image: %v", err)
 	}
-	out, _ := exec.Command(bin, "image", "inspect", "-f", "{{.Size}}", sp.Image).Output()
-	size, _ := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
-	return digest, int(size / 1000000), nil
+	return digest, nil
 }
 
 // fetchSource unpacks a .tar.gz of the repository into dir, without its top folder.

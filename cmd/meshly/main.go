@@ -49,6 +49,10 @@ const (
 	localAPI = "http://127.0.0.1:7070"
 	// buildkitImage runs the BuildKit that Railpack builds on, on a builder.
 	buildkitImage = "moby/buildkit:v0.34.1"
+	// binfmtImage registers QEMU with the kernel, so a builder can run ARM
+	// programs and build apps for ARM too (Macs and ARM servers run them).
+	// Pinned by digest, since it runs privileged.
+	binfmtImage = "tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0"
 )
 
 // layout is where a server's agent lives. The CLI was called ccloud until
@@ -534,7 +538,10 @@ func join(args []string) {
 	what, after, service, flags := "shares this server's capacity", "network-online.target", "KillMode=process\n", ""
 	if *builder {
 		what, after = "builds apps from source (a builder)", "network-online.target docker.service\nRequires=docker.service"
-		service = "Environment=BUILDKIT_HOST=docker-container://buildkit\n"
+		// The kernel forgets QEMU at each boot: register it again first. A
+		// failure only means x86 builds alone, so it doesn't stop the agent.
+		service = "Environment=BUILDKIT_HOST=docker-container://buildkit\n" +
+			"ExecStartPre=-/usr/bin/env docker run --rm --privileged " + binfmtImage + " --install arm64\n"
 		flags = " -runtime docker -railpack " + railpack
 	}
 	unit := `[Unit]
@@ -724,6 +731,12 @@ func builderTools() string {
 	railpack, err := exec.LookPath("railpack")
 	if err != nil {
 		die("railpack is not installed: it builds apps that have no Dockerfile (see https://railpack.com)")
+	}
+	// ARM builds (the agent's builder.go): QEMU, registered before BuildKit
+	// starts. Without it, apps built here run on x86 machines only.
+	fmt.Println("setting up ARM emulation (QEMU), so apps built here run on Macs and ARM servers too…")
+	if out, err := exec.Command("docker", "run", "--rm", "--privileged", binfmtImage, "--install", "arm64").CombinedOutput(); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: no ARM emulation, so apps built here run on x86 machines only: %v: %s\n", err, strings.TrimSpace(string(out)))
 	}
 	running, err := exec.Command("docker", "inspect", "-f", "{{.State.Running}}", "buildkit").Output()
 	var out []byte

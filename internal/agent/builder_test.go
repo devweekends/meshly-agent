@@ -58,12 +58,21 @@ echo "Successfully built image"
 	return docker, railpack, logFile
 }
 
+// x86Only makes this machine an x86 one that can't run ARM programs.
+func x86Only(t *testing.T) {
+	t.Helper()
+	arch, emu := hostArch, armEmulator
+	hostArch, armEmulator = "amd64", filepath.Join(t.TempDir(), "qemu-aarch64")
+	t.Cleanup(func() { hostArch, armEmulator = arch, emu })
+}
+
 func runFakeBuild(t *testing.T, files map[string]string, sp proto.BuildSpec) (*buildRun, string, error) {
 	t.Helper()
 	tarball := repoTarball(t, files)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(tarball) }))
 	defer srv.Close()
 	docker, railpack, logFile := fakeTools(t)
+	x86Only(t)
 	a := New(Config{StateDir: t.TempDir(), RuntimeBin: docker, RailpackBin: railpack, BuildKitHost: "docker-container://buildkit"})
 	sp.Source, sp.Image, sp.Token = srv.URL+"/alice/shop/tar.gz/1111", "registry.test/apps/w-1:b-1", "tok"
 	if sp.ID == "" {

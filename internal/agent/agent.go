@@ -147,8 +147,9 @@ type Agent struct {
 
 	paused    atomic.Bool
 	labsShare atomic.Bool // the owner lets lab sessions run here (localapi.go)
-	// sandboxInternet: the owner lets agent sandboxes here reach the internet
-	// from this machine, through its filter (decision 0049, localapi.go).
+	// sandboxInternet: agent sandboxes here may reach the internet, through
+	// their filter and Meshly's gateway (decisions 0049, 0081, localapi.go):
+	// on unless the owner turned it off.
 	sandboxInternet atomic.Bool
 	resume          chan struct{}
 	kick            chan struct{} // ends the held sync early to report a change
@@ -218,7 +219,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 	if a.labs != nil {
 		a.labs.copier = a.vps                      // volumes' copies go through its copy endpoints (decision 0067)
-		a.labs.internetOK = a.sandboxInternet.Load // the owner's choice (meshly labs internet on)
+		a.labs.internetOK = a.sandboxInternet.Load // on unless the owner said meshly labs internet off
 		// The app reports every few seconds; a figure some minutes old still
 		// says more about the owner's disk than none, an older one doesn't
 		// (the app was quit, and the owner may have freed or filled the disk).

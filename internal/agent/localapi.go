@@ -25,7 +25,7 @@ import (
 //	POST /local/limits   change the offer {cpu_milli, mem_mb}
 //	POST /local/labs     run Edorax's lab sessions here, or stop {share}
 //	POST /local/labs/disk  the most disk prepared labs may take {limit_gb}
-//	POST /local/labs/internet  let agent sandboxes here reach the internet, or not {internet}
+//	POST /local/labs/internet  let agent sandboxes here reach the internet (the default), or not {internet}
 //	POST /local/device   the whole computer's numbers, from the desktop app (Windows)
 
 func (a *Agent) serveLocal() {
@@ -104,8 +104,9 @@ func (a *Agent) localMux() *http.ServeMux {
 		writeLocal(w, a.freshLocalStatus())
 	})
 	mux.HandleFunc("POST /local/labs/disk", a.handleLabsDisk) // labsdisk.go
-	// The owner lets agent sandboxes here reach the internet from this
-	// machine (decision 0049): websites see its address. Off takes the
+	// Agent sandboxes here reach the internet through Meshly's gateway
+	// (decisions 0049, 0081): websites see the gateway's address, never this
+	// machine's. It is on unless the owner turns it off; off takes the
 	// running ones off at once (reconcile, within two seconds).
 	mux.HandleFunc("POST /local/labs/internet", func(w http.ResponseWriter, r *http.Request) {
 		var c struct {
@@ -128,9 +129,9 @@ func (a *Agent) localMux() *http.ServeMux {
 				return
 			}
 			if *c.Internet {
-				log.Printf("owner lets agent sandboxes reach the internet from this machine, through its filter")
+				log.Printf("owner lets agent sandboxes here reach the internet again, through Meshly's gateway")
 			} else {
-				log.Printf("owner took agent sandboxes off the internet")
+				log.Printf("owner took agent sandboxes here off the internet")
 			}
 			signal(a.labsKick)
 			signal(a.kick) // tell the control plane at once
@@ -211,18 +212,20 @@ type ownerChoices struct {
 	CPUMilli   int  `json:"cpu_milli,omitempty"`
 	MemMB      int  `json:"mem_mb,omitempty"`
 	LabsDiskGB int  `json:"labs_disk_gb,omitempty"`
-	// SandboxInternet: agent sandboxes here may reach the internet from this
-	// machine, through its filter (decision 0049). Off until the owner says.
-	SandboxInternet bool `json:"sandbox_internet,omitempty"`
+	// SandboxInternetOff: the owner turned agent sandboxes' internet off
+	// here (meshly labs internet off). It is on by default, through Meshly's
+	// gateway (decision 0081); an older agent's sandbox_internet is ignored.
+	SandboxInternetOff bool `json:"sandbox_internet_off,omitempty"`
 }
 
 func (a *Agent) loadOwner() {
 	a.labsShare.Store(a.cfg.LabsShare)
+	a.sandboxInternet.Store(true)
 	if b, err := os.ReadFile(filepath.Join(a.cfg.StateDir, "owner.json")); err == nil {
 		var c ownerChoices
 		if json.Unmarshal(b, &c) == nil {
 			a.labsShare.Store(c.LabsShare)
-			a.sandboxInternet.Store(c.SandboxInternet)
+			a.sandboxInternet.Store(!c.SandboxInternetOff)
 			if c.CPUMilli > 0 && c.MemMB > 0 { // Run caps it at what the machine has
 				a.mu.Lock()
 				a.cfg.CPUMilli, a.cfg.MemMB, a.offerChanged = c.CPUMilli, c.MemMB, true
@@ -246,7 +249,7 @@ func (a *Agent) loadOwner() {
 }
 
 func (a *Agent) saveOwner() error {
-	c := ownerChoices{LabsShare: a.labsShare.Load(), SandboxInternet: a.sandboxInternet.Load()}
+	c := ownerChoices{LabsShare: a.labsShare.Load(), SandboxInternetOff: !a.sandboxInternet.Load()}
 	a.mu.Lock()
 	if a.offerChanged {
 		c.CPUMilli, c.MemMB = a.cfg.CPUMilli, a.cfg.MemMB

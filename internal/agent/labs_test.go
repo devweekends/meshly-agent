@@ -715,3 +715,49 @@ func TestLabReadyMark(t *testing.T) {
 		t.Fatal("a template folder that isn't there was marked")
 	}
 }
+
+// The templates' key takes the guest agent's code line from the bundle's
+// VERSIONS, so a new build of the same code keeps the prepared labs; without
+// one, the guest's bytes.
+func TestGuestKey(t *testing.T) {
+	dir := t.TempDir()
+	guest := filepath.Join(dir, "labguest")
+	os.WriteFile(guest, []byte("build one"), 0o755)
+	key := func() string {
+		t.Helper()
+		b, err := guestKey(guest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	if got := key(); got != "build one" {
+		t.Fatalf("no VERSIONS: %q, want the guest's bytes", got)
+	}
+	code := strings.Repeat("ab", 32)
+	os.WriteFile(filepath.Join(dir, "VERSIONS"), []byte("kernel vmlinux\nlabguest 10f92b6abcde\nlabguest code "+code+"\n"), 0o644)
+	first := key()
+	if first != "labguest code "+code {
+		t.Fatalf("with a code line: %q", first)
+	}
+	os.WriteFile(guest, []byte("build two, the same code"), 0o755)
+	os.WriteFile(filepath.Join(dir, "VERSIONS"), []byte("kernel vmlinux\nlabguest 9ee4384cd288\nlabguest code "+code+"\n"), 0o644)
+	if key() != first {
+		t.Fatal("a new build of the same code changed the key")
+	}
+	os.WriteFile(filepath.Join(dir, "VERSIONS"), []byte("labguest code "+strings.Repeat("cd", 32)+"\n"), 0o644)
+	if key() == first {
+		t.Fatal("new code kept the key")
+	}
+	for _, bad := range []string{"labguest code short", "labguest code " + strings.Repeat("Z", 64)} {
+		os.WriteFile(filepath.Join(dir, "VERSIONS"), []byte(bad+"\n"), 0o644)
+		if got := key(); got != "build two, the same code" {
+			t.Fatalf("%q: %q, want the guest's bytes", bad, got)
+		}
+	}
+	os.Remove(guest)
+	os.WriteFile(filepath.Join(dir, "VERSIONS"), []byte("nothing useful\n"), 0o644)
+	if _, err := guestKey(guest); err == nil {
+		t.Fatal("no guest and no code line: no error")
+	}
+}

@@ -30,16 +30,17 @@ if [ -z "$ch" ]; then
 	ch="$work/cloud-hypervisor-static"
 	curl -fsSL -o "$ch" "https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/$chver/cloud-hypervisor-static"
 fi
-# -trimpath -buildvcs=false: no version, commit or build folder stamped in, so
-# the same code gives the same labguest. Prepared labs are keyed on the tools'
-# bytes (internal/agent/labs.go) and updates take new tools only when their
-# SHA256SUMS differ (cmd/meshly/labs.go), so servers keep their prepared labs
-# across releases that don't change the guest agent.
+# -trimpath -buildvcs=false: no commit or build folder stamped in. Go still
+# writes the versions of the modules it builds from, so prepared labs are keyed
+# on what labguest is made of (scripts/labguest-code.sh, "labguest code" in
+# VERSIONS), not on its bytes: servers keep their prepared labs across releases
+# that don't change the guest agent's code, go.mod bumps included.
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags "-s -w" -o "$work/tools/labguest" ./cmd/labguest
 commit=$(git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
-python3 -I - "$ch" "$chver" "$chsum" "$kernel" "$work/tools" "$out" "$commit" <<'PY'
+code=$(bash scripts/labguest-code.sh amd64)
+python3 -I - "$ch" "$chver" "$chsum" "$kernel" "$work/tools" "$out" "$commit" "$code" <<'PY'
 import gzip, hashlib, io, os, shutil, sys, tarfile
-ch, chver, chsum, kernel, tools, out, commit = sys.argv[1:]
+ch, chver, chsum, kernel, tools, out, commit, code = sys.argv[1:]
 
 def sha256(path):
     h = hashlib.sha256()
@@ -65,6 +66,7 @@ if b"arch/x86/kernel/pvm.c" not in body:
 shutil.copyfile(kernel, os.path.join(tools, "vmlinux"))
 versions.append(f"kernel {os.path.basename(kernel)} (PVM=1 scripts/labs-kernel/build.sh)")
 versions.append(f"labguest {commit}")
+versions.append(f"labguest code {code}")
 
 names = ["cloud-hypervisor", "vmlinux", "labguest"]
 sums = "".join(f"{sha256(os.path.join(tools, n))}  {n}\n" for n in names)

@@ -410,19 +410,41 @@ func (m *labManager) ensureOpen() {
 	}
 }
 
+// guestKey is what the templates' key takes for the guest agent: the
+// "labguest code" line of the VERSIONS the bundle put beside it
+// (scripts/labguest-code.sh), which names what it is made of. Its bytes change
+// with every go.mod bump, as Go writes module versions into it, though its
+// code may not. Without that line (a guest given with -labs-guest, or an older
+// bundle), its bytes.
+func guestKey(guest string) ([]byte, error) {
+	if v, err := os.ReadFile(filepath.Join(filepath.Dir(guest), "VERSIONS")); err == nil {
+		for _, line := range strings.Split(string(v), "\n") {
+			if code, ok := strings.CutPrefix(strings.TrimSpace(line), "labguest code "); ok && len(code) == 64 && strings.Trim(code, "0123456789abcdef") == "" {
+				return []byte("labguest code " + code), nil
+			}
+		}
+	}
+	return os.ReadFile(guest)
+}
+
 // open reads the tools for the templates' key and opens the disk store. It
 // also stops machines and networks a previous run of the agent left behind:
 // sessions don't survive a restart. Paused sandboxes do (sandboxpause.go):
 // their folders stay, unless they are older than any paused sandbox is kept.
 func (m *labManager) open() string {
 	h := sha256.New()
-	for _, f := range []string{m.fc, m.kernel, m.guest} {
+	for _, f := range []string{m.fc, m.kernel} {
 		b, err := os.ReadFile(f)
 		if err != nil {
 			return err.Error()
 		}
 		h.Write(b)
 	}
+	g, err := guestKey(m.guest)
+	if err != nil {
+		return err.Error()
+	}
+	h.Write(g)
 	vmCfg, _ := json.Marshal(m.vm)
 	h.Write(vmCfg)
 	m.key = hex.EncodeToString(h.Sum(nil))

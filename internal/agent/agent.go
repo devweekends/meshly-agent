@@ -258,6 +258,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	go a.vpsLoop(ctx)
 	go a.labsLoop(ctx)
 	go a.copyLoop(ctx)
+	go a.autoUpdateLoop(ctx) // servers keep themselves current (autoupdate.go)
 	go a.volumeCopyLoop(ctx) // sandbox volumes' copies (decision 0067)
 	go a.logLoop(ctx)
 	go a.tunnelLoop(ctx)

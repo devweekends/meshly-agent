@@ -540,6 +540,18 @@ func removeNet(names []string) {
 }
 
 // labNetNS names a jailed session's network namespace.
+// liveSessions counts the lab sessions and sandboxes here: an automatic
+// update waits while there are any (autoupdate.go), since the restart ends
+// them.
+func (m *labManager) liveSessions() int {
+	if m == nil {
+		return 0
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.sessions)
+}
+
 func labNetNS(id string) string { return "cclab-" + jailSafe(strings.TrimPrefix(id, "lab_")) }
 
 // makeNetNS makes a jailed session's private network: a network namespace of

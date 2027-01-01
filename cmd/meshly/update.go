@@ -7,6 +7,15 @@ package main
 // next to the new ones as .old, and go back by themselves if the new agent
 // doesn't answer. The lab tools change only with -labs: new ones make the
 // server prepare each lab again, which takes long on a slow connection.
+//
+// meshly update --auto is what the agent runs by itself, in a unit of its
+// own, when its control plane hands out a newer release (the agent's
+// autoupdate.go, meshly-control-plane decision 0077). It updates the lab
+// tools too when the server has them and the release's differ, and when the
+// new agent doesn't answer it writes the release down in autoUpdateFailedFile,
+// so the agent doesn't try it again every hour.
+//
+// meshly autoupdate on | off: whether the agent does that.
 
 import (
 	"bufio"
@@ -26,9 +35,43 @@ import (
 // updateWait is how long the new agent has to answer on its local API.
 const updateWait = 60 * time.Second
 
+// The agent's files in the state folder and its update's unit (its
+// autoupdate.go): the same names, here.
+const (
+	autoUpdateOffFile    = "no-auto-update"
+	autoUpdateFailedFile = "auto-update-failed"
+	autoUpdateUnit       = "meshly-auto-update"
+)
+
+// autoUpdateCmd: meshly autoupdate on | off.
+func autoUpdateCmd(args []string) {
+	if len(args) != 1 || (args[0] != "on" && args[0] != "off") {
+		die("usage: meshly autoupdate on | off")
+	}
+	if os.Geteuid() != 0 {
+		die("run it with sudo: it changes what the agent does")
+	}
+	off := filepath.Join(stateDir, autoUpdateOffFile)
+	if args[0] == "off" {
+		if err := os.MkdirAll(stateDir, 0o700); err != nil {
+			die("%v", err)
+		}
+		if err := os.WriteFile(off, []byte("turned off with meshly autoupdate off\n"), 0o644); err != nil {
+			die("%v", err)
+		}
+		fmt.Println("automatic updates off: this server keeps its agent until you run sudo meshly update")
+		return
+	}
+	os.Remove(off)
+	os.Remove(filepath.Join(stateDir, autoUpdateFailedFile)) // a fresh start: try the newest again
+	fmt.Println("automatic updates on: within an hour of a new release this server installs it by itself,")
+	fmt.Println("waiting while lab sessions or sandboxes run here (a day at most)")
+}
+
 func update(args []string) {
 	fs := flag.NewFlagSet("update", flag.ExitOnError)
 	labs := fs.Bool("labs", false, "update the lab tools too: each lab is then prepared again the first time it runs here")
+	auto := fs.Bool("auto", false, "what the agent runs by itself: the lab tools too when they changed, and a failed release written down")
 	fs.Parse(args)
 	if os.Geteuid() != 0 {
 		die("run it with sudo: it replaces the agent and restarts it")
@@ -63,9 +106,17 @@ func update(args []string) {
 	if agentNow == "" || cliNow == "" {
 		die("what was downloaded doesn't run here (agent %q, CLI %q): nothing changed", agentNow, cliNow)
 	}
+	if *auto && labToolsHere() && labToolsChanged(server) {
+		*labs = true
+	}
 	if agentWas == agentNow && cliWas == cliNow && !*labs {
 		fmt.Println("already up to date: agent", agentNow+", meshly", cliNow)
 		return
+	}
+	failed = func() {
+		if *auto {
+			os.WriteFile(filepath.Join(stateDir, autoUpdateFailedFile), []byte(agentNow+"\n"), 0o644)
+		}
 	}
 
 	// The CLI first: it isn't running anything. Then the agent, and restart it.
@@ -86,6 +137,7 @@ func update(args []string) {
 	if !ok {
 		rollBack(fmt.Sprintf("the new agent didn't answer within %s", updateWait))
 	}
+	os.Remove(filepath.Join(stateDir, autoUpdateFailedFile))
 	fmt.Printf("updated: agent %s → %s, meshly %s → %s\n", orOld(agentWas), got, orOld(cliWas), cliNow)
 	fmt.Println("the old ones are kept as", agentBin+".old and", self+".old")
 }
@@ -105,8 +157,12 @@ func swapIn(from, to string) error {
 	return os.Rename(from, to)
 }
 
+// failed writes down a release that didn't take (update --auto sets it).
+var failed = func() {}
+
 // rollBack puts the old agent back and restarts it, then stops with why.
 func rollBack(why string) {
+	failed()
 	fmt.Fprintln(os.Stderr, "meshly:", why, "- putting the old agent back")
 	if _, err := os.Stat(agentBin + ".old"); err == nil {
 		os.Rename(agentBin+".old", agentBin)

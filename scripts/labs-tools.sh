@@ -39,7 +39,12 @@ if [ -z "$fc" ]; then
 	fc="$work/firecracker-$fcver-$fcarch.tgz"
 	curl -fsSL -o "$fc" "https://github.com/firecracker-microvm/firecracker/releases/download/$fcver/firecracker-$fcver-$fcarch.tgz"
 fi
-CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -ldflags "-s -w" -o "$work/tools/labguest" ./cmd/labguest
+# -trimpath -buildvcs=false: no version, commit or build folder stamped in, so
+# the same code gives the same labguest. Prepared labs are keyed on the tools'
+# bytes (internal/agent/labs.go) and updates take new tools only when their
+# SHA256SUMS differ (cmd/meshly/labs.go), so servers keep their prepared labs
+# across releases that don't change the guest agent.
+CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -buildvcs=false -ldflags "-s -w" -o "$work/tools/labguest" ./cmd/labguest
 commit=$(git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
 python3 -I - "$fc" "$fcver" "$fcarch" "$fcsum" "$kernel" "$work/tools" "$out" "$commit" <<'PY'
 import gzip, hashlib, io, os, shutil, sys, tarfile

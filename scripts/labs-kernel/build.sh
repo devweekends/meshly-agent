@@ -45,6 +45,12 @@ aarch64 | arm64) target=aarch64 karch=arm64 cross=aarch64-linux-gnu- image=arch/
 	;;
 esac
 make=(make ARCH="$karch")
+# No build time, user or host stamped in: the same source, config and compiler
+# give the same kernel, so the lab tools' SHA256SUMS change only when the
+# kernel does and servers keep their prepared labs across releases (as with
+# labguest in labs-tools.sh).
+export KBUILD_BUILD_TIMESTAMP="${KBUILD_BUILD_TIMESTAMP:-1970-01-01 00:00:00 UTC}"
+export KBUILD_BUILD_USER=meshly KBUILD_BUILD_HOST=meshly KBUILD_BUILD_VERSION=1
 fragments=("$here/labs.config")
 if [ "${PVM:-}" = 1 ]; then
 	[ "$target" = x86_64 ] && [ -n "${SOURCE:-}" ] || {

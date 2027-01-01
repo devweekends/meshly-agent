@@ -69,7 +69,7 @@ An agent from before versions sends no `version`, and the CLI and the app call i
 
 To update:
 
-- **A Linux server:** `sudo meshly update`. It downloads the agent and the CLI from the platform the server joined, keeps the old ones as `.old`, restarts the agent, and puts the old agent back if the new one doesn't answer within a minute. The settings and identity stay. The lab tools change only with `--labs`, because new ones make the server prepare each lab again. A CLI older than v0.1.1 has no `update`: download the new CLI first (the dashboard's notice gives the command).
+- **A Linux server:** `sudo meshly update`. It downloads the agent and the CLI from the platform the server joined, keeps the old ones as `.old`, restarts the agent, and puts the old agent back if the new one doesn't answer within a minute. The settings and identity stay, and the machine's apps run on: the new agent takes them over. The lab tools change only with `--labs`, because new ones make the server prepare each lab again. A CLI older than v0.1.1 has no `update`: download the new CLI first (the dashboard's notice gives the command).
 - **A Windows or Mac laptop:** from v0.2.0 the Meshly app updates itself: it checks a minute after it opens and every 6 hours, downloads a newer release in the background, checks its SHA-256, and offers **Restart to update** (or puts it in place the next time it opens). The agent it brings follows. Meshly v0.1.1 and older have no updater: download the app again and open it once; it keeps its settings. The control plane's decision 0060 says how. Release builds put `VERSION` inside Meshly.zip too (`Meshly/VERSION`), which is what the server offers apps.
 
 ## Safety

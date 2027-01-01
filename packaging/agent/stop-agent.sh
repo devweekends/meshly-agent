@@ -1,7 +1,9 @@
 #!/bin/bash
-# Stops the Meshly agent if it runs, and waits until it has gone: on its way out
-# it tells the server and stops its apps, which can take a while. Starting the
-# agent again before then found it "already running", and nothing started.
+# Stops the Meshly agent if it runs, and waits until it has gone, so that another
+# can start: updates use it. Its apps run on, and the next agent takes them over
+# (internal/agent/stopping.go); its lab machines stop, which can take a while.
+# Starting the agent again before then found it "already running", and nothing
+# started.
 set -euo pipefail
 PIDFILE=/var/lib/meshly-agent/agent.pid
 PID=$(cat "$PIDFILE" 2>/dev/null || true)

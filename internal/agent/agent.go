@@ -302,9 +302,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		backoff = time.Second
 		a.apply(resp)
 	}
-	if !a.paused.Load() {
-		a.leave("agent stopped")
-	}
+	a.stopping()
 	return nil
 }
 
@@ -494,7 +492,8 @@ func (a *Agent) touchBeat(t time.Time) {
 	a.beatFailed.Store(err != nil)
 }
 
-// leave is a planned departure (owner paused, or the agent is stopping): tell the
+// leave is a planned departure (owner paused, or the agent is stopping and not
+// coming back: stopping.go): tell the
 // control plane first so work moves at once, then stop tunnels and containers.
 func (a *Agent) leave(why string) {
 	log.Printf("leaving (%s): telling the control plane, stopping tunnels and containers", why)

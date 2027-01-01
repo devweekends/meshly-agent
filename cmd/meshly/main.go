@@ -510,6 +510,7 @@ func join(args []string) {
 	if err := call(config{Server: c.Server}, "GET", "/api/v1/join-config", nil, &jc); err != nil || jc.TunnelURL == "" {
 		die("could not read the platform's tunnel address: %v", err)
 	}
+	rejoinCheck(c.Server, *key != "") // rejoin.go: a removed server joins again as a new machine
 	fmt.Println("downloading the agent…")
 	if err := download(c.Server+"/download/agent-linux-"+runtime.GOARCH, agentBin); err != nil {
 		die("download the agent: %v", err)

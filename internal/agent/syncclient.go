@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -126,7 +127,7 @@ func (a *Agent) syncOnce(ctx context.Context, leaving bool) (proto.SyncResponse,
 	if resp.StatusCode != http.StatusOK {
 		var e map[string]string
 		json.NewDecoder(resp.Body).Decode(&e)
-		return out, false, fmt.Errorf("control plane said %d: %s", resp.StatusCode, e["error"])
+		return out, false, syncError(resp.StatusCode, e["error"])
 	}
 	// The control plane stores readings before it holds the request, so an
 	// answer means they arrived (a repeat after a kick is ignored there).
@@ -172,4 +173,37 @@ func haveVersion(version, lastOK int64, now time.Time) int64 {
 		return -1
 	}
 	return version
+}
+
+// errRemoved is the control plane's 401 "unknown machine token": it no longer
+// knows this machine's identity, because an admin removed the machine, it left
+// for good, or its identity.json is another platform's. Syncing can't work
+// again until the server joins with a new key (meshly join, rejoin.go there),
+// so the loop says how once and then tries again only now and then: a
+// control plane restored from an older backup may know it again.
+var errRemoved = errors.New("control plane said 401: unknown machine token")
+
+// syncError is the error for a sync the control plane answered with status
+// and its error text.
+func syncError(status int, msg string) error {
+	if status == http.StatusUnauthorized && msg == "unknown machine token" {
+		return errRemoved
+	}
+	return fmt.Errorf("control plane said %d: %s", status, msg)
+}
+
+// removedRetry is how often a machine the control plane doesn't know tries
+// again.
+const removedRetry = 5 * time.Minute
+
+// removedHelp is what the log says, once, when the control plane doesn't know
+// this machine.
+func (a *Agent) removedHelp() string {
+	join := "sudo meshly join --key NEW_KEY"
+	if a.cfg.RailpackBin != "" {
+		join = "sudo meshly join --builder --key NEW_KEY"
+	}
+	return fmt.Sprintf("the platform no longer knows this machine (%s): it was removed, or left for good. "+
+		"What runs here keeps running, but gets no new work. To add this server again, get a new key and run: %s",
+		a.id.MachineID, join)
 }

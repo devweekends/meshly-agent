@@ -20,6 +20,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"maps"
@@ -268,6 +269,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	signal(a.reconcile)
 
 	backoff := time.Second
+	removedSaid := false // the control plane doesn't know this machine: said once
 	for ctx.Err() == nil {
 		if a.paused.Load() {
 			select {
@@ -289,6 +291,16 @@ func (a *Agent) Run(ctx context.Context) error {
 			a.mu.Unlock()
 			backoff = min(backoff, a.retryMax())
 			wait := backoff + time.Duration(rand.Int64N(int64(backoff)))
+			if errors.Is(err, errRemoved) { // syncclient.go: say how to join again, once, and wait longer
+				a.mu.Lock()
+				a.lastErr = a.removedHelp()
+				a.mu.Unlock()
+				if !removedSaid {
+					log.Print(a.removedHelp())
+					removedSaid = true
+				}
+				wait = removedRetry
+			}
 			log.Printf("sync failed: %v; keeping current work, retrying in %s", err, wait.Round(time.Second))
 			select {
 			case <-time.After(wait):
@@ -297,7 +309,7 @@ func (a *Agent) Run(ctx context.Context) error {
 			backoff = min(backoff*2, a.retryMax())
 			continue
 		}
-		backoff = time.Second
+		backoff, removedSaid = time.Second, false
 		a.apply(resp)
 	}
 	if !a.paused.Load() {

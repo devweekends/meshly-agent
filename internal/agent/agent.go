@@ -195,7 +195,8 @@ func (a *Agent) Run(ctx context.Context) error {
 	if err := a.loadOrEnroll(ctx); err != nil {
 		return err
 	}
-	a.rt = &Podman{Bin: a.cfg.RuntimeBin, Machine: a.id.MachineID, EnvDir: filepath.Join(a.cfg.StateDir, "env")}
+	a.rt = &Podman{Bin: a.cfg.RuntimeBin, Machine: a.id.MachineID, EnvDir: filepath.Join(a.cfg.StateDir, "env"),
+		GuardApps: !orgServer(a.cfg.Key)}
 	if a.cfg.VPSStoreGB <= 0 {
 		a.cfg.VPSStoreGB = 200
 	}

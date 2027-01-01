@@ -12,7 +12,7 @@ package main
 // deletes what the agent made here: the apps' and VPSs' containers, the
 // images only they used, their networks, the lab machines and sandboxes, the
 // VPSs' disks and their devices, the network pieces (meshly0, the labs'
-// namespaces, the VPS firewall table), the state folder with the identity
+// namespaces, the firewall tables), the state folder with the identity
 // and every disk in it, the settings with the server key, the service, the
 // agent, the saved login, and last this CLI. It lists what it found first
 // and asks before it deletes. Programs it didn't install (Podman, WireGuard,
@@ -195,8 +195,8 @@ func planEverything() []step {
 				})
 			}
 		}
-		if nets := ourNetworks(ours); len(nets) > 0 {
-			add(fmt.Sprintf("delete %d VPS network(s)", len(nets)), func() error {
+		if nets := ourNetworks(ours, id.MachineID); len(nets) > 0 {
+			add(fmt.Sprintf("delete %d app or VPS network(s)", len(nets)), func() error {
 				var errs []string
 				for _, n := range nets {
 					if out, err := exec.Command("podman", "network", "rm", "-f", n).CombinedOutput(); err != nil {
@@ -266,8 +266,8 @@ func planEverything() []step {
 			return run("ip", "link", "del", "dev", "meshly0")
 		})
 	}
-	if tables := vpsTables(id.MachineID); len(tables) > 0 {
-		add("delete the VPS firewall table(s) ("+strings.Join(tables, ", ")+")", func() error {
+	if tables := guardTables(id.MachineID); len(tables) > 0 {
+		add("delete the firewall table(s) around apps and VPSs ("+strings.Join(tables, ", ")+")", func() error {
 			var errs []string
 			for _, t := range tables {
 				if out, err := exec.Command("nft", "delete", "table", "inet", t).CombinedOutput(); err != nil {
@@ -421,16 +421,18 @@ func ourContainers(machine string) ([]container, map[string]bool) {
 	return out, vps
 }
 
-// ourNetworks are this machine's VPSs' networks (fyp-vpsnet-ID), and the
-// ones no container uses any more (left by VPSs that are gone).
-func ourNetworks(ours map[string]bool) []string {
+// ourNetworks are this machine's VPSs' networks (fyp-vpsnet-ID), its apps'
+// (meshly-apps-MACHINE, the agent's appguard.go), and the ones no container
+// uses any more (left by VPSs, or an agent, that are gone).
+func ourNetworks(ours map[string]bool, machine string) []string {
 	var nets []string
 	for _, n := range podmanLines("network", "ls", "--format", "{{.Name}}") {
-		id, ok := strings.CutPrefix(n, "fyp-vpsnet-")
-		if !ok {
+		id, vps := strings.CutPrefix(n, "fyp-vpsnet-")
+		apps, isApps := strings.CutPrefix(n, "meshly-apps-")
+		if !vps && !isApps {
 			continue
 		}
-		if ours[id] || len(podmanLines("ps", "-a", "--filter", "network="+n, "--format", "{{.ID}}")) == 0 {
+		if (vps && ours[id]) || (isApps && apps == machine) || len(podmanLines("ps", "-a", "--filter", "network="+n, "--format", "{{.ID}}")) == 0 {
 			nets = append(nets, n)
 		}
 	}
@@ -541,16 +543,10 @@ func labNamespaces() []string {
 	return nss
 }
 
-// vpsTables are the agent's VPS firewall tables (meshly_vps_…, its
-// vpsguard.go): this machine's, or every one when it doesn't know which it is.
-func vpsTables(machine string) []string {
-	want := ""
-	if machine != "" {
-		want = "meshly_vps_" + regexp.MustCompile(`[^A-Za-z0-9_]`).ReplaceAllString(machine, "_")
-		if len(want) > 64 {
-			want = want[:64]
-		}
-	}
+// guardTables are the agent's firewall tables around VPSs (meshly_vps_…, its
+// vpsguard.go) and apps (meshly_apps_…, its appguard.go): this machine's, or
+// every one when it doesn't know which it is.
+func guardTables(machine string) []string {
 	if !has("nft") {
 		return nil
 	}
@@ -558,10 +554,25 @@ func vpsTables(machine string) []string {
 	if err != nil {
 		return nil
 	}
+	return guardTablesIn(string(out), machine)
+}
+
+// guardTablesIn reads them from what nft list tables says.
+func guardTablesIn(out, machine string) []string {
 	var ts []string
-	for _, line := range strings.Split(string(out), "\n") {
-		if f := strings.Fields(line); len(f) == 3 && f[0] == "table" && f[1] == "inet" && strings.HasPrefix(f[2], "meshly_vps_") && (want == "" || f[2] == want) {
-			ts = append(ts, f[2])
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Fields(line)
+		if len(f) != 3 || f[0] != "table" || f[1] != "inet" {
+			continue
+		}
+		for _, prefix := range []string{"meshly_vps_", "meshly_apps_"} {
+			want := prefix + regexp.MustCompile(`[^A-Za-z0-9_]`).ReplaceAllString(machine, "_")
+			if len(want) > 64 {
+				want = want[:64]
+			}
+			if f[2] == want || (machine == "" && strings.HasPrefix(f[2], prefix)) {
+				ts = append(ts, f[2])
+			}
 		}
 	}
 	return ts

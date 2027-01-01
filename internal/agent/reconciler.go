@@ -38,6 +38,9 @@ func (a *Agent) reconcileOnce() {
 		log.Printf("runtime: %v", err)
 		return
 	}
+	if g, ok := a.rt.(interface{ KeepGuard() }); ok {
+		g.KeepGuard()
+	}
 	a.mu.Lock()
 	desired := a.desired
 	want := map[string]proto.InstanceSpec{}

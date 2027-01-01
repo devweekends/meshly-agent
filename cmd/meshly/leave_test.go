@@ -2,6 +2,7 @@ package main
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -61,5 +62,22 @@ func TestUnder(t *testing.T) {
 func TestUniqKeepsOrder(t *testing.T) {
 	if got := uniq([]string{"b", "a", "b", "c", "a"}); !reflect.DeepEqual(got, []string{"b", "a", "c"}) {
 		t.Fatalf("uniq = %q", got)
+	}
+}
+
+// leave --everything takes the firewall tables around this machine's apps and
+// VPSs, and not the owner's or another agent's.
+func TestGuardTablesIn(t *testing.T) {
+	out := "table inet filter\ntable inet meshly_vps_m_1\ntable inet meshly_apps_m_1\ntable inet meshly_apps_m_12\ntable ip meshly_apps_m_1\n"
+	if got, want := guardTablesIn(out, "m-1"), []string{"meshly_vps_m_1", "meshly_apps_m_1"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("machine m-1: %q, want %q", got, want)
+	}
+	if got, want := guardTablesIn(out, ""), []string{"meshly_vps_m_1", "meshly_apps_m_1", "meshly_apps_m_12"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("a machine it doesn't know: %q, want %q", got, want)
+	}
+	long := strings.Repeat("x", 80) // nft names are cut to 64, as the agent cuts them
+	cut := ("meshly_apps_" + long)[:64]
+	if got := guardTablesIn("table inet "+cut+"\n", long); !reflect.DeepEqual(got, []string{cut}) {
+		t.Errorf("a long name: %q", got)
 	}
 }

@@ -49,10 +49,12 @@ The agent, the `meshly` CLI and the desktop app carry one version, from `interna
 
 To release:
 
-1. Merge to `main` and check CI.
+1. Merge to `main` and check CI. If the gateway or `pkg/` changed in meshly-control-plane, update it in `go.mod` too: the gateway is built from there, and the release stops if it is behind.
 2. Tag it with `git tag -a v0.1.0 -m "v0.1.0"`, then `git push origin v0.1.0`.
-3. Build from the tag. `scripts/package-provider.sh` and `scripts/build-desktop.sh` stamp the version from `VERSION`, or from `git describe` when `VERSION` is unset. A build that isn't stamped says `dev` and the commit it came from.
-4. Make a GitHub release from the tag, saying what changed.
+3. CI tests the tag, builds every file with `scripts/package-provider.sh`, and publishes the GitHub release. Edit its notes to say what changed.
+4. meshly-control-plane notices the release and puts it on meshlycloud.com by itself (its decision 0074). Laptops then update themselves, so tag only what may reach everyone.
+
+Any other build is stamped from `VERSION`, or from `git describe` when `VERSION` is unset (`scripts/package-provider.sh`, `scripts/build-desktop.sh`). A build that isn't stamped says `dev` and the commit it came from.
 
 Where it shows:
 
@@ -74,4 +76,4 @@ To update:
 
 Run `bash scripts/ci-guard.sh` after every pull. It fails on the signs of the worm that hit Meshly's repository in October and November 2026.
 
-For now the downloads on meshlycloud.com are still built from the team's earlier repository, so CI here builds and tests but releases nothing.
+The downloads on meshlycloud.com are the files of a release here. A merge to `main` is built and tested, and reaches nobody until a release is tagged.

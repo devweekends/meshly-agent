@@ -122,6 +122,53 @@ func TestAPISendsJSONAndReportsFaults(t *testing.T) {
 	}
 }
 
+// A snapshot or a restore writes or reads the guest's whole memory in one
+// call, so it gets memoryWait where every other call gets apiWait: three lab
+// templates failed on 2027-01-01 when a snapshot took over the 60 s all
+// calls had.
+func TestAPIGivesMemoryCallsMoreTime(t *testing.T) {
+	if got := memoryWait(2800); got < 4*time.Minute+40*time.Second || got > 4*time.Minute+50*time.Second {
+		t.Fatalf("memoryWait(2800) = %s, want about 4m44s", got)
+	}
+	if memoryWait(0) != memoryWait(4096) {
+		t.Fatalf("an unknown size waits %s, want %s, as for the largest lab VM", memoryWait(0), memoryWait(4096))
+	}
+
+	saved := [3]time.Duration{apiWait, memoryWaitBase, memoryWaitPerGiB}
+	t.Cleanup(func() { apiWait, memoryWaitBase, memoryWaitPerGiB = saved[0], saved[1], saved[2] })
+	apiWait, memoryWaitBase, memoryWaitPerGiB = 100*time.Millisecond, 5*time.Second, 0
+
+	dir := shortDir(t)
+	sock := filepath.Join(dir, APISocket)
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(400 * time.Millisecond) // longer than apiWait, far shorter than memoryWait
+		w.WriteHeader(204)
+	})}
+	go srv.Serve(l)
+	defer srv.Close()
+
+	a := newAPIFor(sock, CloudHypervisor)
+	ctx := context.Background()
+	err = a.put(ctx, "/vm.pause", nil)
+	if err == nil || !strings.Contains(err.Error(), "cloud-hypervisor PUT /api/v1/vm.pause: no answer within") {
+		t.Fatalf("an ordinary call slower than apiWait: got %v", err)
+	}
+	if err := a.putMemory(ctx, 2800, "/vm.snapshot", map[string]any{"destination_url": "file:///vm/snapshot"}); err != nil {
+		t.Fatalf("a snapshot slower than apiWait but within memoryWait: %v", err)
+	}
+
+	// The caller's own end still ends it, with the caller's error.
+	short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	if err := a.putMemory(short, 2800, "/vm.snapshot", nil); err == nil || strings.Contains(err.Error(), "no answer within") {
+		t.Fatalf("a caller that gave up: got %v", err)
+	}
+}
+
 func TestUpdateDriveOpensItsFileAgain(t *testing.T) {
 	dir := shortDir(t)
 	sock := filepath.Join(dir, APISocket)

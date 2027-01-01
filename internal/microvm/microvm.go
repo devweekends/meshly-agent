@@ -89,6 +89,7 @@ type Machine struct {
 	name    string // jailed: its container
 	removed sync.Once
 	api     *api
+	memMiB  int // the guest's memory, for how long a snapshot may take (memoryWait)
 	done    chan struct{}
 	err     error
 }
@@ -176,7 +177,7 @@ func Restore(ctx context.Context, cfg Config, snapshot, memory string) (*Machine
 		memory, err = m.inside(memory)
 	}
 	if err == nil {
-		err = m.api.put(ctx, "/snapshot/load", map[string]any{
+		err = m.api.putMemory(ctx, m.memMiB, "/snapshot/load", map[string]any{
 			"snapshot_path": snapshot,
 			"mem_backend":   map[string]any{"backend_type": "File", "backend_path": memory},
 			"resume_vm":     true,
@@ -223,7 +224,7 @@ func spawn(ctx context.Context, cfg Config, memMiB int) (*Machine, error) {
 	// If memory runs out, the kernel kills a lab machine before the owner's
 	// programs, as --oom-score-adj 1000 makes it do with app containers.
 	os.WriteFile(fmt.Sprintf("/proc/%d/oom_score_adj", cmd.Process.Pid), []byte("1000"), 0)
-	m := &Machine{Dir: dir, Console: filepath.Join(dir, ConsoleLog), out: filepath.Join(dir, ConsoleLog), vmm: cfg.VMM, cmd: cmd, api: newAPIFor(filepath.Join(dir, APISocket), cfg.VMM), done: make(chan struct{})}
+	m := &Machine{Dir: dir, Console: filepath.Join(dir, ConsoleLog), out: filepath.Join(dir, ConsoleLog), vmm: cfg.VMM, cmd: cmd, api: newAPIFor(filepath.Join(dir, APISocket), cfg.VMM), memMiB: memMiB, done: make(chan struct{})}
 	if cfg.VMM == CloudHypervisor {
 		os.Remove(filepath.Join(dir, GuestLog))
 		m.Console = filepath.Join(dir, GuestLog)
@@ -253,7 +254,7 @@ func spawnJailed(ctx context.Context, cfg Config, memMiB int) (*Machine, error) 
 		os.Remove(filepath.Join(cfg.Dir, name))
 	}
 	m := &Machine{Dir: root, Console: filepath.Join(cfg.Dir, ConsoleLog), out: filepath.Join(cfg.Dir, ConsoleLog), vmm: cfg.VMM, jail: j, name: filepath.Base(cfg.Dir),
-		api: newAPIFor(filepath.Join(root, APISocket), cfg.VMM), done: make(chan struct{})}
+		api: newAPIFor(filepath.Join(root, APISocket), cfg.VMM), memMiB: memMiB, done: make(chan struct{})}
 	if cfg.VMM == CloudHypervisor {
 		// Firecracker's jailer gives the machine's user its chroot; here
 		// Podman mounts the root, so it is given here: Cloud Hypervisor makes
@@ -351,7 +352,7 @@ func (m *Machine) Snapshot(ctx context.Context, snapshot, memory string) error {
 	if err != nil {
 		return err
 	}
-	return m.api.put(ctx, "/snapshot/create", map[string]any{
+	return m.api.putMemory(ctx, m.memMiB, "/snapshot/create", map[string]any{
 		"snapshot_type": "Full",
 		"snapshot_path": snapshot,
 		"mem_file_path": memory,

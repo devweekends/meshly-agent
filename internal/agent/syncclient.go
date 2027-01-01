@@ -52,7 +52,7 @@ func (a *Agent) syncOnce(ctx context.Context, leaving bool) (proto.SyncResponse,
 		host.LabsVM = proto.LabsVMPVM // the control plane places sessions on machines with KVM first
 	}
 	host.Sandboxes = host.Labs && a.labs.canSandbox()                                           // decision 0046 (sandboxes.go)
-	host.SandboxInternet = host.Sandboxes && a.labs.canSandboxNet() && a.sandboxInternet.Load() // decision 0049 (sandboxnet.go)
+	host.SandboxInternet = host.Sandboxes && a.labs.canSandboxNet() && a.sandboxInternet.Load() // decisions 0049, 0081: on unless the owner says off
 	host.SandboxPause = host.Sandboxes                                                          // decision 0061 (sandboxpause.go)
 	host.SandboxPreview = host.Sandboxes && a.labs.canSandboxPreview()                          // decision 0062
 	host.SandboxSecrets = host.SandboxInternet && a.labs.canSandboxSecrets()                    // decision 0063

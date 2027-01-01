@@ -191,8 +191,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 
 -----------------------------------------------------------
-doto-dots.woff2 is a subset of Doto (weight 900, round dots) with the full stop
-and colon redrawn as single dots, and with narrower stops and commas, under the same license:
+meshly-sans.woff2 is Rethink Sans (latin) with its digits, and the letters of the
+units that follow a number, drawn from Doto (weight 900, round dots) with wider
+dots and the zero, percent sign, full stop and comma redrawn, under the same license:
 Copyright 2024 The Doto Project Authors (https://github.com/oliverlalan/Doto)
-
-doto-text.woff2 is its ten digits with wider dots, for small text.

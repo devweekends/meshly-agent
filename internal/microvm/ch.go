@@ -129,7 +129,7 @@ func restoreCH(ctx context.Context, cfg Config, snapshot, memory string) (*Machi
 		// whole. OnDemand starts sooner but fills the rest in the background,
 		// so a copy ends with all of it all the same (tried 2026-12-31 under
 		// PVM), and it needs userfaultfd in the jail.
-		err = m.api.put(ctx, "/vm.restore", map[string]any{"source_url": "file://" + from})
+		err = m.api.putMemory(ctx, m.memMiB, "/vm.restore", map[string]any{"source_url": "file://" + from})
 	}
 	if err == nil {
 		err = m.api.put(ctx, "/vm.resume", nil)
@@ -161,7 +161,7 @@ func (m *Machine) snapshotCH(ctx context.Context, snapshot, memory string) error
 	if err != nil {
 		return err
 	}
-	if err := m.api.put(ctx, "/vm.snapshot", map[string]any{"destination_url": "file://" + to}); err != nil {
+	if err := m.api.putMemory(ctx, m.memMiB, "/vm.snapshot", map[string]any{"destination_url": "file://" + to}); err != nil {
 		return err
 	}
 	return packCHSnapshot(dir, snapshot, memory)

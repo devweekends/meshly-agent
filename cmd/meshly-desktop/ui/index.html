@@ -463,7 +463,7 @@ details pre{margin:0 24px 20px;padding:12px;max-height:260px;overflow:auto;borde
         <ul class="points">
           <li>Each lab runs in its own small virtual machines. They can't reach the internet, your network or your files.</li>
           <li>While this is on, community apps don't run here: they move to other laptops.</li>
-          <li>You earn 1 credit a minute for every 256 MB a running lab holds, as for apps.</li>
+          <li>You earn 9 credits an hour for every 256 MB a running lab holds, as for apps.</li>
           <li>Your own programs come first: labs run at the lowest CPU priority, and if you need the memory, the newest lab stops at once.</li>
           <li>Turn it off at any time. Labs running here end, and learners start them again elsewhere.</li>
         </ul>
@@ -535,7 +535,7 @@ details pre{margin:0 24px 20px;padding:12px;max-height:260px;overflow:auto;borde
   <section id="view-earnings" class="page" hidden>
     <div class="head">
       <h1>Earnings</h1>
-      <p class="sub">You earn 1 credit for every unit an app uses on your machines for a minute. A unit is 0.25 core and 256 MB; a warm standby copy earns a quarter of that. An Edorax lab earns 1 credit a minute for every 256 MB it holds.</p>
+      <p class="sub">You earn 9 credits an hour for every unit an app uses on your machines. A unit is 0.25 core and 256 MB; a warm standby copy earns a quarter of that, and a VPS 2.1. An Edorax lab earns 9 credits an hour for every 256 MB it holds.</p>
     </div>
     <div class="stats" id="earn-stats"></div>
     <div id="earn-laptops" style="display:flex;flex-direction:column;gap:24px"></div>
@@ -865,11 +865,11 @@ function refreshLabs() {
   $("labs-note").className = "notice " + kind;
   $("labs-note").html = note ? icon(kind ? "i-alert" : info || labsOpen === "why" ? "i-info" : "i-pause") + `<span>${esc(note)}</span>` : "";
   $("labs-about").hidden = !!L.share || labsOpen !== "how";
-  // Billing starts when a lab is ready: 1 credit a minute per 256 MB it holds.
-  const perMin = labs.filter(i => i.state === "ready").reduce((a, i) => a + Math.max(1, Math.ceil(i.mem_mb/256)), 0);
+  // Billing starts when a lab is ready: UNIT_HOUR per 256 MB it holds.
+  const earning = UNIT_HOUR * labs.filter(i => i.state === "ready").reduce((a, i) => a + Math.max(1, Math.ceil(i.mem_mb/256)), 0);
   $("labs-stats").hidden = !L.share;
   $("labs-stats").html = stat("Labs here now", L.running || 0) + stat("Memory they hold", gb(L.mem_mb || 0)) +
-    stat("Earning now", perMin + "/min", perMin === 1 ? "credit" : "credits");
+    stat("Earning now", earning.toLocaleString() + "/h", "credits");
   refreshLabsDisk(L);
 }
 let labsOpen = ""; // "how" or "why": what the labs card shows opened
@@ -983,9 +983,11 @@ function presetTiles(ps, sel) {
 }
 // Which preset these amounts are, if any.
 const presetOf = (ps, cpu, memGB) => (ps.find(p => p.cpu === cnum(cpu) && p.mem === cnum(memGB)) || {id: "custom"}).id;
-// At most what a unit of each earns: 1 credit a minute per quarter core and 256 MB in use.
+// What a quarter core and 256 MB in use earn an hour: the control plane's price.
+const UNIT_HOUR = 9;
+// At most what these amounts earn an hour.
 const unitsIn = (cpu, memGB) => Math.max(0, Math.min(Math.floor(cpu * 4 + 1e-9), Math.floor(memGB * 4 + 1e-9)));
-const perHour = (cpu, memGB) => unitsIn(cpu, memGB) * 60;
+const perHour = (cpu, memGB) => unitsIn(cpu, memGB) * UNIT_HOUR;
 // What this choice earns, and what it can't use: too little for most apps, or
 // cores with no memory to go with them (or memory with no cores).
 function shareHint(cpu, memGB) {

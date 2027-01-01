@@ -30,7 +30,12 @@ if [ -z "$ch" ]; then
 	ch="$work/cloud-hypervisor-static"
 	curl -fsSL -o "$ch" "https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/$chver/cloud-hypervisor-static"
 fi
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "-s -w" -o "$work/tools/labguest" ./cmd/labguest
+# -trimpath -buildvcs=false: no version, commit or build folder stamped in, so
+# the same code gives the same labguest. Prepared labs are keyed on the tools'
+# bytes (internal/agent/labs.go) and updates take new tools only when their
+# SHA256SUMS differ (cmd/meshly/labs.go), so servers keep their prepared labs
+# across releases that don't change the guest agent.
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags "-s -w" -o "$work/tools/labguest" ./cmd/labguest
 commit=$(git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
 python3 -I - "$ch" "$chver" "$chsum" "$kernel" "$work/tools" "$out" "$commit" <<'PY'
 import gzip, hashlib, io, os, shutil, sys, tarfile

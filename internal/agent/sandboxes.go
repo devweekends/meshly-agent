@@ -18,8 +18,11 @@ package agent
 //   - Every sandbox has a network card (its template's NIC) whose TAP is in
 //     a network namespace of its own, with nothing else in it. One given the
 //     internet (decision 0049) gets the filter there (sandboxnet.go), when
-//     its machine can (canSandboxNet) and its owner allows it (internetOK);
-//     its list may change while it runs (setInternet).
+//     its machine can (canSandboxNet) and its owner hasn't turned sandboxes'
+//     internet off (internetOK); its list may change while it runs
+//     (setInternet). Its internet leaves only from its gateway (decision
+//     0081, sandboxegress.go): one whose spec names none gets none, never
+//     this machine's own connection.
 //   - One with API keys (decision 0063, sandboxkeys.go) gets their
 //     placeholders and this machine's certificate authority in its init
 //     (sandboxKeys), and its filter adds the keys to its calls to their
@@ -73,7 +76,7 @@ func (m *labManager) canSandbox() bool {
 // canSandboxNet reports whether this machine can give sandboxes the internet
 // (decision 0049, sandboxnet.go): it runs them, jailed (each sandbox's
 // network namespace is its jail's), and its guest agent answers the net op.
-// Whether its owner allows it is theirs to say (internetOK).
+// Its owner may turn it off (internetOK).
 func (m *labManager) canSandboxNet() bool {
 	return m.canSandbox() && m.sandboxNetOK && m.jail
 }
@@ -103,9 +106,12 @@ func (m *labManager) sandboxNetProblem() string {
 }
 
 // internetFor is what a sandbox may reach now: its spec's websites, if this
-// machine can give them and its owner allows it; nil: nothing.
+// machine can give them, its owner hasn't turned them off, and its spec
+// names the gateway its internet leaves from (decision 0081); nil: nothing.
+// Without a gateway a sandbox has no internet: it never goes out from this
+// machine's connection, the owner's home or office.
 func (m *labManager) internetFor(spec proto.LabSpec) []string {
-	if !spec.Sandbox || spec.Internet == nil || len(spec.Internet.Allow) == 0 || !m.canSandboxNet() || m.internetOK == nil || !m.internetOK() {
+	if !spec.Sandbox || spec.Internet == nil || len(spec.Internet.Allow) == 0 || spec.Egress == nil || !m.canSandboxNet() || m.internetOK == nil || !m.internetOK() {
 		return nil
 	}
 	return spec.Internet.Allow

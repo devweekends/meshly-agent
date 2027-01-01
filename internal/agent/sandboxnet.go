@@ -156,8 +156,9 @@ type sandboxNet struct {
 	ca         *sandboxCA
 	upRoots    *x509.CertPool
 
-	// egress: its gateway, when its internet leaves from a fixed address
-	// (sandboxegress.go, decision 0064); nil: this machine's internet.
+	// egress: its gateway, which its internet leaves from (sandboxegress.go,
+	// decisions 0064, 0081); nil, only in tests now: this machine's internet
+	// (internetFor gives none without a gateway).
 	egress *gatewayEgress
 }
 
